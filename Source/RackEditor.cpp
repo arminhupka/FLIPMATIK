@@ -2522,6 +2522,10 @@ public:
 
     bool isLeaving() const { return leaving; }
 
+    // Drops a pending exit without running it: the rack is about to be replaced wholesale (a preset was loaded), so
+    // finishing the eject afterwards would pull a cartridge out of the new rack.
+    void abandonExit() { onRemoved = nullptr; }
+
     // For Generate's deal: the dock falls into the rack empty and waits for its cartridge to be thrown in.
     void awaitCartridge()
     {
@@ -7280,8 +7284,27 @@ private:
             });
     }
 
+    // A preset replaces the whole rack, so exits still playing out in the old one must not run against it afterwards.
+    // The fade they started on the effects is undone, as a preset that keeps an effect must not find it silenced.
+    void cancelPendingExits()
+    {
+        for (const auto& slot : slots)
+        {
+            if (!slot->isLeaving())
+                continue;
+            slot->abandonExit();
+            if (slot->instance >= 0)
+                model.fadeOutCartridge(slot->instance, false);
+            // The half-gone slot would stay hidden if the new rack kept its cartridge, so force a rebuild.
+            order.fill(noCartridge);
+        }
+    }
+
     void loadFile(const juce::File& file)
     {
+        if (dealing)
+            return;
+        cancelPendingExits();
         if (model.loadPresetFile(file))
         {
             inspector.reset();
@@ -7295,6 +7318,9 @@ private:
 
     void loadFactory(int index)
     {
+        if (dealing)
+            return;
+        cancelPendingExits();
         selectedFile = juce::File{};
         preset.setButtonText({});
         inspector.reset();
