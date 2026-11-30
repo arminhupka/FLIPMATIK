@@ -23,7 +23,8 @@
         "MELTIT_Standalone",
         "MELTIT_VST3",
         "MELTITTransportTest",
-        "MELTITEditorTest"
+        "MELTITEditorTest",
+        "MELTITSpectralTest"
       ]
     }
   ],
