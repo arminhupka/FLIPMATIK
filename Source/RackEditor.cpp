@@ -2016,7 +2016,9 @@ public:
         static constexpr std::array windows { "23", "46", "93" };
         const auto sizeIndex = juce::jlimit(0, 2, juce::roundToInt(size->convertFrom0to1(size->getValue())));
         g.setColour(violet.brighter(.4f).withAlpha(.85f * alpha));
-        g.drawText(juce::String(windows[static_cast<size_t>(sizeIndex)]) + " MS", status, juce::Justification::centredRight);
+        const auto windowText = picture.windowMs > 0 ? juce::String(juce::roundToInt(picture.windowMs))
+                                                     : juce::String(windows[static_cast<size_t>(sizeIndex)]);
+        g.drawText(windowText + " MS", status, juce::Justification::centredRight);
         retro::crtGlass(g, area, 5);
     }
 
