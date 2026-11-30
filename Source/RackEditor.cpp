@@ -89,7 +89,7 @@ constexpr std::array<ModuleInfo, editorModuleCount> modules {{
     { "Tape", "tape" }, { "Tremolo", "tremolo" }, { "Saturation", "saturation" },
     { "Resampler", "resampler" }, { "Chorus", "chorus" }, { "Delay", "delay" },
     { "Reverse", "reverse" }, { "Reverb", "reverb" }, { "Stretch", "stretch" }, { "VHS", "vhs" },
-    { "Grain", "grain" }
+    { "Grain", "grain" }, { "Spectral", "spectral" }
 }};
 
 // Overshoots its end a little and settles back, like a part landing against a spring stop.
@@ -158,7 +158,7 @@ constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "reverb_size", "reverb_pre_delay", "grain_size", "grain_density", "grain_pitch", "grain_mix",
     "grain_position", "grain_feedback", "grain_window", "grain_pitch_random", "grain_size_random",
     "grain_density_random", "grain_width", "grain_offset", "grain_voices", "grain_stretch_speed",
-    "grain_tone_lowpass", "grain_tone_highpass" };
+    "grain_tone_lowpass", "grain_tone_highpass", "spectral_amount", "spectral_tone", "spectral_mix" };
 
 // The modulation sources in the order of their jacks: parameter prefix and cable colour.
 constexpr std::array<const char*, 7> sourcePrefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_" };
@@ -1522,7 +1522,8 @@ constexpr std::array<FeatureKnobs, editorModuleCount> featured {{
     {{ "size", "decay", "pre_delay", "mix" }},
     {{ "ratio", "cycle", "mix", nullptr }},
     {{ "wear", "tracking", "wobble", nullptr }},
-    {{ "size", "density", "pitch", "mix" }}
+    {{ "size", "density", "pitch", "mix" }},
+    {{ "amount", "size", "tone", "mix" }}
 }};
 
 juce::String controlName(juce::RangedAudioParameter& parameter, const juce::String& prefix)

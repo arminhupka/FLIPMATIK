@@ -12,6 +12,7 @@
 #include "TimeStretch.h"
 #include "VhsDegrade.h"
 #include "Granular.h"
+#include "Spectral.h"
 #include "TapeTransport.h"
 #include "GenerationLoss.h"
 
@@ -46,6 +47,7 @@ enum Parameter
     grainPitchRandom, grainSizeRandom, grainDensityRandom, grainWidth, grainReverse, grainWindow, grainVoices,
     grainFeedback, grainHighpass, grainLowpass, grainStretch, grainStretchSpeed, grainRetrigger, grainMix,
     grainOffset, grainToneHighpass, grainToneLowpass,
+    spectralActive, spectralMode, spectralAmount, spectralSize, spectralTone, spectralMix, spectralRate,
     parameterCount
 };
 
@@ -79,22 +81,24 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "grain_active", "grain_scale", "grain_size", "grain_density", "grain_sync", "grain_division", "grain_position",
     "grain_pitch", "grain_pitch_random", "grain_size_random", "grain_density_random", "grain_width", "grain_reverse",
     "grain_window", "grain_voices", "grain_feedback", "grain_highpass", "grain_lowpass", "grain_stretch",
-    "grain_stretch_speed", "grain_retrigger", "grain_mix", "grain_offset", "grain_tone_highpass", "grain_tone_lowpass"
+    "grain_stretch_speed", "grain_retrigger", "grain_mix", "grain_offset", "grain_tone_highpass", "grain_tone_lowpass",
+    "spectral_active", "spectral_mode", "spectral_amount", "spectral_size", "spectral_tone", "spectral_mix",
+    "spectral_rate"
 };
 
 enum Module
 {
     tapeModule, tremoloModule, saturationModule, resamplerModule, chorusModule, delayModule,
-    reverseModule, reverbModule, stretchModule, vhsModule, grainModule, moduleCount
+    reverseModule, reverbModule, stretchModule, vhsModule, grainModule, spectralModule, moduleCount
 };
 using ChainOrder = std::array<Module, moduleCount>;
 static_assert(moduleCount == rack::editorModuleCount);
 static_assert(moduleCount * rack::cartridgeCopies <= 32, "leavingCartridges keeps one bit per instance");
 constexpr std::array cartridgePrefixes { "tape_", "tremolo_", "saturation_", "resampler_", "chorus_",
-                                         "delay_", "reverse_", "reverb_", "stretch_", "vhs_", "grain_" };
+                                         "delay_", "reverse_", "reverb_", "stretch_", "vhs_", "grain_", "spectral_" };
 constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationActive, resamplerActive,
                                         chorusActive, delayActive, reverseActive, reverbActive, stretchActive,
-                                        vhsActive, grainActive };
+                                        vhsActive, grainActive, spectralActive };
 constexpr uint64_t customRack = uint64_t{1} << 63;
 constexpr int bitsPerSlot = 5;
 constexpr uint64_t slotMask = (1u << bitsPerSlot) - 1u;
@@ -126,6 +130,7 @@ struct EffectBank
     rack::TimeStretch stretchEffect;
     rack::VhsDegrade vhsEffect;
     rack::GranularCloud grainEffect;
+    rack::SpectralMutator spectralEffect;
     rack::AnalogMotion analogMotion;
     std::array<juce::SmoothedValue<float>, moduleCount> moduleWet;
     // A cartridge just put into the rack swells in from silence while its card drops out of the dock, instead of
@@ -329,6 +334,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(grainToneHighpass, "Grain Tone HPF", "Hz", 20, 5000, 1, 20, 300);
     number(grainToneLowpass, "Grain Tone LPF", "Hz", 200, 20000, 1, 20000, 3000);
     number(grainMix, "Grain Mix", "%", 0, 100, .1f, 50);
+    toggle(spectralActive, "Spectral Active", false);
+    choice(spectralMode, "Spectral Mode", { "Freeze", "Smear", "Drift", "Warp", "Sparse", "Phase" }, 1);
+    number(spectralAmount, "Spectral Amount", "%", 0, 100, .1f, 50);
+    choice(spectralSize, "Spectral Size", { "1024", "2048", "4096" }, 1);
+    number(spectralTone, "Spectral Tone", "%", 0, 100, .1f, 50);
+    number(spectralMix, "Spectral Mix", "%", 0, 100, .1f, 50);
+    choice(spectralRate, "Spectral Rate", rack::GranularCloud::divisionNames(), 10);
     toggle(transportStop, "Tape Stop", false);
     number(transportStopTime, "Tape Stop Time", "ms", 50, 4000, 1, 900, 700);
     number(transportStartTime, "Tape Start Time", "ms", 20, 2000, 1, 350, 300);
@@ -399,6 +411,7 @@ public:
             bank.stretchEffect.prepare(sampleRate, stretchControls(routed, layer));
             bank.vhsEffect.prepare(sampleRate, vhsControls(routed, layer));
             bank.grainEffect.prepare(sampleRate, grainControls(routed, layer));
+            bank.spectralEffect.prepare(sampleRate, spectralControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 rack::initialise(bank.moduleWet[i], sampleRate, value(enabledParameters[i], layer), powerSeconds);
@@ -477,6 +490,7 @@ public:
             bank.stretchEffect.beginBlock(stretchControls(routed, layer), playHead, audio.getNumSamples());
             bank.vhsEffect.setTargets(vhsControls(routed, layer));
             bank.grainEffect.beginBlock(grainControls(routed, layer), playHead);
+            bank.spectralEffect.beginBlock(spectralControls(routed, layer), playHead);
             for (size_t i = 0; i < enabledParameters.size(); ++i)
                 bank.moduleWet[i].setTargetValue(value(enabledParameters[i], layer));
         }
@@ -624,6 +638,8 @@ public:
                 tail = std::max(tail, banks[layer].stretchEffect.tailSeconds());
             if (type == grainModule)
                 tail = std::max(tail, banks[layer].grainEffect.tailSeconds());
+            if (type == spectralModule)
+                tail = std::max(tail, banks[layer].spectralEffect.tailSeconds());
         }
         return tail + (globalPitchAmount() == 0 ? 0.0 : globals.pitchTailSeconds());
     }
@@ -636,7 +652,7 @@ public:
     void getStateInformation(juce::MemoryBlock& output) override
     {
         auto updated = state.copyState();
-        updated.setProperty("stateVersion", 7, nullptr);
+        updated.setProperty("stateVersion", 8, nullptr);
         const auto order = cartridgeState.load(std::memory_order_acquire);
         if (order != 0)
             updated.setProperty("cartridgeOrder", juce::String::toHexString(static_cast<juce::int64>(order)), nullptr);
@@ -664,7 +680,7 @@ private:
         {
             const auto restored = juce::ValueTree::fromXml(*xml);
             const auto version = static_cast<int>(restored.getProperty("stateVersion", 1));
-            if (version < 1 || version > 7)
+            if (version < 1 || version > 8)
                 return false;
 
             auto migrated = defaultState.createCopy();
@@ -676,8 +692,8 @@ private:
             }
             auto order = static_cast<uint64_t>(restored.getProperty("cartridgeOrder").toString().getHexValue64());
             // Racks saved with fewer effects numbered second copies from that count; they now start later.
-            if (version < 7)
-                order = withNewNumbering(order, version < 6 ? vhsModule : grainModule);
+            if (version < 8)
+                order = withNewNumbering(order, version < 6 ? vhsModule : version < 7 ? grainModule : spectralModule);
             if (restored.hasProperty("editorScale"))
                 setEditorScale(static_cast<float>(static_cast<double>(restored.getProperty("editorScale"))));
             state.replaceState(migrated);
@@ -701,7 +717,8 @@ private:
     }
 
     // Racks saved before the VHS cartridge numbered second copies from 9 (one past the nine effects then), and
-    // racks saved before the Grain cartridge from 10; they now start at moduleCount.
+    // racks saved before the Grain cartridge from 10, and racks saved before Spectral from 11; they now start at
+    // moduleCount.
     static uint64_t withNewNumbering(uint64_t packed, int previousModules)
     {
         if ((packed & customRack) == 0)
@@ -901,6 +918,11 @@ private:
         return banks[instance / moduleCount].grainEffect.picture();
     }
 
+    rack::SpectrumPicture spectralPicture(int instance) const override
+    {
+        return banks[instance / moduleCount].spectralEffect.picture();
+    }
+
     rack::StretchPreview stretchPreview(int instance) const override
     {
         const auto layer = instance / moduleCount;
@@ -1041,6 +1063,7 @@ private:
                 case stretchModule: bank.stretchEffect.process(frame, channelCount, wet); break;
                 case vhsModule: bank.vhsEffect.process(frame, channelCount, wet); break;
                 case grainModule: bank.grainEffect.process(frame, channelCount, wet); break;
+                case spectralModule: bank.spectralEffect.process(frame, channelCount, wet); break;
                 case moduleCount: jassertfalse; break;
             }
         }
@@ -1076,6 +1099,7 @@ private:
         bank.stretchEffect.setRoutedTargets(stretchControls(routed, layer));
         bank.vhsEffect.setTargets(vhsControls(routed, layer));
         bank.grainEffect.setTargets(grainControls(routed, layer));
+        bank.spectralEffect.setTargets(spectralControls(routed, layer));
     }
     float globalPitchAmount() const { return value(globalPitch) + .01f * value(globalDetune); }
 
@@ -1103,9 +1127,10 @@ private:
         insert(reverseModule, 6, option(reverseSlot));
         insert(reverbModule, 7, option(reverbSlot));
         insert(stretchModule, 8, option(stretchSlot));
-        // Sessions from before the VHS and Grain cartridges have no place for them; they run last.
+        // Sessions from before the VHS, Grain and Spectral cartridges have no place for them; they run last.
         result[vhsModule] = vhsModule;
         result[grainModule] = grainModule;
+        result[spectralModule] = spectralModule;
         return result;
     }
 
@@ -1227,6 +1252,18 @@ private:
         c.reverse = value(grainReverse, layer) > .5f;
         c.sync = value(grainSync, layer) > .5f;
         c.stretch = value(grainStretch, layer) > .5f;
+        return c;
+    }
+
+    rack::SpectralControls spectralControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::SpectralControls c;
+        c.mode = juce::jlimit(0, 5, option(spectralMode, layer));
+        c.amount = route(percent(spectralAmount, layer), m, rack::spectralAmountTarget, 0, 1);
+        c.size = juce::jlimit(0, 2, option(spectralSize, layer));
+        c.tone = route(percent(spectralTone, layer), m, rack::spectralToneTarget, 0, 1);
+        c.mix = route(percent(spectralMix, layer), m, rack::spectralMixTarget, 0, 1);
+        c.division = juce::jlimit(0, 25, option(spectralRate, layer));
         return c;
     }
 

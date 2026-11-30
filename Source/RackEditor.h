@@ -3,13 +3,14 @@
 #include "RackPresets.h"
 #include "Modulation.h"
 #include "Granular.h"
+#include "Spectral.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 
 namespace rack
 {
-inline constexpr size_t editorModuleCount = 11;
+inline constexpr size_t editorModuleCount = 12;
 inline constexpr int cartridgeSlots = 12;
 inline constexpr int cartridgeCopies = 2;
 inline constexpr int noCartridge = -2;
@@ -40,6 +41,9 @@ public:
     virtual StretchPreview stretchPreview(int instance) const = 0;
     // Where the grains of a Grain card are now, for its screen.
     virtual GrainPicture grainPicture(int instance) const = 0;
+
+    // The output spectrum of a Spectral card, for its screen.
+    virtual SpectrumPicture spectralPicture(int instance) const = 0;
     virtual std::array<float, 2> takeOutputPeaks() = 0;
     virtual void loadPreset(int index) = 0;
     virtual bool loadPresetFile(const juce::File& file) = 0;

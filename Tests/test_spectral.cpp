@@ -1,5 +1,6 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "PresetFile.h"
 #include "Spectral.h"
 
 #include <algorithm>
@@ -9,6 +10,8 @@
 #include <random>
 #include <stdexcept>
 #include <vector>
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
 
 namespace
 {
@@ -243,12 +246,153 @@ void windowMsConstantAcrossRates()
         check(seconds > .0464 * .88 && seconds < .0464 * 1.12, "window length drifted with sample rate " + std::to_string(rate));
     }
 }
+
+// ---- the whole plugin
+
+juce::RangedAudioParameter& findParameter(juce::AudioProcessor& processor, const juce::String& id)
+{
+    for (auto* parameter : processor.getParameters())
+        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(parameter); ranged != nullptr && ranged->paramID == id)
+            return *ranged;
+    throw std::runtime_error("Missing parameter: " + id.toStdString());
+}
+
+void setParam(juce::AudioProcessor& processor, const juce::String& id, float value)
+{
+    auto& parameter = findParameter(processor, id);
+    parameter.setValueNotifyingHost(parameter.convertTo0to1(value));
+}
+
+float getParam(juce::AudioProcessor& processor, const juce::String& id)
+{
+    auto& parameter = findParameter(processor, id);
+    return parameter.convertFrom0to1(parameter.getValue());
+}
+
+// Pushes a mono-in-both-channels signal through the plugin in 240 sample blocks and returns the left channel.
+Signal runPlugin(juce::AudioProcessor& processor, const Signal& x, const std::function<void(size_t)>& perBlock = {})
+{
+    constexpr int block = 240;
+    processor.prepareToPlay(48000, block);
+    juce::AudioBuffer<float> audio(2, block);
+    juce::MidiBuffer midi;
+    Signal y(x.size());
+    for (size_t start = 0; start + block <= x.size(); start += block)
+    {
+        if (perBlock)
+            perBlock(start);
+        for (int c = 0; c < 2; ++c)
+            std::copy_n(x.begin() + static_cast<long>(start), block, audio.getWritePointer(c));
+        processor.processBlock(audio, midi);
+        std::copy_n(audio.getReadPointer(0), block, y.begin() + static_cast<long>(start));
+    }
+    return y;
+}
+
+float largestStep(const Signal& y, size_t from)
+{
+    float step = 0;
+    for (size_t i = from + 1; i < y.size(); ++i)
+        step = std::max(step, std::abs(y[i] - y[i - 1]));
+    return step;
+}
+
+void parametersExist(juce::AudioProcessor& processor)
+{
+    for (const auto* id : { "spectral_active", "spectral_mode", "spectral_amount", "spectral_size", "spectral_tone",
+                            "spectral_mix", "spectral_rate" })
+    {
+        findParameter(processor, id);
+        findParameter(processor, juce::String("cart2_") + id);
+    }
+    check(getParam(processor, "spectral_active") == 0, "Spectral should start powered off");
+    check(getParam(processor, "spectral_mode") == 1, "Spectral should start in Smear mode");
+    check(getParam(processor, "spectral_size") == 1, "Spectral should start on the 2048 window");
+}
+
+void rackProcessesSpectral()
+{
+    const auto x = noise(48000, .3f, 3);
+    auto run = [&](bool spectral)
+    {
+        std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        setParam(*processor, "spectral_active", spectral ? 1.0f : 0.0f);
+        setParam(*processor, "spectral_mode", 4); // Sparse is clearly audible
+        setParam(*processor, "spectral_amount", 100);
+        setParam(*processor, "spectral_mix", 100);
+        return runPlugin(*processor, x);
+    };
+    const auto without = run(false), with = run(true);
+    double difference = 0;
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        check(std::isfinite(with[i]), "Spectral produced a non-finite sample inside the rack");
+        difference += std::abs(with[i] - without[i]);
+    }
+    check(difference / static_cast<double>(x.size()) > .01, "Powering Spectral on should change the sound");
+}
+
+void activeToggleNoPop()
+{
+    const auto x = sine(1000, 48000, 48000 * 2, .3f);
+    auto run = [&](bool toggling)
+    {
+        std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        setParam(*processor, "spectral_mix", 100);
+        setParam(*processor, "spectral_amount", 0);
+        return runPlugin(*processor, x, [&](size_t start)
+        {
+            if (toggling && start % 12000 == 0)
+                setParam(*processor, "spectral_active", (start / 12000) % 2 == 0 ? 1.0f : 0.0f);
+        });
+    };
+    const auto steady = largestStep(run(false), 24000), toggled = largestStep(run(true), 24000);
+    check(toggled <= steady * 1.5f + .05f, "Toggling Spectral popped: " + std::to_string(toggled) + " against " + std::to_string(steady));
+}
+
+void v7SessionLoads()
+{
+    std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    juce::MemoryBlock saved;
+    processor->getStateInformation(saved);
+    auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
+    check(xml != nullptr, "The saved state should be XML");
+    check(xml->getIntAttribute("stateVersion") == 8, "New sessions should be saved as state version 8");
+
+    // A version 7 rack: tape, grain, then a second copy of tape (numbered from 11 then, from 12 now).
+    constexpr uint64_t customRack = uint64_t { 1 } << 63;
+    xml->setAttribute("stateVersion", 7);
+    xml->setAttribute("cartridgeOrder", juce::String::toHexString(static_cast<juce::int64>(customRack | 2u | (12u << 5) | (13u << 10))));
+    juce::MemoryBlock old;
+    juce::AudioProcessor::copyXmlToBinary(*xml, old);
+    processor->setStateInformation(old.getData(), static_cast<int>(old.getSize()));
+
+    juce::MemoryBlock again;
+    processor->getStateInformation(again);
+    const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
+    check(restored != nullptr, "The restored state should be XML");
+    const auto order = static_cast<uint64_t>(restored->getStringAttribute("cartridgeOrder").getHexValue64());
+    const auto expected = customRack | 2u | (12u << 5) | (14u << 10);
+    check(order == expected, "A version 7 rack lost its cartridge numbering: "
+                                 + juce::String::toHexString(static_cast<juce::int64>(order)).toStdString());
+}
+
+void oldPresetLeavesSpectralOff(const char* presetPath)
+{
+    std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    setParam(*processor, "spectral_active", 1);
+    const auto state = rack::readPresetComponent(juce::File::getCurrentWorkingDirectory().getChildFile(presetPath));
+    check(state.has_value(), "Could not read the test preset");
+    processor->setStateInformation(state->getData(), static_cast<int>(state->getSize()));
+    check(getParam(*processor, "spectral_active") == 0, "A preset without Spectral should leave it powered off");
+}
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
     try
     {
+        juce::ScopedJuceInitialiser_GUI runtime;
         identityIsDelayedInput();
         mixZeroIsDry();
         freezeHoldsAfterInputStops();
@@ -257,6 +401,15 @@ int main()
         finiteEverywhere();
         modeAndSizeSwitchWhilePlaying();
         windowMsConstantAcrossRates();
+        {
+            std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+            parametersExist(*processor);
+        }
+        rackProcessesSpectral();
+        activeToggleNoPop();
+        v7SessionLoads();
+        check(argc > 1, "The test needs a converted .vstpreset path");
+        oldPresetLeavesSpectralOff(argv[1]);
     }
     catch (const std::exception& error)
     {

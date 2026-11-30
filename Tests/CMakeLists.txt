@@ -13,7 +13,8 @@ foreach(test_target IN ITEMS MELTITTransportTest MELTITEditorTest MELTITSpectral
 endforeach()
 
 add_test(NAME MELTIT.Transport COMMAND MELTITTransportTest)
-add_test(NAME MELTIT.Spectral COMMAND MELTITSpectralTest)
+add_test(NAME MELTIT.Spectral COMMAND MELTITSpectralTest
+    "${PROJECT_SOURCE_DIR}/Resources/Presets/3. BASIC FX/REVERSE/-OCTAVE 1-2.vstpreset")
 add_test(NAME MELTIT.Editor COMMAND MELTITEditorTest
     "${CMAKE_CURRENT_BINARY_DIR}/editor-preview.png"
     "${PROJECT_SOURCE_DIR}/Resources/Presets/3. BASIC FX/REVERSE/-OCTAVE 1-2.vstpreset"
