@@ -89,7 +89,7 @@ constexpr std::array<ModuleInfo, editorModuleCount> modules {{
     { "Tape", "tape" }, { "Tremolo", "tremolo" }, { "Saturation", "saturation" },
     { "Resampler", "resampler" }, { "Chorus", "chorus" }, { "Delay", "delay" },
     { "Reverse", "reverse" }, { "Reverb", "reverb" }, { "Stretch", "stretch" }, { "VHS", "vhs" },
-    { "Grain", "grain" }
+    { "Grain", "grain" }, { "Spectral", "spectral" }
 }};
 
 // Overshoots its end a little and settles back, like a part landing against a spring stop.
@@ -158,7 +158,7 @@ constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "reverb_size", "reverb_pre_delay", "grain_size", "grain_density", "grain_pitch", "grain_mix",
     "grain_position", "grain_feedback", "grain_window", "grain_pitch_random", "grain_size_random",
     "grain_density_random", "grain_width", "grain_offset", "grain_voices", "grain_stretch_speed",
-    "grain_tone_lowpass", "grain_tone_highpass" };
+    "grain_tone_lowpass", "grain_tone_highpass", "spectral_amount", "spectral_tone", "spectral_mix" };
 
 // The modulation sources in the order of their jacks: parameter prefix and cable colour.
 constexpr std::array<const char*, 7> sourcePrefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_" };
@@ -957,6 +957,7 @@ public:
             case 8: // Stretch
             case 9: // VHS
             case 10: // Grain
+            case 11: // Spectral
                 return cream;
             default:
                 return metalInk;
@@ -1522,7 +1523,8 @@ constexpr std::array<FeatureKnobs, editorModuleCount> featured {{
     {{ "size", "decay", "pre_delay", "mix" }},
     {{ "ratio", "cycle", "mix", nullptr }},
     {{ "wear", "tracking", "wobble", nullptr }},
-    {{ "size", "density", "pitch", "mix" }}
+    {{ "size", "density", "pitch", "mix" }},
+    {{ "amount", "size", "tone", "mix" }}
 }};
 
 juce::String controlName(juce::RangedAudioParameter& parameter, const juce::String& prefix)
@@ -1948,6 +1950,96 @@ private:
     juce::VBlankAttachment frames { this, [this] { tick(); } };
 };
 
+// The Spectral card's screen: the spectrum the card is making, as 48 log-spaced bars from low to high, each with a
+// peak mark that falls back slowly. An idle card shows a dim, flat floor.
+class SpectralScreen final : public juce::Component
+{
+public:
+    SpectralScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : active(state.getRawParameterValue(prefix + "active")), mode(state.getParameter(prefix + "mode")),
+          size(state.getParameter(prefix + "size"))
+    {
+        setComponentID(prefix + "screen");
+        setTitle("Spectrum of the Spectral card");
+        setInterceptsMouseClicks(false, false);
+    }
+
+    std::function<SpectrumPicture()> source;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        g.setColour(juce::Colours::white.withAlpha(.1f));
+        g.drawRoundedRectangle(area.translated(0, 1), 5, 1);
+        g.setColour(juce::Colour(0xff070a16));
+        g.fillRoundedRectangle(area, 5);
+        g.setGradientFill(juce::ColourGradient(juce::Colours::black.withAlpha(.55f), 0, area.getY(),
+                                               juce::Colours::transparentBlack, 0, area.getY() + 10, false));
+        g.fillRoundedRectangle(area, 5);
+        g.setColour(juce::Colours::black.withAlpha(.7f));
+        g.drawRoundedRectangle(area, 5, 1);
+
+        const auto graph = area.reduced(9, 0).withTrimmedTop(17).withTrimmedBottom(7);
+        const auto alpha = on ? 1.f : .35f;
+        for (int i = 1; i < 4; ++i)
+        {
+            g.setColour(ice.withAlpha(.1f * alpha));
+            g.drawHorizontalLine(juce::roundToInt(graph.getY() + graph.getHeight() * static_cast<float>(i) / 4.f), graph.getX(),
+                                 graph.getRight());
+        }
+
+        const auto picture = on && source ? source() : SpectrumPicture {};
+        const auto count = static_cast<float>(picture.bars.size());
+        const auto slot = graph.getWidth() / count;
+        for (size_t i = 0; i < picture.bars.size(); ++i)
+        {
+            auto level = juce::jlimit(0.f, 1.f, picture.bars[i]);
+            level = level > peaks[i] ? level : juce::jmax(level, peaks[i] - .012f);
+            peaks[i] = level;
+            const auto height = juce::jmax(1.5f, graph.getHeight() * picture.bars[i]);
+            const auto bar = juce::Rectangle<float>(graph.getX() + slot * static_cast<float>(i) + 1, graph.getBottom() - height,
+                                                    slot - 2, height);
+            g.setGradientFill(juce::ColourGradient(violet.withAlpha(.9f * alpha), 0, graph.getBottom(),
+                                                   ice.withAlpha(.95f * alpha), 0, graph.getY(), false));
+            g.fillRect(bar);
+            g.setColour(juce::Colours::white.withAlpha(.65f * alpha));
+            g.fillRect(bar.getX(), graph.getBottom() - graph.getHeight() * peaks[i] - 1.5f, bar.getWidth(), 1.5f);
+        }
+
+        const auto status = area.reduced(7, 3).removeFromTop(12);
+        g.setFont(readoutFont(10.5f));
+        g.setColour(ice.withAlpha(.85f * alpha));
+        static constexpr std::array names { "FREEZE", "SMEAR", "DRIFT", "WARP", "SPARSE", "PHASE" };
+        const auto modeIndex = juce::jlimit(0, 5, juce::roundToInt(mode->convertFrom0to1(mode->getValue())));
+        g.drawText(names[static_cast<size_t>(modeIndex)], status, juce::Justification::centredLeft);
+        static constexpr std::array windows { "23", "46", "93" };
+        const auto sizeIndex = juce::jlimit(0, 2, juce::roundToInt(size->convertFrom0to1(size->getValue())));
+        g.setColour(violet.brighter(.4f).withAlpha(.85f * alpha));
+        const auto windowText = picture.windowMs > 0 ? juce::String(juce::roundToInt(picture.windowMs))
+                                                     : juce::String(windows[static_cast<size_t>(sizeIndex)]);
+        g.drawText(windowText + " MS", status, juce::Justification::centredRight);
+        retro::crtGlass(g, area, 5);
+    }
+
+private:
+    void tick()
+    {
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        if (on || wasOn)
+            repaint();
+        wasOn = on;
+    }
+
+    const juce::Colour ice { 0xff9fe3ff }, violet { 0xff7a5cf0 };
+    const std::atomic<float>* active;
+    juce::RangedAudioParameter* mode;
+    juce::RangedAudioParameter* size;
+    std::array<float, SpectrumPicture {}.bars.size()> peaks {};
+    bool wasOn = true;
+    juce::VBlankAttachment frames { this, [this] { tick(); } };
+};
+
 // The cassette in the Tape card's window. Its spools turn while audio plays, swaying with the wow, slowing with a
 // Stretch further down the chain and spinning up or down like a motor; a hard-worked tape shows tracking trouble.
 // It can be handled: pressing on it holds the tape still, dragging sideways winds it on or pulls it back, and
@@ -2096,6 +2188,11 @@ public:
             grainScreen = std::make_unique<GrainScreen>(state, prefix);
             addAndMakeVisible(*grainScreen);
         }
+        if (prefix.endsWith("spectral_"))
+        {
+            spectralScreen = std::make_unique<SpectralScreen>(state, prefix);
+            addAndMakeVisible(*spectralScreen);
+        }
         if (prefix.endsWith("tape_"))
         {
             for (const auto* id : { "depth", "wow_rate", "flutter_amount", "dropout_depth" })
@@ -2121,7 +2218,7 @@ public:
         else
         {
             const auto* quickParameter = prefix.endsWith("reverb_") ? "type" : prefix.endsWith("stretch_") ? "engine"
-                : prefix.endsWith("vhs_") ? "speed" : prefix.endsWith("grain_") ? "scale"
+                : prefix.endsWith("vhs_") ? "speed" : prefix.endsWith("grain_") ? "scale" : prefix.endsWith("spectral_") ? "mode"
                 : prefix.endsWith("chorus_") ? "stereo" : prefix.endsWith("tape_") ? "noise_type" : nullptr;
             if (quickParameter != nullptr)
             {
@@ -2219,6 +2316,13 @@ public:
     // Supplies the live Stretch program for the screen on a Stretch card.
     std::function<StretchPreview()> stretchSource;
 
+    // Supplies the live spectrum for the screen on a Spectral card.
+    void setSpectralSource(std::function<SpectrumPicture()> source)
+    {
+        if (spectralScreen)
+            spectralScreen->source = std::move(source);
+    }
+
     // Supplies the live grains for the screen on a Grain card.
     void setGrainSource(std::function<GrainPicture()> source)
     {
@@ -2270,6 +2374,8 @@ public:
             vhsScreen->setBounds(retro::cardScreen(type));
         if (grainScreen)
             grainScreen->setBounds(retro::cardScreen(type));
+        if (spectralScreen)
+            spectralScreen->setBounds(retro::cardScreen(type));
         if (!tapeValues.empty())
             reels.setBounds(retro::tapeWindowBounds(getLocalBounds()).getSmallestIntegerContainer());
     }
@@ -2400,6 +2506,7 @@ private:
     TapeReels reels;
     std::unique_ptr<VhsScreen> vhsScreen;
     std::unique_ptr<GrainScreen> grainScreen;
+    std::unique_ptr<SpectralScreen> spectralScreen;
     std::vector<const std::atomic<float>*> tapeValues;
     std::array<PaintCache, 2> panel;
 };
@@ -6908,6 +7015,8 @@ private:
                         slot->drawer->stretchSource = [this, instance] { return model.stretchPreview(instance); };
                     if (juce::String(modules[type].prefix) == "grain")
                         slot->drawer->setGrainSource([this, instance] { return model.grainPicture(instance); });
+                    if (juce::String(modules[type].prefix) == "spectral")
+                        slot->drawer->setSpectralSource([this, instance] { return model.spectralPicture(instance); });
                 }
                 // A cartridge landing in its dock knocks the rack: the cards beside it jump and ring out, the
                 // nearest first and hardest.

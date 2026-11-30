@@ -1,7 +1,8 @@
 add_executable(MELTITTransportTest test_transport.cpp)
 add_executable(MELTITEditorTest test_editor.cpp)
+add_executable(MELTITSpectralTest test_spectral.cpp)
 
-foreach(test_target IN ITEMS MELTITTransportTest MELTITEditorTest)
+foreach(test_target IN ITEMS MELTITTransportTest MELTITEditorTest MELTITSpectralTest)
     target_compile_features(${test_target} PRIVATE cxx_std_20)
     target_include_directories(${test_target} PRIVATE
         "${PROJECT_SOURCE_DIR}/Source"
@@ -12,6 +13,8 @@ foreach(test_target IN ITEMS MELTITTransportTest MELTITEditorTest)
 endforeach()
 
 add_test(NAME MELTIT.Transport COMMAND MELTITTransportTest)
+add_test(NAME MELTIT.Spectral COMMAND MELTITSpectralTest
+    "${PROJECT_SOURCE_DIR}/Resources/Presets/3. BASIC FX/REVERSE/-OCTAVE 1-2.vstpreset")
 add_test(NAME MELTIT.Editor COMMAND MELTITEditorTest
     "${CMAKE_CURRENT_BINARY_DIR}/editor-preview.png"
     "${PROJECT_SOURCE_DIR}/Resources/Presets/3. BASIC FX/REVERSE/-OCTAVE 1-2.vstpreset"
@@ -35,4 +38,5 @@ add_test(NAME MELTIT.Editor COMMAND MELTITEditorTest
     "${CMAKE_CURRENT_BINARY_DIR}/editor-grain-controls.png"
     "${CMAKE_CURRENT_BINARY_DIR}/editor-mod-xy.png"
     "${CMAKE_CURRENT_BINARY_DIR}/editor-cables-docked.png"
-    "${CMAKE_CURRENT_BINARY_DIR}/editor-cable-feedthrough.png")
+    "${CMAKE_CURRENT_BINARY_DIR}/editor-cable-feedthrough.png"
+    "${CMAKE_CURRENT_BINARY_DIR}/editor-spectral.png")

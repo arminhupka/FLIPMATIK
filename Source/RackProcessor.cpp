@@ -12,6 +12,7 @@
 #include "TimeStretch.h"
 #include "VhsDegrade.h"
 #include "Granular.h"
+#include "Spectral.h"
 #include "TapeTransport.h"
 #include "GenerationLoss.h"
 
@@ -46,6 +47,7 @@ enum Parameter
     grainPitchRandom, grainSizeRandom, grainDensityRandom, grainWidth, grainReverse, grainWindow, grainVoices,
     grainFeedback, grainHighpass, grainLowpass, grainStretch, grainStretchSpeed, grainRetrigger, grainMix,
     grainOffset, grainToneHighpass, grainToneLowpass,
+    spectralActive, spectralMode, spectralAmount, spectralSize, spectralTone, spectralMix, spectralRate,
     parameterCount
 };
 
@@ -79,22 +81,24 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "grain_active", "grain_scale", "grain_size", "grain_density", "grain_sync", "grain_division", "grain_position",
     "grain_pitch", "grain_pitch_random", "grain_size_random", "grain_density_random", "grain_width", "grain_reverse",
     "grain_window", "grain_voices", "grain_feedback", "grain_highpass", "grain_lowpass", "grain_stretch",
-    "grain_stretch_speed", "grain_retrigger", "grain_mix", "grain_offset", "grain_tone_highpass", "grain_tone_lowpass"
+    "grain_stretch_speed", "grain_retrigger", "grain_mix", "grain_offset", "grain_tone_highpass", "grain_tone_lowpass",
+    "spectral_active", "spectral_mode", "spectral_amount", "spectral_size", "spectral_tone", "spectral_mix",
+    "spectral_rate"
 };
 
 enum Module
 {
     tapeModule, tremoloModule, saturationModule, resamplerModule, chorusModule, delayModule,
-    reverseModule, reverbModule, stretchModule, vhsModule, grainModule, moduleCount
+    reverseModule, reverbModule, stretchModule, vhsModule, grainModule, spectralModule, moduleCount
 };
 using ChainOrder = std::array<Module, moduleCount>;
 static_assert(moduleCount == rack::editorModuleCount);
 static_assert(moduleCount * rack::cartridgeCopies <= 32, "leavingCartridges keeps one bit per instance");
 constexpr std::array cartridgePrefixes { "tape_", "tremolo_", "saturation_", "resampler_", "chorus_",
-                                         "delay_", "reverse_", "reverb_", "stretch_", "vhs_", "grain_" };
+                                         "delay_", "reverse_", "reverb_", "stretch_", "vhs_", "grain_", "spectral_" };
 constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationActive, resamplerActive,
                                         chorusActive, delayActive, reverseActive, reverbActive, stretchActive,
-                                        vhsActive, grainActive };
+                                        vhsActive, grainActive, spectralActive };
 constexpr uint64_t customRack = uint64_t{1} << 63;
 constexpr int bitsPerSlot = 5;
 constexpr uint64_t slotMask = (1u << bitsPerSlot) - 1u;
@@ -126,6 +130,7 @@ struct EffectBank
     rack::TimeStretch stretchEffect;
     rack::VhsDegrade vhsEffect;
     rack::GranularCloud grainEffect;
+    rack::SpectralMutator spectralEffect;
     rack::AnalogMotion analogMotion;
     std::array<juce::SmoothedValue<float>, moduleCount> moduleWet;
     // A cartridge just put into the rack swells in from silence while its card drops out of the dock, instead of
@@ -329,6 +334,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(grainToneHighpass, "Grain Tone HPF", "Hz", 20, 5000, 1, 20, 300);
     number(grainToneLowpass, "Grain Tone LPF", "Hz", 200, 20000, 1, 20000, 3000);
     number(grainMix, "Grain Mix", "%", 0, 100, .1f, 50);
+    toggle(spectralActive, "Spectral Active", false);
+    choice(spectralMode, "Spectral Mode", { "Freeze", "Smear", "Drift", "Warp", "Sparse", "Phase" }, 1);
+    number(spectralAmount, "Spectral Amount", "%", 0, 100, .1f, 50);
+    choice(spectralSize, "Spectral Size", { "1K", "2K", "4K" }, 1);
+    number(spectralTone, "Spectral Tone", "%", 0, 100, .1f, 50);
+    number(spectralMix, "Spectral Mix", "%", 0, 100, .1f, 50);
+    choice(spectralRate, "Spectral Rate", rack::GranularCloud::divisionNames(), 18);
     toggle(transportStop, "Tape Stop", false);
     number(transportStopTime, "Tape Stop Time", "ms", 50, 4000, 1, 900, 700);
     number(transportStartTime, "Tape Start Time", "ms", 20, 2000, 1, 350, 300);
@@ -376,6 +388,7 @@ public:
         const auto channels = juce::jlimit(1, 2, getTotalNumOutputChannels());
         const auto capacity = juce::jlimit(32, 1024, maximumBlockSize);
         wetBuffer.setSize(channels, capacity);
+        dryBuffer.setSize(channels, capacity);
         blendBuffer.resize(static_cast<size_t>(capacity));
         globals.prepare(sampleRate, channels, globalControls());
         displayTempo.store(120.0f, std::memory_order_relaxed);
@@ -399,6 +412,8 @@ public:
             bank.stretchEffect.prepare(sampleRate, stretchControls(routed, layer));
             bank.vhsEffect.prepare(sampleRate, vhsControls(routed, layer));
             bank.grainEffect.prepare(sampleRate, grainControls(routed, layer));
+            bank.spectralEffect.setGridPhase(layer);
+            bank.spectralEffect.prepare(sampleRate, spectralControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 rack::initialise(bank.moduleWet[i], sampleRate, value(enabledParameters[i], layer), powerSeconds);
@@ -412,6 +427,21 @@ public:
         heldNotes = 0;
         rack::initialise(orderFade, sampleRate, 1.0f, 0.005);
         activeOrder = processingOrder();
+
+        // The dry path of Global Mix waits as long as the Spectral cards in the chain do. The card's latency is fixed,
+        // so it is known here; a card present when playback starts is accounted for at once.
+        const auto latency = banks[0].spectralEffect.latencySamples();
+        size_t ringSize = 1;
+        while (ringSize < static_cast<size_t>(4 * latency + 8))
+            ringSize <<= 1;
+        for (auto& ring : dryRing)
+            ring.assign(ringSize, 0.0f);
+        dryMask = static_cast<int64_t>(ringSize) - 1;
+        dryPosition = 0;
+        dryStep = static_cast<float>(1.0 / (.025 * sampleRate));
+        dryBlend = 1.0f;
+        dryFrom = dryTo = updateSpectralPresence(true);
+        setLatencySamples(dryTo);
     }
 
     void releaseResources() override {}
@@ -477,6 +507,7 @@ public:
             bank.stretchEffect.beginBlock(stretchControls(routed, layer), playHead, audio.getNumSamples());
             bank.vhsEffect.setTargets(vhsControls(routed, layer));
             bank.grainEffect.beginBlock(grainControls(routed, layer), playHead);
+            bank.spectralEffect.beginBlock(spectralControls(routed, layer), playHead);
             for (size_t i = 0; i < enabledParameters.size(); ++i)
                 bank.moduleWet[i].setTargetValue(value(enabledParameters[i], layer));
         }
@@ -516,12 +547,21 @@ public:
         }
         if ((leaving & ~present) != 0)
             leavingCartridges.fetch_and(present, std::memory_order_acq_rel);
+        // Spectral cards in the signal path add their fixed latency; the host is told, and the dry path follows.
+        if (const auto latency = updateSpectralPresence(); latency != dryTo)
+        {
+            dryFrom = dryTo;
+            dryTo = latency;
+            dryBlend = 0.0f;
+            setLatencySamples(latency);
+        }
         const auto channelCount = audio.getNumChannels();
         auto* const* data = audio.getArrayOfWritePointers();
         const auto fromSidechain = sideChannels > 0 && modulationParameters.settings().env.sidechain;
         const auto* sideLeft = fromSidechain ? buffer.getReadPointer(sideOffset) : nullptr;
         const auto* sideRight = fromSidechain ? buffer.getReadPointer(sideOffset + juce::jmin(1, sideChannels - 1)) : nullptr;
         auto* const* wet = wetBuffer.getArrayOfWritePointers();
+        auto* const* dry = dryBuffer.getArrayOfWritePointers();
         for (int start = 0; start < audio.getNumSamples(); start += wetBuffer.getNumSamples())
         {
             const auto count = juce::jmin(wetBuffer.getNumSamples(), audio.getNumSamples() - start);
@@ -534,6 +574,20 @@ public:
                 if (modulation.update(i))
                     for (int layer = 0; layer < layers; ++layer)
                         applyRoutedTargets(routed, layer);
+                for (int c = 0; c < channelCount; ++c)
+                {
+                    auto& ring = dryRing[static_cast<size_t>(c)];
+                    ring[static_cast<size_t>(dryPosition & dryMask)] = data[c][i];
+                    const auto late = ring[static_cast<size_t>((dryPosition - dryTo) & dryMask)];
+                    dry[c][j] = dryFrom == dryTo ? late
+                        : std::lerp(ring[static_cast<size_t>((dryPosition - dryFrom) & dryMask)], late, dryBlend);
+                }
+                ++dryPosition;
+                if (dryBlend < 1.0f && (dryBlend += dryStep) >= 1.0f)
+                {
+                    dryBlend = 1.0f;
+                    dryFrom = dryTo;
+                }
                 std::array<rack::MotionFrames, rack::cartridgeCopies> motion {};
                 for (int layer = 0; layer < layers; ++layer)
                     motion[layer] = banks[layer].analogMotion.next();
@@ -576,7 +630,7 @@ public:
                 for (int j = 0; j < count; ++j)
                 {
                     auto& output = data[c][start + j];
-                    output = std::lerp(output, wet[c][j], blendBuffer[static_cast<size_t>(j)]);
+                    output = std::lerp(dry[c][j], wet[c][j], blendBuffer[static_cast<size_t>(j)]);
                 }
             }
         }
@@ -624,6 +678,8 @@ public:
                 tail = std::max(tail, banks[layer].stretchEffect.tailSeconds());
             if (type == grainModule)
                 tail = std::max(tail, banks[layer].grainEffect.tailSeconds());
+            if (type == spectralModule)
+                tail = std::max(tail, banks[layer].spectralEffect.tailSeconds());
         }
         return tail + (globalPitchAmount() == 0 ? 0.0 : globals.pitchTailSeconds());
     }
@@ -636,7 +692,7 @@ public:
     void getStateInformation(juce::MemoryBlock& output) override
     {
         auto updated = state.copyState();
-        updated.setProperty("stateVersion", 7, nullptr);
+        updated.setProperty("stateVersion", 8, nullptr);
         const auto order = cartridgeState.load(std::memory_order_acquire);
         if (order != 0)
             updated.setProperty("cartridgeOrder", juce::String::toHexString(static_cast<juce::int64>(order)), nullptr);
@@ -664,7 +720,7 @@ private:
         {
             const auto restored = juce::ValueTree::fromXml(*xml);
             const auto version = static_cast<int>(restored.getProperty("stateVersion", 1));
-            if (version < 1 || version > 7)
+            if (version < 1 || version > 8)
                 return false;
 
             rackGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -678,8 +734,8 @@ private:
             }
             auto order = static_cast<uint64_t>(restored.getProperty("cartridgeOrder").toString().getHexValue64());
             // Racks saved with fewer effects numbered second copies from that count; they now start later.
-            if (version < 7)
-                order = withNewNumbering(order, version < 6 ? vhsModule : grainModule);
+            if (version < 8)
+                order = withNewNumbering(order, version < 6 ? vhsModule : version < 7 ? grainModule : spectralModule);
             if (restored.hasProperty("editorScale"))
                 setEditorScale(static_cast<float>(static_cast<double>(restored.getProperty("editorScale"))));
             state.replaceState(migrated);
@@ -703,7 +759,8 @@ private:
     }
 
     // Racks saved before the VHS cartridge numbered second copies from 9 (one past the nine effects then), and
-    // racks saved before the Grain cartridge from 10; they now start at moduleCount.
+    // racks saved before the Grain cartridge from 10, and racks saved before Spectral from 11; they now start at
+    // moduleCount.
     static uint64_t withNewNumbering(uint64_t packed, int previousModules)
     {
         if ((packed & customRack) == 0)
@@ -781,6 +838,25 @@ private:
             std::copy_if(visible.begin(), visible.end(), order.begin(), [](int item) { return item >= 0; });
         }
         return order;
+    }
+
+    // Marks which Spectral cards are in the signal path and returns the latency they add up to. A card in a custom
+    // rack counts for as long as it is inserted; in a preset's fixed rack it counts while it is powered on (or
+    // still fading out), since there the power switch is what takes it out of the chain.
+    int updateSpectralPresence(bool immediately = false)
+    {
+        const auto custom = cartridgeState.load(std::memory_order_acquire) != 0;
+        auto count = 0;
+        for (int layer = 0; layer < rack::cartridgeCopies; ++layer)
+        {
+            const auto instance = layer * moduleCount + spectralModule;
+            const auto inOrder = std::find(activeOrder.begin(), activeOrder.end(), instance) != activeOrder.end();
+            const auto present = inOrder && (custom || value(spectralActive, layer) > .5f
+                                             || banks[layer].moduleWet[spectralModule].getCurrentValue() > .001f);
+            banks[layer].spectralEffect.setPresent(present, immediately);
+            count += present ? 1 : 0;
+        }
+        return count * banks[0].spectralEffect.latencySamples();
     }
 
     static int slotCount(const rack::CartridgeOrder& order)
@@ -901,6 +977,11 @@ private:
     rack::GrainPicture grainPicture(int instance) const override
     {
         return banks[instance / moduleCount].grainEffect.picture();
+    }
+
+    rack::SpectrumPicture spectralPicture(int instance) const override
+    {
+        return banks[instance / moduleCount].spectralEffect.picture();
     }
 
     rack::StretchPreview stretchPreview(int instance) const override
@@ -1046,6 +1127,7 @@ private:
                 case stretchModule: bank.stretchEffect.process(frame, channelCount, wet); break;
                 case vhsModule: bank.vhsEffect.process(frame, channelCount, wet); break;
                 case grainModule: bank.grainEffect.process(frame, channelCount, wet); break;
+                case spectralModule: bank.spectralEffect.process(frame, channelCount, wet); break;
                 case moduleCount: jassertfalse; break;
             }
         }
@@ -1081,6 +1163,7 @@ private:
         bank.stretchEffect.setRoutedTargets(stretchControls(routed, layer));
         bank.vhsEffect.setTargets(vhsControls(routed, layer));
         bank.grainEffect.setTargets(grainControls(routed, layer));
+        bank.spectralEffect.setTargets(spectralControls(routed, layer));
     }
     float globalPitchAmount() const { return value(globalPitch) + .01f * value(globalDetune); }
 
@@ -1108,9 +1191,10 @@ private:
         insert(reverseModule, 6, option(reverseSlot));
         insert(reverbModule, 7, option(reverbSlot));
         insert(stretchModule, 8, option(stretchSlot));
-        // Sessions from before the VHS and Grain cartridges have no place for them; they run last.
+        // Sessions from before the VHS, Grain and Spectral cartridges have no place for them; they run last.
         result[vhsModule] = vhsModule;
         result[grainModule] = grainModule;
+        result[spectralModule] = spectralModule;
         return result;
     }
 
@@ -1235,6 +1319,18 @@ private:
         return c;
     }
 
+    rack::SpectralControls spectralControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::SpectralControls c;
+        c.mode = juce::jlimit(0, 5, option(spectralMode, layer));
+        c.amount = route(percent(spectralAmount, layer), m, rack::spectralAmountTarget, 0, 1);
+        c.size = juce::jlimit(0, 2, option(spectralSize, layer));
+        c.tone = route(percent(spectralTone, layer), m, rack::spectralToneTarget, 0, 1);
+        c.mix = route(percent(spectralMix, layer), m, rack::spectralMixTarget, 0, 1);
+        c.division = juce::jlimit(0, 25, option(spectralRate, layer));
+        return c;
+    }
+
     rack::StretchControls stretchControls(const rack::ModOffsets& m, int layer = 0) const
     {
         return { route(value(stretchRatio, layer), m, rack::stretchRatioTarget, 1, 20), percent(stretchStart, layer),
@@ -1255,7 +1351,11 @@ private:
     rack::ModulationParameters modulationParameters;
     rack::Modulation modulation;
     rack::GlobalEffects globals;
-    juce::AudioBuffer<float> wetBuffer;
+    juce::AudioBuffer<float> wetBuffer, dryBuffer;
+    std::array<std::vector<float>, 2> dryRing;
+    int64_t dryPosition = 0, dryMask = 0;
+    int dryFrom = 0, dryTo = 0;
+    float dryBlend = 1.0f, dryStep = .01f;
     std::vector<float> blendBuffer;
     std::array<std::array<const std::atomic<float>*, parameterCount>, rack::cartridgeCopies> values {};
     std::array<EffectBank, rack::cartridgeCopies> banks;
