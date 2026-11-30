@@ -56,6 +56,11 @@ public:
 
     // The band levels of a Vocoder card's voice, for its screen.
     virtual VocoderPicture vocoderPicture(int instance) const = 0;
+
+    // The SHAPE modulation source's hand-drawn curve. Setting it takes effect on the next audio block and is saved
+    // with the session.
+    virtual ShapeCurve shapeCurve() const = 0;
+    virtual void setShapeCurve(const ShapeCurve& curve) = 0;
     virtual std::array<float, 2> takeOutputPeaks() = 0;
     virtual void loadPreset(int index) = 0;
     virtual bool loadPresetFile(const juce::File& file) = 0;

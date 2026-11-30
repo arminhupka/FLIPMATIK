@@ -3,6 +3,7 @@
 #include "PresetFile.h"
 #include "RackPresets.h"
 #include "Spectral.h"
+#include "ShapeCurve.h"
 
 #include <algorithm>
 #include <chrono>
@@ -525,6 +526,33 @@ void thirtyCardRack()
     }
 }
 
+// The SHAPE curve is saved with the session and comes back; a session from before it gets the default curve.
+void shapeCurveSaved()
+{
+    std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    juce::MemoryBlock saved;
+    processor->getStateInformation(saved);
+    auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
+    check(xml->getStringAttribute("shapeCurve") == rack::ShapeCurve {}.toText(), "A new session should save the default SHAPE curve");
+    const auto drawn = rack::ShapeCurve::preset(4).toText();
+    xml->setAttribute("shapeCurve", drawn);
+    juce::MemoryBlock withShape;
+    juce::AudioProcessor::copyXmlToBinary(*xml, withShape);
+    processor->setStateInformation(withShape.getData(), static_cast<int>(withShape.getSize()));
+    juce::MemoryBlock again;
+    processor->getStateInformation(again);
+    check(juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()))->getStringAttribute("shapeCurve") == drawn,
+          "The SHAPE curve did not come back from a saved session");
+    xml->removeAttribute("shapeCurve");
+    juce::MemoryBlock old;
+    juce::AudioProcessor::copyXmlToBinary(*xml, old);
+    processor->setStateInformation(old.getData(), static_cast<int>(old.getSize()));
+    juce::MemoryBlock reset;
+    processor->getStateInformation(reset);
+    check(juce::AudioProcessor::getXmlFromBinary(reset.getData(), static_cast<int>(reset.getSize()))->getStringAttribute("shapeCurve")
+              == rack::ShapeCurve {}.toText(), "A session from before SHAPE did not get the default curve");
+}
+
 void oldPresetLeavesSpectralOff(const char* presetPath)
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -655,6 +683,7 @@ int main(int argc, char** argv)
         v7SessionLoads();
         v8SessionLoads();
         thirtyCardRack();
+        shapeCurveSaved();
         factoryPresetsLoad();
         if (std::getenv("SPECTRAL_BENCH") != nullptr)
             benchmarkWorstSample();

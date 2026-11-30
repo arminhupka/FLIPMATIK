@@ -164,9 +164,10 @@ constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "vocoder_mix" };
 
 // The modulation sources in the order of their jacks: parameter prefix and cable colour.
-constexpr std::array<const char*, 7> sourcePrefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_" };
-constexpr std::array<juce::uint32, 7> sourceColours { 0xffe0473c, 0xfff0b030, 0xff3c98e6, 0xff4fd18b, 0xffb07cf0,
-                                                      0xffe6c15a, 0xff8ff5c4 };
+constexpr std::array<const char*, 8> sourcePrefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_",
+                                                     "shape_" };
+constexpr std::array<juce::uint32, 8> sourceColours { 0xffe0473c, 0xfff0b030, 0xff3c98e6, 0xff4fd18b, 0xffb07cf0,
+                                                      0xffe6c15a, 0xff8ff5c4, 0xffff6fae };
 
 // A patch socket set into a panel: a chrome nut round a dark hole, larger than a knob's input.
 void paintPanelSocket(juce::Graphics& g, juce::Point<float> centre, float size, float opacity, bool hot)
@@ -4390,18 +4391,15 @@ public:
 class MasterStrip final : public juce::Component
 {
 public:
-    static constexpr size_t jackCount = 7;
-    static constexpr std::array<const char*, jackCount> jackNames { "LFO 1", "LFO 2", "MACRO", "ENV", "SEQ", "X", "Y" };
+    static constexpr size_t jackCount = 8;
+    static constexpr std::array<const char*, jackCount> jackNames { "LFO 1", "LFO 2", "MACRO", "ENV", "SEQ", "X", "Y", "SHAPE" };
     static constexpr std::array<const char*, jackCount> jackIds { "lfo_1_jack", "lfo_2_jack", "macro_jack", "env_jack",
-                                                                  "seq_jack", "xy_x_jack", "xy_y_jack" };
+                                                                  "seq_jack", "xy_x_jack", "xy_y_jack", "shape_jack" };
 
     explicit MasterStrip(juce::AudioProcessorValueTreeState& state)
     {
         setComponentID("master_strip");
         setTitle("Master controls");
-        stopKey.setTitle("Tape Stop");
-        addAndMakeVisible(stopKey);
-        stopAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(state, "transport_stop", stopKey);
         for (size_t i = 0; i < jackMarkers.size(); ++i)
         {
             // Empty markers that only hold each socket's place; the patch cable layer handles the mouse.
@@ -4507,8 +4505,6 @@ public:
     void resized() override
     {
         auto strip = getLocalBounds();
-        stopKey.setBounds(strip.removeFromLeft(72).reduced(0, 2));
-        strip.removeFromLeft(7);
         jackArea = strip.removeFromLeft(42 * static_cast<int>(jackCount) + 10);
         for (size_t i = 0; i < jackMarkers.size(); ++i)
             jackMarkers[i].setBounds(juce::Rectangle<float>(14, 14).withCentre(
@@ -4535,7 +4531,7 @@ private:
     void paintIndicator(juce::Graphics& g, size_t source, juce::Rectangle<float> area) const
     {
         static constexpr std::array<juce::uint32, jackCount> colours { 0xffe0473c, 0xfff0b030, 0xff3c98e6, 0xff4fd18b,
-                                                                       0xffb07cf0, 0xffe6c15a, 0xff8ff5c4 };
+                                                                       0xffb07cf0, 0xffe6c15a, 0xff8ff5c4, 0xffff6fae };
         const juce::Colour colour(colours[source]);
         switch (source)
         {
@@ -4588,6 +4584,20 @@ private:
                 }
                 break;
             }
+            case 7:
+            {
+                // A dot running along a rail, as bright as the curve is high where it is.
+                const auto rail = area.withSizeKeepingCentre(area.getWidth(), 2);
+                g.setColour(colour.withAlpha(.2f));
+                g.fillRoundedRectangle(rail, 1);
+                const auto x = rail.getX() + rail.getWidth() * juce::jlimit(0.f, 1.f, activity.shapePhase);
+                const auto level = .25f + .75f * juce::jlimit(0.f, 1.f, activity.shape);
+                g.setColour(colour.withAlpha(.3f * level));
+                g.fillEllipse(juce::Rectangle<float>(8, 8).withCentre({ x, rail.getCentreY() }));
+                g.setColour(colour.withAlpha(level));
+                g.fillEllipse(juce::Rectangle<float>(4, 4).withCentre({ x, rail.getCentreY() }));
+                break;
+            }
             default:
             {
                 // Eight dots, one lit for each pair of steps as the sequence runs.
@@ -4618,8 +4628,6 @@ private:
         { "global_detune", "Tune", "ct", 0, true }, { "global_generations", "Gen", "x", 0, false },
         { "global_mix", "Mix", "%", 0, false }
     }};
-    TransportKey stopKey;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> stopAttachment;
     juce::Rectangle<int> jackArea;
     std::array<juce::Component, jackCount> jackMarkers;
     ModulationActivity activity;
@@ -5142,14 +5150,283 @@ private:
     juce::VBlankAttachment frames { this, [this] { if (isShowing()) repaint(); } };
 };
 
+// The SHAPE source's curve, drawn by hand (after Sonnet's curve editor). Time runs left to right over the length set
+// beside it, height is how much of each route's depth is applied.
+//   drag a handle            move it (snaps to the grid; Ctrl moves freely, Shift finely)
+//   drag a ring              bend that segment
+//   double-click empty       add a handle
+//   double-click a handle    remove it (right-click does too)
+//   double-click a ring      straighten the segment
+//   right-click elsewhere    ready-made shapes, or clear
+// The playhead shows where the source is now.
+class ShapeEditor final : public juce::Component
+{
+public:
+    ShapeEditor()
+    {
+        setComponentID("shape_editor");
+        setTitle("SHAPE curve: drag handles, double-click to add or remove, drag a ring to bend");
+        setMouseCursor(juce::MouseCursor::CrosshairCursor);
+    }
+
+    // Wired by the surface to the processor's curve.
+    std::function<ShapeCurve()> source;
+    std::function<void(const ShapeCurve&)> sink;
+
+    void setPlayhead(float phase, float value)
+    {
+        playhead = phase;
+        level = value;
+    }
+
+    void apply(const ShapeCurve& next)
+    {
+        curve = next;
+        if (sink)
+            sink(curve);
+        repaint();
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        g.setColour(juce::Colour(0xff160b13));
+        g.fillRoundedRectangle(area, 6);
+        const auto graph = graphArea();
+
+        // Grid: sixteenths of the length across (each fourth brighter), quarters of the depth up.
+        for (int i = 1; i < columns; ++i)
+        {
+            g.setColour(pink.withAlpha(i % 4 == 0 ? .16f : .06f));
+            g.drawVerticalLine(juce::roundToInt(graph.getX() + graph.getWidth() * static_cast<float>(i) / columns), graph.getY(), graph.getBottom());
+        }
+        for (int i = 1; i < rows; ++i)
+        {
+            g.setColour(pink.withAlpha(i % 2 == 0 ? .14f : .06f));
+            g.drawHorizontalLine(juce::roundToInt(graph.getY() + graph.getHeight() * static_cast<float>(i) / rows), graph.getX(), graph.getRight());
+        }
+
+        // The curve, filled down to the floor.
+        juce::Path line, fill;
+        constexpr int samples = 240;
+        for (int i = 0; i <= samples; ++i)
+        {
+            const auto t = static_cast<float>(i) / samples;
+            const auto p = toScreen(t, curve.valueAt(t));
+            if (i == 0)
+            {
+                line.startNewSubPath(p);
+                fill.startNewSubPath(graph.getX(), graph.getBottom());
+            }
+            else
+                line.lineTo(p);
+            fill.lineTo(p);
+        }
+        fill.lineTo(graph.getRight(), graph.getBottom());
+        fill.closeSubPath();
+        g.setGradientFill(juce::ColourGradient(pink.withAlpha(.35f), 0, graph.getY(), pink.withAlpha(.04f), 0, graph.getBottom(), false));
+        g.fillPath(fill);
+        g.setColour(pink);
+        g.strokePath(line, juce::PathStrokeType(1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        // Playhead.
+        const auto x = graph.getX() + graph.getWidth() * juce::jlimit(0.f, 1.f, playhead);
+        g.setColour(cream.withAlpha(.35f));
+        g.drawVerticalLine(juce::roundToInt(x), graph.getY(), graph.getBottom());
+        g.setColour(cream);
+        g.fillEllipse(juce::Rectangle<float>(6, 6).withCentre(toScreen(playhead, level)));
+
+        // Bend rings at the middle of each segment that has width, then the handles.
+        for (int i = 0; i + 1 < curve.size(); ++i)
+        {
+            if (curve.point(i + 1).t - curve.point(i).t <= 0)
+                continue;
+            const auto ring = juce::Rectangle<float>(9, 9).withCentre(ringAt(i));
+            g.setColour(juce::Colour(0xff160b13));
+            g.fillEllipse(ring);
+            g.setColour(pink.withAlpha(i == draggedRing ? 1.f : (curve.point(i).bend != 0 ? .85f : .45f)));
+            g.drawEllipse(ring, 1.2f);
+        }
+        for (int i = 0; i < curve.size(); ++i)
+        {
+            const auto handle = juce::Rectangle<float>(10, 10).withCentre(toScreen(curve.point(i).t, curve.point(i).value));
+            g.setColour(juce::Colours::black.withAlpha(.5f));
+            g.fillEllipse(handle.translated(.6f, 1.f));
+            // Handles are solid dots; the bend rings stay hollow, so the two read apart.
+            g.setColour(i == draggedPoint ? juce::Colour(0xffffe0ef) : pink);
+            g.fillEllipse(handle);
+            g.setColour(juce::Colours::white.withAlpha(.35f));
+            g.fillEllipse(handle.reduced(3.f).translated(-1.f, -1.f));
+        }
+        g.setFont(readoutFont(9.f));
+        g.setColour(cream.withAlpha(.35f));
+        g.drawText("Double-click to add  -  drag rings to bend  -  right-click for shapes", area.reduced(10, 4).removeFromBottom(11),
+                   juce::Justification::centredRight);
+        retro::crtGlass(g, area, 6);
+    }
+
+    void mouseDown(const juce::MouseEvent& event) override
+    {
+        draggedPoint = draggedRing = -1;
+        if (event.mods.isPopupMenu())
+        {
+            if (const auto i = handleAt(event.position); i >= 0)
+            {
+                auto next = curve;
+                next.remove(i);
+                apply(next);
+            }
+            else
+                showShapes();
+            return;
+        }
+        if ((draggedPoint = handleAt(event.position)) >= 0)
+        {
+            grabbed = curve.point(draggedPoint);
+            return;
+        }
+        if ((draggedRing = ringAtPosition(event.position)) >= 0)
+            bendAnchor = curve.point(draggedRing).bend;
+    }
+
+    void mouseDrag(const juce::MouseEvent& event) override
+    {
+        if (draggedPoint >= 0)
+        {
+            const auto graph = graphArea();
+            const auto fine = event.mods.isShiftDown() ? .25f : 1.f;
+            auto t = grabbed.t + event.getDistanceFromDragStartX() / graph.getWidth() * fine;
+            auto value = grabbed.value - event.getDistanceFromDragStartY() / graph.getHeight() * fine;
+            if (!event.mods.isCtrlDown() && !event.mods.isCommandDown() && !event.mods.isShiftDown())
+            {
+                t = std::round(t * columns) / columns;
+                value = std::round(value * rows * 2) / (rows * 2);
+            }
+            auto next = curve;
+            next.move(draggedPoint, t, value);
+            apply(next);
+        }
+        else if (draggedRing >= 0)
+        {
+            const auto upward = -event.getDistanceFromDragStartY() / 80.f * (event.mods.isShiftDown() ? .25f : 1.f);
+            const auto rising = curve.point(draggedRing + 1).value > curve.point(draggedRing).value;
+            auto next = curve;
+            next.setBend(draggedRing, bendAnchor + (rising ? -upward : upward));
+            apply(next);
+        }
+    }
+
+    void mouseUp(const juce::MouseEvent&) override
+    {
+        draggedPoint = draggedRing = -1;
+        repaint();
+    }
+
+    void mouseDoubleClick(const juce::MouseEvent& event) override
+    {
+        auto next = curve;
+        if (const auto i = handleAt(event.position); i >= 0)
+            next.remove(i);
+        else if (const auto ring = ringAtPosition(event.position); ring >= 0)
+            next.setBend(ring, 0);
+        else
+        {
+            const auto [t, value] = fromScreen(event.position);
+            next.add(t, value);
+        }
+        apply(next);
+    }
+
+    void showShapes()
+    {
+        juce::PopupMenu menu;
+        const auto names = ShapeCurve::presetNames();
+        for (int i = 0; i < names.size(); ++i)
+            menu.addItem(i + 1, names[i]);
+        menu.addSeparator();
+        menu.addItem(100, "Clear");
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+            [safe = juce::Component::SafePointer<ShapeEditor>(this)](int chosen)
+            {
+                if (safe == nullptr || chosen == 0)
+                    return;
+                safe->apply(chosen == 100 ? ShapeCurve::fromText("0,0,0;1,0,0") : ShapeCurve::preset(chosen - 1));
+            });
+    }
+
+private:
+    static constexpr int columns = 16, rows = 4;
+
+    void tick()
+    {
+        // Follow the processor's curve (a preset or Undo can replace it) while not being dragged.
+        if (source && draggedPoint < 0 && draggedRing < 0)
+            if (auto latest = source(); !(latest == curve))
+                curve = std::move(latest);
+        if (isShowing())
+            repaint();
+    }
+
+    juce::Rectangle<float> graphArea() const { return getLocalBounds().toFloat().reduced(14.f, 12.f).withTrimmedBottom(10.f); }
+
+    juce::Point<float> toScreen(float t, float value) const
+    {
+        const auto graph = graphArea();
+        return { graph.getX() + graph.getWidth() * t, graph.getBottom() - graph.getHeight() * value };
+    }
+
+    std::pair<float, float> fromScreen(juce::Point<float> p) const
+    {
+        const auto graph = graphArea();
+        return { juce::jlimit(0.f, 1.f, (p.x - graph.getX()) / graph.getWidth()),
+                 juce::jlimit(0.f, 1.f, (graph.getBottom() - p.y) / graph.getHeight()) };
+    }
+
+    juce::Point<float> ringAt(int segment) const
+    {
+        const auto& a = curve.point(segment);
+        const auto& b = curve.point(segment + 1);
+        const auto t = (a.t + b.t) * .5f;
+        return toScreen(t, curve.valueAt(t));
+    }
+
+    int handleAt(juce::Point<float> p) const
+    {
+        auto best = -1;
+        auto nearest = 9.f;
+        for (int i = 0; i < curve.size(); ++i)
+            if (const auto d = toScreen(curve.point(i).t, curve.point(i).value).getDistanceFrom(p); d < nearest)
+            {
+                nearest = d;
+                best = i;
+            }
+        return best;
+    }
+
+    int ringAtPosition(juce::Point<float> p) const
+    {
+        for (int i = 0; i + 1 < curve.size(); ++i)
+            if (curve.point(i + 1).t > curve.point(i).t && ringAt(i).getDistanceFrom(p) < 8.f)
+                return i;
+        return -1;
+    }
+
+    const juce::Colour pink { 0xffff6fae };
+    ShapeCurve curve;
+    ShapePoint grabbed;
+    float bendAnchor = 0, playhead = 0, level = 0;
+    int draggedPoint = -1, draggedRing = -1;
+    juce::VBlankAttachment frames { this, [this] { tick(); } };
+};
+
 class ModDrawer final : public juce::Component
 {
 public:
     static constexpr int height = 252;
-    static constexpr int pages = 7;
-    static constexpr std::array<const char*, pages> names { "LFO 1", "LFO 2", "MACRO", "ENV", "SEQ", "X", "Y" };
+    static constexpr int pages = 8;
+    static constexpr std::array<const char*, pages> names { "LFO 1", "LFO 2", "MACRO", "ENV", "SEQ", "X", "Y", "SHAPE" };
     static constexpr std::array<juce::uint32, pages> colours { 0xffe0473c, 0xfff0b030, 0xff3c98e6, 0xff4fd18b, 0xffb07cf0,
-                                                               0xffe6c15a, 0xff8ff5c4 };
+                                                               0xffe6c15a, 0xff8ff5c4, 0xffff6fae };
 
     explicit ModDrawer(juce::AudioProcessorValueTreeState& state)
         : steps(state), pad(state), syncs { state.getRawParameterValue("lfo_1_sync"), state.getRawParameterValue("lfo_2_sync") }
@@ -5163,6 +5440,7 @@ public:
         }
         addChildComponent(steps);
         addChildComponent(pad);
+        addChildComponent(shape);
         const std::array<std::vector<const char*>, pages> controls {{
             { "lfo_1_active", "lfo_1_shape", "lfo_1_rate", "lfo_1_sync", "lfo_1_division" },
             { "lfo_2_active", "lfo_2_shape", "lfo_2_rate", "lfo_2_sync", "lfo_2_division" },
@@ -5170,7 +5448,8 @@ public:
             { "env_source", "env_attack", "env_release", "env_gain" },
             { "seq_division", "seq_length", "seq_glide", "seq_swing" },
             { "xy_x_amount", "xy_y_amount" },
-            { "xy_x_amount", "xy_y_amount" }
+            { "xy_x_amount", "xy_y_amount" },
+            { "shape_length", "shape_trigger" }
         }};
         for (size_t page = 0; page < controls.size(); ++page)
             for (const auto* id : controls[page])
@@ -5199,6 +5478,12 @@ public:
             steps.fill([&dice](int) { return dice.nextFloat() * 2.f - 1.f; });
         };
         clear.onClick = [this] { steps.fill([](int) { return 0.f; }); };
+        for (auto* button : { &shapes, &flatten })
+            addChildComponent(*button);
+        shapes.setComponentID("shape_presets");
+        flatten.setComponentID("shape_clear");
+        shapes.onClick = [this] { shape.showShapes(); };
+        flatten.onClick = [this] { shape.apply(ShapeCurve::fromText("0,0,0;1,0,0")); };
         setPaintingIsUnclipped(true);
         select(0);
     }
@@ -5212,11 +5497,14 @@ public:
     void select(int source)
     {
         current = juce::jlimit(0, pages - 1, source);
-        const auto xy = current >= 5;
+        const auto xy = current == 5 || current == 6;
         for (size_t i = 0; i < screens.size(); ++i)
             screens[i]->setVisible(static_cast<int>(i) == current);
         steps.setVisible(current == 4);
         pad.setVisible(xy);
+        shape.setVisible(current == 7);
+        shapes.setVisible(current == 7);
+        flatten.setVisible(current == 7);
         random.setVisible(current == 4);
         clear.setVisible(current == 4);
         for (size_t p = 0; p < tiles.size(); ++p)
@@ -5246,6 +5534,7 @@ public:
         screens[2]->push(now.macro);
         screens[3]->push(now.envelope);
         steps.setPlaying(now.step);
+        shape.setPlayhead(now.shapePhase, now.shape);
     }
 
     void paint(juce::Graphics& g) override
@@ -5311,7 +5600,15 @@ public:
             g.drawFittedText("Turn the Macro, or automate it, to move every knob patched from the MACRO jack at once.",
                              plate.withTrimmedLeft(170).reduced(14, 30).toNearestInt(), juce::Justification::centredLeft, 4);
         }
-        if (current >= 5)
+        if (current == 7)
+        {
+            g.setFont(font(12.5f));
+            g.setColour(cream.withAlpha(.65f));
+            g.drawFittedText("Draw an envelope and patch knobs from the SHAPE jack. Loop follows the transport, Bar "
+                             "starts it on every bar, Transient on every hit.",
+                             plate.withTrimmedLeft(300).reduced(12, 26).toNearestInt(), juce::Justification::centredLeft, 5);
+        }
+        if (current == 5 || current == 6)
         {
             g.setFont(font(12.5f));
             g.setColour(cream.withAlpha(.65f));
@@ -5350,6 +5647,7 @@ public:
             s->setBounds(screen);
         steps.setBounds(screen);
         pad.setBounds(screen);
+        shape.setBounds(screen);
         // Each source's controls are laid out on the plate by hand: the main knob large on the left, switches and
         // selectors stacked beside it.
         const auto plate = controls.reduced(10, 6);
@@ -5397,6 +5695,19 @@ public:
                 set("xy_x_amount", knob(left.withWidth(140)));
                 set("xy_y_amount", knob(left.withX(left.getX() + 140).withWidth(140)));
                 break;
+            case 7:
+            {
+                auto column = left;
+                set("shape_length", column.removeFromTop(70).withTrimmedTop(10));
+                column.removeFromTop(6);
+                set("shape_trigger", column.removeFromTop(70).withTrimmedTop(10));
+                auto buttons = right.withWidth(126);
+                buttons = buttons.withSizeKeepingCentre(buttons.getWidth(), 68);
+                shapes.setBounds(buttons.removeFromTop(30).reduced(6, 0));
+                buttons.removeFromTop(8);
+                flatten.setBounds(buttons.removeFromTop(30).reduced(6, 0));
+                break;
+            }
             case 3:
             {
                 set("env_source", left.withTrimmedTop(30).withHeight(80));
@@ -5426,7 +5737,7 @@ public:
     // Where the plate's group dividers fall for the open page, in this component's coordinates.
     std::vector<int> dividers() const
     {
-        if (current == 2 || current >= 5)
+        if (current == 2 || current == 5 || current == 6)
             return {};
         return { controlArea().reduced(10, 6).getX() + 156 };
     }
@@ -5442,10 +5753,15 @@ private:
     std::array<std::unique_ptr<ScopeScreen>, 4> screens;
     StepEditor steps;
     XyPad pad;
+
+public:
+    ShapeEditor shape;
+
+private:
     std::array<std::vector<std::unique_ptr<ParameterTile>>, pages> tiles;
     std::map<juce::String, ParameterTile*> byId;
     std::array<const std::atomic<float>*, 2> syncs;
-    PanelKey random { "Random" }, clear { "Clear" };
+    PanelKey random { "Random" }, clear { "Clear" }, shapes { "Shapes" }, flatten { "Clear" };
     int current = 0;
 };
 
@@ -5557,7 +5873,7 @@ public:
         setPaintingIsUnclipped(true);
     }
 
-    static constexpr size_t sourceCount = 7, routesPerSource = 4;
+    static constexpr size_t sourceCount = 8, routesPerSource = 4;
 
     // The Macro and the XY pad's two macros have a switch on every route.
     static bool isMacro(size_t source) { return source == 2 || source >= 5; }
@@ -5814,9 +6130,9 @@ private:
     };
 
     static constexpr std::array<juce::uint32, sourceCount> colours { 0xffe0473c, 0xfff0b030, 0xff3c98e6, 0xff4fd18b,
-                                                                      0xffb07cf0, 0xffe6c15a, 0xff8ff5c4 };
+                                                                      0xffb07cf0, 0xffe6c15a, 0xff8ff5c4, 0xffff6fae };
     static constexpr std::array<const char*, sourceCount> prefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_",
-                                                                      "xy_x_", "xy_y_" };
+                                                                      "xy_x_", "xy_y_", "shape_" };
 
     static constexpr const auto& targetKnobs = modulationKnobs;
 
@@ -6635,6 +6951,10 @@ public:
         preset.onClick = [this] { showPresets(); };
         generate.onClick = [this] { generateRack(static_cast<uint32_t>(juce::Random::getSystemRandom().nextInt())); };
         options.onClick = [this] { showOptions(); };
+        // Tape Stop sits in the header beside the options, where it can be reached whatever the drawer shows.
+        stopKey.setTitle("Tape Stop");
+        addAndMakeVisible(stopKey);
+        stopAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(state, "transport_stop", stopKey);
 
         addAndMakeVisible(chain);
         chain.onSelect = [this](int position) { showSlot(position); };
@@ -6688,6 +7008,8 @@ public:
         modWindow.sendLookAndFeelChange();
         modWindow.drawer.onChoose = [this](int source) { master.setOpenSource(source); };
         modWindow.drawer.onHide = [this] { toggleDrawer(-1); };
+        modWindow.drawer.shape.source = [this] { return model.shapeCurve(); };
+        modWindow.drawer.shape.sink = [this](const ShapeCurve& curve) { model.setShapeCurve(curve); };
         modWindow.onShown = [this](float shown) { setDrawerSpace(juce::roundToInt(static_cast<float>(drawerSpace) * shown)); };
         PatchCables::Host host;
         host.findKnobs = [this](const juce::String& id)
@@ -6830,7 +7152,9 @@ public:
         badge.place(getLocalBounds().removeFromTop(headerHeight));
         auto header = getLocalBounds().removeFromTop(headerHeight).reduced(19, 5);
         options.setBounds(header.removeFromRight(40));
-        header.removeFromRight(28);
+        header.removeFromRight(10);
+        stopKey.setBounds(header.removeFromRight(72).reduced(0, 3));
+        header.removeFromRight(18);
         generate.setBounds(header.removeFromRight(115));
         // The preset browser sits centred in the gap between the wordmark and Generate.
         const auto logoRight = juce::roundToInt(retro::headerLogoRight(getLocalBounds().removeFromTop(headerHeight)));
@@ -7834,6 +8158,8 @@ private:
     juce::TextButton previous { juce::String::charToString(0x2039) };
     juce::TextButton next { juce::String::charToString(0x203a) };
     juce::TextButton preset, generate { "Generate" }, options { juce::String::fromUTF8("•••") };
+    TransportKey stopKey;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> stopAttachment;
     HeaderBadge badge;
     RackTray rack;
     juce::Viewport viewport;

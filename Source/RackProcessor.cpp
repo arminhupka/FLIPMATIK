@@ -501,6 +501,7 @@ public:
             values[1][i] = state.getRawParameterValue(secondaryId(parameterIds[i]));
         }
         defaultState = state.copyState();
+        modulationParameters.setShapeSource(&shapeExchange);
         for (const auto& id : machineIds())
             state.addParameterListener(id, this);
         // Convolution cards rebuild their impulse here, off the audio thread, when IR, Size or Decay change.
@@ -842,6 +843,7 @@ public:
         updated.setProperty("stateVersion", 11, nullptr);
         if (const auto [order, custom] = layout.load(); custom)
             updated.setProperty("cartridges", cartridgeList(order), nullptr);
+        updated.setProperty("shapeCurve", shapeCurve().toText(), nullptr);
         const auto identity = presetIdentity();
         if (identity.origin >= 0)
             updated.setProperty("presetOrigin", identity.origin, nullptr);
@@ -951,6 +953,9 @@ private:
                 setEditorScale(static_cast<float>(static_cast<double>(restored.getProperty("editorScale"))));
             state.replaceState(migrated);
             layout.store(order, custom);
+            // Sessions from before the SHAPE source get its default curve.
+            setShapeCurve(restored.hasProperty("shapeCurve") ? rack::ShapeCurve::fromText(restored.getProperty("shapeCurve").toString())
+                                                             : rack::ShapeCurve {});
             const auto origin = static_cast<int>(restored.getProperty("presetOrigin", -1));
             const auto isPreset = origin >= 0 && origin < static_cast<int>(rack::presets().size());
             const auto isGenerated = origin >= rack::generatedOriginBase
@@ -1296,6 +1301,7 @@ private:
         rack::CartridgeOrder blank;
         blank.fill(rack::noCartridge);
         layout.store(blank, false);
+        setShapeCurve({});
         currentPreset.store(identity, std::memory_order_relaxed);
         orderEdit.fetch_add(1, std::memory_order_release);
         updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
@@ -1357,6 +1363,19 @@ private:
     }
 
     rack::ModulationActivity modulationActivity() const override { return modulation.activity(); }
+
+    rack::ShapeCurve shapeCurve() const override
+    {
+        const juce::ScopedLock lock(shapeLock);
+        return shapeModel;
+    }
+
+    void setShapeCurve(const rack::ShapeCurve& curve) override
+    {
+        const juce::ScopedLock lock(shapeLock);
+        shapeModel = curve;
+        shapeExchange.store(rack::bake(curve));
+    }
 
     void renderChainFrame(std::array<float, 2>& frame, int channelCount, const std::array<rack::MotionFrames, rack::cartridgeCopies>& motions)
     {
@@ -1684,6 +1703,10 @@ private:
     juce::AudioProcessorValueTreeState state;
     juce::ValueTree defaultState;
     std::atomic<int> machinesQuiet { 0 };
+    // The SHAPE curve: edited on the message thread (and by state loading), published to the audio thread baked.
+    rack::ShapeTableExchange shapeExchange;
+    rack::ShapeCurve shapeModel;
+    juce::CriticalSection shapeLock;
     std::array<std::atomic<bool>, 2> pendingMachine {};
     std::atomic<unsigned> orderEdit { 0 };
     std::atomic<uint64_t> rackGeneration { 0 };

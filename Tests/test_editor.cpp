@@ -1460,6 +1460,45 @@ void checkFullRack(int argc, char** argv)
         snapshot(*editor, argv[28]);
 }
 
+// The SHAPE jack opens its page in the MOD drawer: a curve to draw on, Length and Trigger. Double-clicking the curve
+// adds a handle, which the session keeps. Tape Stop now sits in the header beside the options.
+void checkShapePage(int argc, char** argv)
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto opened = openEditor(processor);
+    auto& editor = *opened;
+    auto& stop = control<juce::Component>(editor, "tape_stop");
+    auto& options = control<juce::Component>(editor, "options");
+    const auto stopBounds = editor.getLocalArea(&stop, stop.getLocalBounds());
+    const auto optionsBounds = editor.getLocalArea(&options, options.getLocalBounds());
+    check(stopBounds.getCentreY() == optionsBounds.getCentreY() && stopBounds.getRight() < optionsBounds.getX(),
+          "Tape Stop is not in the header beside the options");
+
+    auto& cables = control<juce::Component>(editor, "patch_cables");
+    const auto at = cables.getLocalPoint(&editor, centre(editor, "shape_jack")).toFloat();
+    dragWithin(cables, at, at);
+    auto& shape = control<juce::Component>(editor, "shape_editor");
+    check(shape.isVisible() && control<juce::Component>(editor, "shape_length").isVisible()
+              && control<juce::Component>(editor, "shape_trigger").isVisible(),
+          "The SHAPE jack did not open its page with the curve, Length and Trigger");
+    const auto handles = [&]
+    {
+        const auto state = save(processor);
+        const auto xml = juce::AudioProcessor::getXmlFromBinary(state.getData(), static_cast<int>(state.getSize()));
+        return juce::StringArray::fromTokens(xml->getStringAttribute("shapeCurve"), ";", {}).size();
+    };
+    const auto before = handles();
+    const auto spot = juce::Point<float>(shape.getWidth() * .6f, shape.getHeight() * .3f);
+    const auto mouse = juce::Desktop::getInstance().getMainMouseSource();
+    shape.mouseDoubleClick(juce::MouseEvent(mouse, spot, {}, 0.f, 0.f, 0.f, 0.f, 0.f, &shape, &shape,
+                                            juce::Time::getCurrentTime(), spot, juce::Time::getCurrentTime(), 2, false));
+    check(handles() == before + 1, "Double-clicking the SHAPE curve did not add a handle");
+    dispatch();
+    if (argc >= 30)
+        snapshot(editor, argv[29]);
+}
+
 // The Stretch cartridge seats like any other and shows its four featured controls and engine selector.
 void checkStretchCard(int argc, char** argv)
 {
@@ -1569,6 +1608,7 @@ int main(int argc, char** argv)
         checkSpectralCard(argc, argv);
         checkConvolutionCard(argc, argv);
         checkFullRack(argc, argv);
+        checkShapePage(argc, argv);
         checkTunedCard("Resonator", { "decay", "tone", "width", "mix" }, "chord", 12, argc, argv, 26);
         checkTunedCard("Vocoder", { "formant", "response", "sibilance", "mix" }, "carrier", 5, argc, argv, 27);
         checkStretchCard(argc, argv);

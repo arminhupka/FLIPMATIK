@@ -39,6 +39,8 @@ public:
         position.setIsPlaying(true);
     }
 
+    void setBar(double ppq) { position.setPpqPositionOfLastBarStart(ppq); }
+
     void setMeter(int numerator, int denominator)
     {
         position.setTimeSignature(TimeSignature { numerator, denominator });
@@ -471,6 +473,73 @@ void verifyConvolutionInRack()
                 throw std::runtime_error("The rack's Convolution output is not finite");
 }
 
+// The SHAPE curve: editing keeps its ends, text round-trips, bends move the change; played through the modulation
+// engine it follows the transport (Loop), restarts at the bar (Bar) or on a hit (Transient).
+void verifyShape(PlayHead& playHead)
+{
+    rack::ShapeCurve curve;
+    if (curve.valueAt(0) != 0 || std::abs(curve.valueAt(.04f) - 1) > .001f || curve.valueAt(1) != 0)
+        throw std::runtime_error("The default SHAPE curve is not a pluck");
+    const auto index = curve.add(.5f, .5f);
+    curve.move(0, .3f, .2f);
+    curve.remove(0);
+    if (curve.point(0).t != 0 || curve.point(0).value != .2f || curve.point(index).value != .5f)
+        throw std::runtime_error("Editing the SHAPE curve moved or removed its ends");
+    if (!(rack::ShapeCurve::fromText(curve.toText()) == rack::ShapeCurve::fromText(rack::ShapeCurve::fromText(curve.toText()).toText())))
+        throw std::runtime_error("The SHAPE curve does not survive being saved as text");
+    auto ramp = rack::ShapeCurve::preset(2);
+    ramp.setBend(0, .8f);
+    if (ramp.valueAt(.5f) > .2f)
+        throw std::runtime_error("A positive bend did not hold the change back to the end of the segment");
+    for (int p = 0; p < rack::ShapeCurve::presetNames().size(); ++p)
+    {
+        const auto shape = rack::ShapeCurve::preset(p);
+        for (int i = 0; i <= 100; ++i)
+            if (const auto v = shape.valueAt(static_cast<float>(i) / 100.f); !(v >= 0 && v <= 1))
+                throw std::runtime_error("A SHAPE preset leaves 0..1");
+    }
+
+    // A rising ramp over one bar of 4/4, patched to Tape Depth at full depth.
+    rack::ModulationSettings settings;
+    settings.shape.table = rack::bake(rack::ShapeCurve::preset(2));
+    settings.shape.length = 4;
+    settings.shape.routes[0] = { rack::tapeDepthTarget, 1.f };
+    const auto at = [&](int trigger, double ppq, double bar)
+    {
+        settings.shape.trigger = trigger;
+        rack::Modulation modulation;
+        modulation.prepare(sampleRate, settings);
+        playHead.setMeter(4, 4);
+        playHead.set(120, ppq);
+        playHead.setBar(bar);
+        modulation.beginBlock(settings, &playHead);
+        modulation.update(0);
+        return modulation.offsets()[rack::tapeDepthTarget];
+    };
+    if (std::abs(at(0, 6.0, 4.0) - .5f) > .01f)
+        throw std::runtime_error("SHAPE Loop did not follow the transport");
+    if (std::abs(at(1, 5.0, 4.0) - .25f) > .01f)
+        throw std::runtime_error("SHAPE Bar did not restart at the bar");
+
+    // Transient: holds its end until the input hits, then starts over.
+    settings.shape.trigger = 2;
+    settings.shape.table = rack::bake(rack::ShapeCurve::preset(3)); // falls from 1 to 0
+    rack::Modulation modulation;
+    modulation.prepare(sampleRate, settings);
+    modulation.beginBlock(settings, nullptr);
+    modulation.update(0);
+    if (std::abs(modulation.offsets()[rack::tapeDepthTarget]) > .01f)
+        throw std::runtime_error("SHAPE Transient did not rest at the curve's end");
+    // 100 ms of a loud hit: the ENV follower (10 ms attack) crosses half way within it.
+    for (int i = 0; i < 4800; ++i)
+    {
+        modulation.feed(1.f);
+        modulation.update(i);
+    }
+    if (modulation.offsets()[rack::tapeDepthTarget] < .9f)
+        throw std::runtime_error("SHAPE Transient did not start over on a hit");
+}
+
 // Strength of one frequency in a stretch of signal (Goertzel).
 double strength(const std::vector<float>& signal, size_t from, size_t to, double hertz)
 {
@@ -619,6 +688,7 @@ int main()
         verifyResamplerCharacter();
         verifyConvolution();
         verifyConvolutionInRack();
+        verifyShape(playHead);
         verifyResonator();
         verifyVocoder();
         std::cout << "Host BPM, PPQ, LFO meter/seek, Tremolo, Delay, Reverse timing, Stretch, Resampler, Convolution, Resonator and Vocoder passed.\n";

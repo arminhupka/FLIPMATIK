@@ -43,4 +43,5 @@ add_test(NAME MELTIT.Editor COMMAND MELTITEditorTest
     "${CMAKE_CURRENT_BINARY_DIR}/editor-convolution.png"
     "${CMAKE_CURRENT_BINARY_DIR}/editor-resonator.png"
     "${CMAKE_CURRENT_BINARY_DIR}/editor-vocoder.png"
-    "${CMAKE_CURRENT_BINARY_DIR}/editor-full-rack.png")
+    "${CMAKE_CURRENT_BINARY_DIR}/editor-full-rack.png"
+    "${CMAKE_CURRENT_BINARY_DIR}/editor-shape.png")

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Effects.h"
+#include "ShapeCurve.h"
 
 #include <cstdint>
 #include <optional>
@@ -60,6 +61,16 @@ struct SeqSettings
     std::array<Route, 4> routes;
 };
 
+// SHAPE: a hand-drawn envelope (see ShapeCurve.h), played over a tempo-synced length. Loop runs it round with the
+// transport; Bar starts it at every bar and holds its end; Transient starts it when the ENV follower jumps (the input
+// hits) and holds its end until the next hit.
+struct ShapeSettings
+{
+    int length = 4, trigger = 0;
+    ShapeTable table = bake(ShapeCurve {});
+    std::array<Route, 4> routes;
+};
+
 struct ModulationSettings
 {
     std::array<LfoSettings, 2> lfos;
@@ -70,6 +81,7 @@ struct ModulationSettings
     float x = 0, y = 0;
     EnvSettings env;
     SeqSettings seq;
+    ShapeSettings shape;
 };
 
 // What the sources are doing now, for the lamps and screens in the editor.
@@ -77,6 +89,7 @@ struct ModulationActivity
 {
     float lfo1 = 0, lfo2 = 0, macro = 0, envelope = 0, sequence = 0, x = 0, y = 0;
     int step = 0;
+    float shape = 0, shapePhase = 0;
 };
 
 class ModulationParameters
@@ -117,6 +130,8 @@ public:
         for (size_t i = 0; i < seq.steps.size(); ++i)
             seq.steps[i] = state.getRawParameterValue("seq_step_" + slotId(i));
         bindRoutes(state, "seq_", seqRoutes, false);
+        shape = { state.getRawParameterValue("shape_length"), state.getRawParameterValue("shape_trigger") };
+        bindRoutes(state, "shape_", shapeRoutes, false);
         globalMotion = bindMotion(state, "global");
         for (size_t i = 0; i < localMotion.size(); ++i)
         {
@@ -210,7 +225,14 @@ public:
         for (size_t i = 0; i < 16; ++i)
             number("seq_step_" + slotId(i), "SEQ Step " + slotId(i), { -100, 100, .1f }, 0);
         addRoutes("seq_", "SEQ ", false);
+
+        choice("shape_length", "SHAPE Length", { "1/16", "1/8", "1/4", "1/2", "1 Bar", "2 Bars", "4 Bars", "8 Bars" }, 4);
+        choice("shape_trigger", "SHAPE Trigger", { "Loop", "Bar", "Transient" }, 0);
+        addRoutes("shape_", "SHAPE ", false);
     }
+
+    // Where the processor publishes the SHAPE curve the user drew.
+    void setShapeSource(const ShapeTableExchange* source) { shapeSource = source; }
 
     ModulationSettings settings() const
     {
@@ -235,6 +257,12 @@ public:
         for (size_t i = 0; i < seq.steps.size(); ++i)
             output.seq.steps[i] = raw(seq.steps[i]) * .01f;
         output.seq.routes = readRoutes(seqRoutes);
+        output.shape.length = bounded(shape.length, 7);
+        output.shape.trigger = bounded(shape.trigger, 2);
+        output.shape.routes = readRoutes(shapeRoutes);
+        if (shapeSource != nullptr)
+            shapeSource->tryLoad(shapeTable);
+        output.shape.table = shapeTable;
         return output;
     }
 
@@ -325,7 +353,12 @@ private:
     };
 
     std::array<LfoValues, 2> lfoParameters {};
-    std::array<RouteValues, 4> macroRoutes {}, envRoutes {}, seqRoutes {}, xRoutes {}, yRoutes {};
+    std::array<RouteValues, 4> macroRoutes {}, envRoutes {}, seqRoutes {}, xRoutes {}, yRoutes {}, shapeRoutes {};
+    struct ShapeValues { const Value* length = nullptr; const Value* trigger = nullptr; };
+    ShapeValues shape {};
+    const ShapeTableExchange* shapeSource = nullptr;
+    // The last table read whole; kept when a read catches the editor mid-write.
+    mutable ShapeTable shapeTable = bake(ShapeCurve {});
     const Value* macro = nullptr;
     const Value* padX = nullptr;
     const Value* padY = nullptr;
@@ -345,6 +378,9 @@ public:
         tempo = 120;
         clocks = {};
         sequencer = {};
+        shaper = {};
+        shaper.cycles = 1;
+        shaperArmed = true;
         envelope = 0;
         remaining = 0;
         beginBlock(controls, nullptr);
@@ -354,7 +390,7 @@ public:
     void beginBlock(ModulationSettings config, const juce::AudioPlayHead* playHead)
     {
         controls = config;
-        std::optional<double> ppq;
+        std::optional<double> ppq, barStart;
         double beatsPerBar = 4;
         if (playHead != nullptr)
         {
@@ -365,7 +401,11 @@ public:
                 if (const auto time = position->getTimeSignature(); time && time->numerator > 0 && time->denominator > 0)
                     beatsPerBar = 4.0 * time->numerator / time->denominator;
                 if (const auto p = position->getPpqPosition(); position->getIsPlaying() && p && std::isfinite(*p))
+                {
                     ppq = *p;
+                    if (const auto bar = position->getPpqPositionOfLastBarStart(); bar && std::isfinite(*bar))
+                        barStart = *bar;
+                }
             }
         }
         bool clockRoutes = false;
@@ -390,6 +430,19 @@ public:
                 sequencer.cycles = *ppq / beats;
             sequencer.routed = hasValidRoute(config.seq.routes);
         }
+        {
+            constexpr std::array lengthBeats { .25, .5, 1.0, 2.0 };
+            constexpr std::array lengthBars { 1.0, 2.0, 4.0, 8.0 };
+            const auto length = juce::jlimit(0, 7, config.shape.length);
+            const auto beats = length < 4 ? lengthBeats[static_cast<size_t>(length)]
+                                          : beatsPerBar * lengthBars[static_cast<size_t>(length - 4)];
+            shaper.step = tempo / (60.0 * beats * sampleRate);
+            shaper.routed = hasValidRoute(config.shape.routes);
+            if (config.shape.trigger == 0 && ppq)
+                shaper.cycles = *ppq / beats;
+            else if (config.shape.trigger == 1 && ppq)
+                shaper.cycles = (*ppq - barStart.value_or(0.0)) / beats;
+        }
         const auto toCoefficient = [this](float milliseconds)
         {
             return static_cast<float>(std::exp(-1.0 / (sampleRate * juce::jmax(.05f, milliseconds) * .001)));
@@ -397,7 +450,7 @@ public:
         attackCoefficient = toCoefficient(config.env.attack);
         releaseCoefficient = toCoefficient(config.env.release);
         envelopeGain = juce::Decibels::decibelsToGain(config.env.gain);
-        routed = clockRoutes || (config.macro != 0 && hasValidRoute(config.macroRoutes)) || sequencer.routed
+        routed = clockRoutes || (config.macro != 0 && hasValidRoute(config.macroRoutes)) || sequencer.routed || shaper.routed
               || (config.x != 0 && hasValidRoute(config.xRoutes)) || (config.y != 0 && hasValidRoute(config.yRoutes))
               || hasValidRoute(config.env.routes);
         if (!routed)
@@ -411,6 +464,18 @@ public:
     {
         if (!routed || remaining-- > 0)
             return false;
+        // Transient trigger: the ENV follower jumping over half way starts the curve again; it re-arms once the
+        // level has fallen back under a fifth.
+        if (controls.shape.trigger == 2)
+        {
+            if (shaperArmed && envelope > .5f)
+            {
+                shaper.cycles = -shaper.step * offset;
+                shaperArmed = false;
+            }
+            else if (envelope < .2f)
+                shaperArmed = true;
+        }
         remaining = controlInterval - 1;
         const auto values = evaluate(offset);
         if (values == current)
@@ -440,6 +505,9 @@ public:
         const auto [step, value] = sequence(sequencer.cycles);
         published[4].store(value, std::memory_order_relaxed);
         publishedStep.store(step, std::memory_order_relaxed);
+        publishedShapePhase.store(static_cast<float>(shapePhase(shaper.cycles)), std::memory_order_relaxed);
+        published[7].store(shapeValue(shaper.cycles), std::memory_order_relaxed);
+        shaper.cycles += shaper.step * samples;
         for (auto& clock : clocks)
             clock.cycles += clock.step * samples;
         sequencer.cycles += sequencer.step * samples;
@@ -450,7 +518,8 @@ public:
         return { published[0].load(std::memory_order_relaxed), published[1].load(std::memory_order_relaxed),
                  published[2].load(std::memory_order_relaxed), published[3].load(std::memory_order_relaxed),
                  published[4].load(std::memory_order_relaxed), published[5].load(std::memory_order_relaxed),
-                 published[6].load(std::memory_order_relaxed), publishedStep.load(std::memory_order_relaxed) };
+                 published[6].load(std::memory_order_relaxed), publishedStep.load(std::memory_order_relaxed),
+                 published[7].load(std::memory_order_relaxed), publishedShapePhase.load(std::memory_order_relaxed) };
     }
 
     const ModOffsets& offsets() const { return current; }
@@ -465,7 +534,8 @@ public:
             || (controls.x != 0 && std::any_of(controls.xRoutes.begin(), controls.xRoutes.end(), matches))
             || (controls.y != 0 && std::any_of(controls.yRoutes.begin(), controls.yRoutes.end(), matches))
             || std::any_of(controls.env.routes.begin(), controls.env.routes.end(), matches)
-            || std::any_of(controls.seq.routes.begin(), controls.seq.routes.end(), matches);
+            || std::any_of(controls.seq.routes.begin(), controls.seq.routes.end(), matches)
+            || std::any_of(controls.shape.routes.begin(), controls.shape.routes.end(), matches);
     }
 
 private:
@@ -523,6 +593,8 @@ private:
         add(controls.env.routes, envelope);
         if (sequencer.routed)
             add(controls.seq.routes, sequence(sequencer.cycles + sequencer.step * offset).second);
+        if (shaper.routed)
+            add(controls.shape.routes, shapeValue(shaper.cycles + shaper.step * offset));
         return result;
     }
 
@@ -547,11 +619,23 @@ private:
         return { index, std::lerp(previous, current, t * t * (3.0f - 2.0f * t)) };
     }
 
+    // Where in the curve the SHAPE source is: looping goes round, Bar and Transient stop at the end and hold it.
+    double shapePhase(double cycles) const
+    {
+        if (controls.shape.trigger == 0)
+            return cycles - std::floor(cycles);
+        return juce::jlimit(0.0, 1.0, cycles);
+    }
+
+    float shapeValue(double cycles) const { return lookUp(controls.shape.table, shapePhase(cycles)); }
+
     ModulationSettings controls;
     std::array<Clock, 2> clocks;
-    Clock sequencer;
+    Clock sequencer, shaper;
+    bool shaperArmed = true;
+    std::atomic<float> publishedShapePhase { 0 };
     float envelope = 0, attackCoefficient = 0, releaseCoefficient = 0, envelopeGain = 1;
-    std::array<std::atomic<float>, 7> published {};
+    std::array<std::atomic<float>, 8> published {};
     std::atomic<int> publishedStep { 0 };
     ModOffsets current {};
     double sampleRate = 48000, tempo = 120;
