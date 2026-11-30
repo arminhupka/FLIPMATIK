@@ -667,6 +667,8 @@ private:
             if (version < 1 || version > 7)
                 return false;
 
+            rackGeneration.fetch_add(1, std::memory_order_acq_rel);
+            leavingCartridges.store(0, std::memory_order_release);
             auto migrated = defaultState.createCopy();
             for (const auto& parameter : restored)
             {
@@ -919,6 +921,8 @@ private:
     void applyPreset(const std::vector<rack::PresetValue>& settings, rack::PresetIdentity identity)
     {
         orderEdit.fetch_add(1, std::memory_order_acq_rel);
+        rackGeneration.fetch_add(1, std::memory_order_acq_rel);
+        leavingCartridges.store(0, std::memory_order_release);
         for (auto* item : getParameters())
         {
             auto* parameter = dynamic_cast<juce::RangedAudioParameter*>(item);
@@ -975,6 +979,7 @@ private:
     }
 
     rack::PresetIdentity presetIdentity() const override { return currentPreset.load(std::memory_order_relaxed); }
+    uint64_t rackRevision() const override { return rackGeneration.load(std::memory_order_acquire); }
 
     void scrubTape(bool engaged, float speed) override
     {
@@ -1242,6 +1247,7 @@ private:
     juce::AudioProcessorValueTreeState state;
     juce::ValueTree defaultState;
     std::atomic<unsigned> orderEdit { 0 };
+    std::atomic<uint64_t> rackGeneration { 0 };
     std::atomic<rack::PresetIdentity> currentPreset { rack::PresetIdentity{} };
     std::atomic<float> savedEditorScale { 1.f };
     std::atomic<float> displayTempo { 120.0f };

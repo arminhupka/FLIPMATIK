@@ -1162,6 +1162,90 @@ void checkCablesWhileScrolling(int argc, char** argv)
           "The plug did not return to its knob when the card scrolled back");
 }
 
+// Drive a real peer's frame without dispatching the async eject completion queued by that frame.
+struct FrameDriver : juce::ComponentPeer
+{
+    static void tick(juce::ComponentPeer& peer)
+    {
+        const auto callback = &FrameDriver::callVBlankListeners;
+        (peer.*callback)(juce::Time::getMillisecondCounterHiRes() * .001);
+    }
+};
+
+void checkPendingEjects()
+{
+    for (const auto queued : { false, true })
+        for (const auto restoreFromHost : { false, true })
+        {
+            const std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+            auto editor = openEditor(*processor);
+            click(*editor, "next_preset"); // Initialize
+            click(*editor, "next_preset"); // Line Print, including Tape
+            const auto saved = save(*processor);
+            editor->addToDesktop(juce::ComponentPeer::windowIsTemporary);
+            check(editor->getPeer() != nullptr, "Pending eject test needs a native peer");
+            click(*editor, "eject_0");
+            if (queued)
+            {
+                juce::Thread::sleep(520);
+                FrameDriver::tick(*editor->getPeer());
+                check(!control<juce::TextButton>(*editor, "eject_0").getParentComponent()->isVisible(),
+                      "The eject animation did not finish before its queued completion");
+            }
+            if (restoreFromHost)
+                restore(*processor, saved); // Same rack and identity: order comparison alone cannot detect this.
+            else
+                click(*editor, "next_preset"); // Low-Band Copy also includes Tape.
+            dispatch();
+            dispatch();
+            check(find(*editor, "tape_depth") != nullptr,
+                  restoreFromHost ? "Pending eject removed Tape from host-restored state"
+                                  : "Queued eject removed Tape from the new factory preset");
+            check(control<juce::TextButton>(*editor, "eject_0").getParentComponent()->isVisible(),
+                  "Restored cartridge remained hidden after its old eject");
+            // Closing and reopening verifies the processor's rack, as well as the current UI.
+            editor.reset();
+            const auto reopened = openEditor(*processor);
+            check(find(*reopened, "tape_depth") != nullptr, "Stale eject changed the restored processor rack");
+        }
+
+    // The host can restore and close the editor before its refresh timer has run.
+    {
+        const std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        auto editor = openEditor(*processor);
+        click(*editor, "next_preset");
+        click(*editor, "next_preset");
+        const auto saved = save(*processor);
+        editor->addToDesktop(juce::ComponentPeer::windowIsTemporary);
+        click(*editor, "eject_0");
+        restore(*processor, saved);
+        editor.reset();
+        const auto reopened = openEditor(*processor);
+        check(find(*reopened, "tape_depth") != nullptr, "Closing the editor ejected a host-restored cartridge");
+    }
+
+    for (const auto closeDuringEject : { false, true })
+    {
+        const std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        auto editor = openEditor(*processor);
+        click(*editor, "next_preset");
+        click(*editor, "next_preset");
+        editor->addToDesktop(juce::ComponentPeer::windowIsTemporary);
+        click(*editor, "eject_0");
+        const char invalid[] = "invalid state";
+        processor->setStateInformation(invalid, sizeof(invalid)); // Rejected state must not cancel the real eject.
+        if (!closeDuringEject)
+        {
+            juce::Thread::sleep(520);
+            FrameDriver::tick(*editor->getPeer());
+            dispatch();
+        }
+        editor.reset();
+        const auto reopened = openEditor(*processor);
+        check(find(*reopened, "tape_depth") == nullptr, "An ordinary eject stopped removing its cartridge");
+    }
+}
+
 // Moving the window makes the cables lag behind, swing and settle back where they hung; a still window costs nothing.
 void checkCablesSway()
 {
@@ -1345,6 +1429,12 @@ int main(int argc, char** argv)
     try
     {
         juce::ScopedJuceInitialiser_GUI gui;
+        checkPendingEjects();
+        if (argc == 2 && std::string(argv[1]) == "--pending-ejects")
+        {
+            std::cout << "Pending eject checks passed.\n";
+            return 0;
+        }
         checkCardLayouts();
         checkRackMigration();
         checkTapeTransport();
