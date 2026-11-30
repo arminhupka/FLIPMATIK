@@ -1,6 +1,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include "PresetFile.h"
+#include "RackPresets.h"
 #include "Spectral.h"
 
 #include <algorithm>
@@ -386,6 +387,37 @@ void oldPresetLeavesSpectralOff(const char* presetPath)
     processor->setStateInformation(state->getData(), static_cast<int>(state->getSize()));
     check(getParam(*processor, "spectral_active") == 0, "A preset without Spectral should leave it powered off");
 }
+
+void factoryPresetsLoad()
+{
+    check(rack::cartridgeOf("spectral_mix") == "spectral", "spectral_mix should belong to the spectral cartridge");
+    check(std::string(rack::activeIdOf("spectral") != nullptr ? rack::activeIdOf("spectral") : "") == "spectral_active",
+          "the spectral cartridge should have a power switch id");
+
+    int found = 0;
+    for (const auto& extra : rack::generatorExtras())
+    {
+        const auto uses = std::any_of(extra.values.begin(), extra.values.end(),
+                                      [](const auto& entry) { return rack::cartridgeOf(entry.id) == "spectral"; });
+        if (!uses)
+            continue;
+        ++found;
+        std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        for (const auto& entry : extra.values)
+            setParam(*processor, entry.id, entry.value);
+        check(getParam(*processor, "spectral_active") == 1, std::string(extra.name) + " should power Spectral on");
+        for (auto v : runPlugin(*processor, noise(24000, .3f, 5)))
+            check(std::isfinite(v), std::string(extra.name) + " rendered a non-finite sample");
+    }
+    check(found >= 3, "There should be at least three Spectral presets, found " + std::to_string(found));
+
+    auto reachable = false;
+    for (uint32_t seed = 0; seed < 400 && !reachable; ++seed)
+        for (const auto& entry : rack::generatePreset(0, seed, 1).values)
+            if (std::string(entry.id) == "spectral_active")
+                reachable = true;
+    check(reachable, "Generate should be able to reach the Spectral cartridge");
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -408,6 +440,7 @@ int main(int argc, char** argv)
         rackProcessesSpectral();
         activeToggleNoPop();
         v7SessionLoads();
+        factoryPresetsLoad();
         check(argc > 1, "The test needs a converted .vstpreset path");
         oldPresetLeavesSpectralOff(argv[1]);
     }

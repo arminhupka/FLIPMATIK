@@ -81,11 +81,11 @@ struct CartridgeIds
     const char* active;
 };
 
-inline constexpr std::array<CartridgeIds, 11> cartridgeIds {{
+inline constexpr std::array<CartridgeIds, 12> cartridgeIds {{
     { "tape", "tape_active" }, { "tremolo", "tremolo_active" }, { "saturation", "saturation_active" },
     { "resampler", "resampler_active" }, { "chorus", "chorus_active" }, { "delay", "delay_active" },
     { "reverse", "reverse_active" }, { "reverb", "reverb_active" }, { "stretch", "stretch_active" },
-    { "vhs", "vhs_active" }, { "grain", "grain_active" } }};
+    { "vhs", "vhs_active" }, { "grain", "grain_active" }, { "spectral", "spectral_active" } }};
 
 inline std::string cartridgeOf(const char* id)
 {
@@ -123,9 +123,9 @@ inline std::string generatedName(int variation)
 
 // Settings for the cartridges no factory preset uses, so Generate can reach every effect in the rack. They are not
 // listed in the preset menu.
-inline const std::array<Preset, 3>& generatorExtras()
+inline const std::array<Preset, 6>& generatorExtras()
 {
-    static const std::array<Preset, 3> extras {{
+    static const std::array<Preset, 6> extras {{
         { "Stretch Swell", 2, {{ "stretch_active", 1 }, { "stretch_engine", 0 }, { "stretch_length", 2 },
             { "stretch_shape", 3 }, { "stretch_ratio", 3, 1 }, { "stretch_start", 0 }, { "stretch_land", 70, 15 },
             { "stretch_mix", 55, 10 }} },
@@ -133,7 +133,13 @@ inline const std::array<Preset, 3>& generatorExtras()
             { "vhs_tracking", 25, 10 }, { "vhs_wobble", 35, 10 }, { "vhs_mix", 70, 10 }} },
         { "Grain Cloud", 4, {{ "grain_active", 1 }, { "grain_size", 140, 40 }, { "grain_density", 14, 5 },
             { "grain_position", 120, 60 }, { "grain_pitch", 0 }, { "grain_voices", 8 }, { "grain_width", 70, 10 },
-            { "grain_feedback", 20, 8 }, { "grain_mix", 40, 10 }} }
+            { "grain_feedback", 20, 8 }, { "grain_mix", 40, 10 }} },
+        { "Spectral Freeze Pad", 4, {{ "spectral_active", 1 }, { "spectral_mode", 0 }, { "spectral_amount", 70, 10 },
+            { "spectral_size", 2 }, { "spectral_rate", 8 }, { "spectral_tone", 50, 10 }, { "spectral_mix", 70, 10 }} },
+        { "Spectral Glass Smear", 1, {{ "spectral_active", 1 }, { "spectral_mode", 1 }, { "spectral_amount", 85, 8 },
+            { "spectral_size", 1 }, { "spectral_tone", 65, 10 }, { "spectral_mix", 60, 10 }} },
+        { "Spectral Drift Dream", 2, {{ "spectral_active", 1 }, { "spectral_mode", 2 }, { "spectral_amount", 80, 8 },
+            { "spectral_size", 2 }, { "spectral_tone", 50, 10 }, { "spectral_mix", 80, 10 }} }
     }};
     return extras;
 }
