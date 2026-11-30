@@ -1162,6 +1162,61 @@ void checkCablesWhileScrolling(int argc, char** argv)
           "The plug did not return to its knob when the card scrolled back");
 }
 
+// Moving the window makes the cables lag behind, swing and settle back where they hung; a still window costs nothing.
+void checkCablesSway()
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto opened = openEditor(processor);
+    auto& editor = *opened;
+    click(editor, "next_preset");
+    drag(editor, "tape_cartridge", centre(editor, "add_slot"));
+    dispatch();
+    auto& cables = control<juce::Component>(editor, "patch_cables");
+    auto& knob = control<juce::Slider>(editor, "tape_depth");
+    const auto knobCentre = editor.getLocalPoint(&knob, juce::Point<int>(knob.getWidth() / 2, (knob.getHeight() - 28) / 2));
+    dragWithin(cables, cables.getLocalPoint(&editor, centre(editor, "lfo_1_jack")).toFloat(),
+               cables.getLocalPoint(&editor, knobCentre).toFloat());
+    check(value(processor, "lfo_1_target_1") == 1, "Could not patch a cable for the sway check");
+    (void) editor.createComponentSnapshot(editor.getLocalBounds());
+
+    constexpr int sway = 0x4d535701, step = 0x4d535702;
+    const auto mid = [&cables] {
+        return juce::Point<float>(static_cast<float>(double(cables.getProperties()["mid_x"])),
+                                  static_cast<float>(double(cables.getProperties()["mid_y"])));
+    };
+    const auto moving = [&cables] { return static_cast<bool>(cables.getProperties()["moving"]); };
+
+    // Still: a few frames settle the rope, then nothing moves, so nothing is repainted.
+    for (int i = 0; i < 400 && (i == 0 || moving()); ++i)
+        cables.handleCommandMessage(step);
+    check(!moving(), "A still cable never went to sleep");
+    const auto rest = mid();
+
+    // The window moves sideways by `pixels` in one frame: the middle of the rope stays behind, then swings and settles.
+    // Returns how far the middle swung.
+    const auto shove = [&](double pixels) {
+        cables.getProperties().set("sway_x", pixels);
+        cables.getProperties().set("sway_y", 0.0);
+        cables.handleCommandMessage(sway);
+        auto furthest = 0.f;
+        auto frames = 0;
+        do
+        {
+            cables.handleCommandMessage(step);
+            furthest = juce::jmax(furthest, mid().getDistanceFrom(rest));
+        } while (moving() && ++frames < 1500);
+        check(frames > 5 && frames < 1500, "The swinging cable did not settle in a sensible time");
+        check(mid().getDistanceFrom(rest) < 4.f, "The cable did not settle back where it hung");
+        cables.handleCommandMessage(step);
+        check(!moving(), "A settled cable kept moving");
+        return furthest;
+    };
+    const auto slow = shove(4.0), fast = shove(40.0);
+    check(slow > .5f, "A slowly moved window did not make the cable swing");
+    check(fast > slow * 1.5f, "A faster window move did not swing the cable further");
+}
+
 // A rack saved before the VHS cartridge existed numbered second copies from 9; it must come back with the same
 // cartridges in the same order.
 void checkRackMigration()
@@ -1296,6 +1351,7 @@ int main(int argc, char** argv)
         checkGenerations();
         checkPatchCables(argc, argv);
         checkCablesWhileScrolling(argc, argv);
+        checkCablesSway();
         checkEveryKnobPatches();
         checkMixedRackPatching(false);
         checkMixedRackPatching(true);

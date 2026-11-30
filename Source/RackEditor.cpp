@@ -5397,8 +5397,9 @@ private:
         static constexpr int points = 20;
         std::array<juce::Point<float>, points> now {}, before {};
         bool ready = false, asleep = false;
+        float stir = 0; // Extra slack while the window is being moved; fades once it is still.
         std::optional<juce::Point<float>> dropFrom;
-        void reset() { ready = false; asleep = false; }
+        void reset() { ready = false; asleep = false; stir = 0; }
     };
 
     struct Cable
@@ -5626,7 +5627,7 @@ private:
             rope.ready = false;
         const auto straight = from.getDistanceFrom(to);
         // Only a little longer than the straight run: a gentle sag, never a loop lying on the deck.
-        const auto slack = straight * 1.025f + 6.f;
+        const auto slack = straight * (1.025f + .012f * rope.stir) + 6.f;
         const auto segment = slack / static_cast<float>(count - 1);
         if (!rope.ready)
         {
@@ -5710,7 +5711,8 @@ private:
         }
         for (int i = 1; i < count - 1; ++i)
             motion = juce::jmax(motion, rope.now[static_cast<size_t>(i)].getDistanceFrom(rope.before[static_cast<size_t>(i)]));
-        if (motion < .02f)
+        rope.stir = rope.stir < .01f ? 0.f : rope.stir * .94f;
+        if (motion < .02f && rope.stir == 0.f)
         {
             // Settled: stop exactly here, so what is on screen is where the rope stays.
             rope.before = rope.now;
@@ -5995,6 +5997,7 @@ private:
     void tick()
     {
         openRestingKey();
+        followWindow();
         const auto moving = update(true);
         if (moving || std::exchange(wasMoving, false) || carrying)
             repaint();
@@ -6006,6 +6009,71 @@ private:
         repaint();
     }
 
+    // The cables hang in the world while the window moves: the jacks and plugs travel with the window but the rope
+    // between them lags, swings and settles. Costs a position read per frame and nothing more while the window is still.
+    void followWindow()
+    {
+        if (getPeer() == nullptr)
+            return;
+        const auto position = getScreenPosition().toFloat();
+        if (lastScreen.has_value() && position != *lastScreen)
+            sway(position - *lastScreen);
+        lastScreen = position;
+    }
+
+    // Leaves the rope where it was on screen while its local frame moved by `delta` (screen pixels), so the ends
+    // carry it along and it swings behind them. A jump (a window snapped across the desktop) is capped.
+    void sway(juce::Point<float> delta)
+    {
+        constexpr auto cap = 30.f, drag = .18f;
+        const auto length = delta.getDistanceFromOrigin();
+        if (length > cap)
+            delta = delta * (cap / length);
+        const auto shift = delta * drag;
+        // The faster the window goes, the more the air drags the cable: it gets a kick against the motion, strongest
+        // mid-span, and a little extra length to swing with, both growing with the speed.
+        const auto speed = juce::jmin(1.f, delta.getDistanceFromOrigin() / 40.f);
+        for (auto& rope : ropes)
+        {
+            if (!rope.ready)
+                continue;
+            for (size_t i = 1; i + 1 < rope.now.size(); ++i)
+            {
+                const auto t = static_cast<float>(i) / static_cast<float>(rope.now.size() - 1);
+                const auto kick = delta * (.04f * std::sin(t * juce::MathConstants<float>::pi));
+                rope.now[i] -= shift;
+                rope.before[i] -= shift - kick;
+            }
+            rope.stir = juce::jmin(1.f, rope.stir + speed);
+            rope.asleep = false;
+        }
+        wasMoving = true;
+    }
+
+public:
+    // Test hook: a window move without a window. "sway_x"/"sway_y" hold the move; after a step the first cable's
+    // middle point is left in "mid_x"/"mid_y" and "moving" says whether any rope is still in motion.
+    static constexpr int swayCommand = 0x4d535701, stepCommand = 0x4d535702;
+
+    void handleCommandMessage(int command) override
+    {
+        auto& props = getProperties();
+        if (command == swayCommand)
+            sway({ static_cast<float>(props.getWithDefault("sway_x", 0.0)), static_cast<float>(props.getWithDefault("sway_y", 0.0)) });
+        else if (command == stepCommand)
+        {
+            props.set("moving", update(true));
+            for (size_t i = 0; i < ropes.size(); ++i)
+                if (ropes[i].ready)
+                {
+                    props.set("mid_x", ropes[i].now[Rope::points / 2].x);
+                    props.set("mid_y", ropes[i].now[Rope::points / 2].y);
+                    break;
+                }
+        }
+    }
+
+private:
     juce::AudioProcessorValueTreeState& state;
     Host host;
     std::vector<Cable> cables;
@@ -6017,6 +6085,7 @@ private:
     std::optional<size_t> pressedJack;
     std::optional<std::pair<int, juce::Rectangle<float>>> hover;
     juce::Point<float> hand, pressedAt;
+    std::optional<juce::Point<float>> lastScreen;
     bool carryingNew = false, tuning = false, moved = false, wasMoving = true, raised = false;
     float tuneStart = 0;
     int restingKey = -1, openedKey = -1;
