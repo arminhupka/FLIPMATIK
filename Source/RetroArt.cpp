@@ -32,23 +32,26 @@ struct Theme
 };
 
 // Panel colours follow the original hand-painted finishes.
-constexpr std::array<juce::uint32, 11> faceColours {
+constexpr std::array<juce::uint32, 12> faceColours {
     0xffc8b38c, 0xff8a3a2c, 0xff9c7040, 0xff44515b, 0xffc2581c, 0xff4e3444, 0xff5a613d, 0xff3c5a5f, 0xff2d2b52,
-    0xff2b2e33, 0xff1f4a3b };
-constexpr std::array<juce::uint32, 11> inspectorColours {
+    0xff2b2e33, 0xff1f4a3b, 0xff2b2a5c };
+constexpr std::array<juce::uint32, 12> inspectorColours {
     0xff4c443f, 0xff4d393a, 0xff4a3c31, 0xff384044, 0xff4f3e30, 0xff403742, 0xff3e4238, 0xff2f4044, 0xff2c2a42,
-    0xff2a2d31, 0xff233a32 };
+    0xff2a2d31, 0xff233a32, 0xff29284a };
 // The VHS sleeve's rainbow, red through blue.
 constexpr std::array<juce::uint32, 5> vhsRainbow { 0xffe8362f, 0xfff28c1c, 0xfff5cf1d, 0xff3fb24c, 0xff2c7fd6 };
 const Colour stretchAmber { 0xffffb347 };
 // The Grain card's gold metal flake and its screen's phosphor.
 const Colour grainGold { 0xffe6c15a };
 const Colour grainMint { 0xff8ff5c4 };
+// The Spectral card's ice blue and violet.
+const Colour spectralIce { 0xff9fe3ff };
+const Colour spectralViolet { 0xff7a5cf0 };
 
 // Cards with a quick selector keep a header strip for it; the others give the whole face to their controls.
 bool hasHeader(size_t effect)
 {
-    return effect == 0 || effect == 4 || effect == 5 || effect == 7 || effect == 8 || effect == 9 || effect == 10;
+    return effect == 0 || effect == 4 || effect == 5 || effect == 7 || effect == 8 || effect == 9 || effect == 10 || effect == 11;
 }
 
 // Card layouts are written for controls between y = 44 and 226. Cards without a header stretch that range
@@ -594,6 +597,23 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
             }
             break;
         }
+        case 11: // Spectral: a field of spectrum bars standing in the dark, ice blue over violet.
+        {
+            verticalFill(g, a, Colour(0xff1b1844), Colour(0xff08071a));
+            g.fillRect(a);
+            juce::Random bars(0x5be7);
+            constexpr int count = 14;
+            for (int i = 0; i < count; ++i)
+            {
+                const auto u = static_cast<float>(i) / (count - 1);
+                const auto height = a.getHeight() * (.16f + .62f * bars.nextFloat() * (1.f - .35f * u));
+                const AreaF bar(a.getX() + a.getWidth() * (.05f + .9f * u) - a.getWidth() * .02f, a.getBottom() - height - a.getHeight() * .08f,
+                                a.getWidth() * .05f, height);
+                g.setGradientFill(ColourGradient(spectralIce, 0, bar.getY(), spectralViolet, 0, bar.getBottom(), false));
+                g.fillRect(bar);
+            }
+            break;
+        }
         default: // Reverb: nested rooms fading into the distance.
         {
             g.setColour(Colour(0xfffcd7ae));
@@ -614,8 +634,9 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
 
 const char* effectName(size_t effect)
 {
-    static constexpr std::array<const char*, 11> names {
-        "Tape", "Tremolo", "Saturation", "Resampler", "Chorus", "Delay", "Reverse", "Reverb", "Stretch", "VHS", "Grain" };
+    static constexpr std::array<const char*, 12> names {
+        "Tape", "Tremolo", "Saturation", "Resampler", "Chorus", "Delay", "Reverse", "Reverb", "Stretch", "VHS", "Grain",
+        "Spectral" };
     return names[safeEffect(effect)];
 }
 
@@ -1402,6 +1423,21 @@ void particleTrail(juce::Graphics& g, AreaF band, juce::Random& random)
     }
 }
 
+// Spectrum bars of every height standing on a band, ice blue at the top fading to violet at the foot.
+void spectrumBars(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto count = juce::jmax(6, static_cast<int>(band.getWidth() / 5.f));
+    const auto slot = band.getWidth() / static_cast<float>(count);
+    for (int i = 0; i < count; ++i)
+    {
+        const auto u = static_cast<float>(i) / static_cast<float>(count - 1);
+        const auto height = band.getHeight() * (.25f + .75f * random.nextFloat() * (1.f - .45f * u));
+        const AreaF bar(band.getX() + slot * static_cast<float>(i) + 1.f, band.getBottom() - height, slot - 2.f, height);
+        g.setGradientFill(ColourGradient(spectralIce.withAlpha(.9f), 0, bar.getY(), spectralViolet.withAlpha(.8f), 0, band.getBottom(), false));
+        g.fillRect(bar);
+    }
+}
+
 void rivet(juce::Graphics& g, Point centre, float radius)
 {
     g.setColour(Colours::black.withAlpha(.45f));
@@ -1471,7 +1507,7 @@ void tapeWindow(juce::Graphics& g, Area card, float leftTurn, float rightTurn)
 
 void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
 {
-    static constexpr std::array<float, 11> corners { 8.f, 14.f, 12.f, 5.f, 24.f, 10.f, 6.f, 16.f, 11.f, 7.f, 13.f };
+    static constexpr std::array<float, 12> corners { 8.f, 14.f, 12.f, 5.f, 24.f, 10.f, 6.f, 16.f, 11.f, 7.f, 13.f, 9.f };
     const auto e = safeEffect(effect);
     const auto whole = area.toFloat().reduced(.5f);
     const auto sx = whole.getWidth() / 240.f, sy = whole.getHeight() / 242.f;
@@ -1716,6 +1752,18 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
                 particleTrail(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 9.f, face.getWidth() - 28 * sx, 6.f), random);
                 break;
             }
+            case 11: // Spectral: indigo metal-flake paint under a smoked header, a chrome rule and spectrum bars.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff15133a), Colour(0xff06051a));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.08f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                chromeRule(g, face.getX(), face.getRight(), split, 2.f);
+                spectrumBars(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
+                break;
+            }
             default: // Reverb: two-tone surf amp with a cream header, tolex body and a spring.
             {
                 crossHatch(g, body, 3.f, .045f);
@@ -1908,6 +1956,20 @@ void title(juce::Graphics& g, Area area, const juce::String& text, size_t effect
                 const Point p { ink.getRight() + 2.f + u * 26.f, ink.getY() + scatter.nextFloat() * ink.getHeight() };
                 g.setColour(grainGold.withAlpha(.9f - .75f * u));
                 g.fillEllipse(circle(p, (1.f - u) * 1.3f + .45f));
+            }
+            break;
+        }
+        case 11: // Cream letters standing on a row of spectrum bars to their right.
+        {
+            print(Colours::black.withAlpha(.65f), 0, 1.2f);
+            print(palette::cream);
+            juce::Random scatter(0x5be7);
+            for (int i = 0; i < 6; ++i)
+            {
+                const auto height = (.25f + .75f * scatter.nextFloat()) * ink.getHeight() * .8f;
+                const auto x = ink.getRight() + 4.f + static_cast<float>(i) * 3.6f;
+                g.setColour((i % 2 == 0 ? spectralIce : spectralViolet).withAlpha(.9f));
+                g.fillRect(AreaF(x, ink.getBottom() - height, 2.4f, height));
             }
             break;
         }
@@ -2131,7 +2193,7 @@ void electricBloom(juce::Graphics& g, AreaF frame, float intensity)
 void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
 {
     // The expanded panel of a card: the same finish, header and trim as the card, spread over a larger plate.
-    static constexpr std::array<float, 11> corners { 10.f, 16.f, 14.f, 7.f, 26.f, 12.f, 8.f, 18.f, 13.f, 9.f, 15.f };
+    static constexpr std::array<float, 12> corners { 10.f, 16.f, 14.f, 7.f, 26.f, 12.f, 8.f, 18.f, 13.f, 9.f, 15.f, 11.f };
     const auto e = safeEffect(effect);
     const auto whole = area.toFloat().reduced(1);
     const auto radius = corners[e];
@@ -2330,6 +2392,13 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
                 g.fillRect(header);
                 goldRule(g, face.getX(), face.getRight(), split);
                 particleTrail(g, bottomBand.reduced(14, 1), random);
+                break;
+            case 11: // Spectral: indigo flake under a smoked header, a chrome rule and a row of spectrum bars.
+                metalFlake(g, body, colour, random, 2600);
+                verticalFill(g, header, Colour(0xff15133a), Colour(0xff06051a));
+                g.fillRect(header);
+                chromeRule(g, face.getX(), face.getRight(), split, 2.f);
+                spectrumBars(g, bottomBand.reduced(14, 1), random);
                 break;
             default: // Reverb: tolex body under a cream header, chrome rules.
                 crossHatch(g, body, 3.f, .045f);
@@ -2601,6 +2670,18 @@ void knob(juce::Graphics& g, Point c, float diameter, float angle, size_t effect
                 g.setColour(Colours::white.withAlpha(.15f + .4f * flakes.nextFloat()));
                 g.fillRect(AreaF(p.x, p.y, .8f, .8f));
             }
+            break;
+        }
+
+        case 11: // Spectral: a black-violet skirt with an ice index under a violet brushed cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xff211f3c));
+            matte(g, c, r - 1.5f, Colour(0xff121127));
+            edgeLight(g, c, r);
+            indexLine(g, c, angle, r * .6f, r * .92f, line, spectralIce);
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff3b2f86), Colour(0xffb7a8ff), 1.1f);
             break;
         }
 

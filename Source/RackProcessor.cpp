@@ -337,7 +337,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     toggle(spectralActive, "Spectral Active", false);
     choice(spectralMode, "Spectral Mode", { "Freeze", "Smear", "Drift", "Warp", "Sparse", "Phase" }, 1);
     number(spectralAmount, "Spectral Amount", "%", 0, 100, .1f, 50);
-    choice(spectralSize, "Spectral Size", { "1024", "2048", "4096" }, 1);
+    choice(spectralSize, "Spectral Size", { "1K", "2K", "4K" }, 1);
     number(spectralTone, "Spectral Tone", "%", 0, 100, .1f, 50);
     number(spectralMix, "Spectral Mix", "%", 0, 100, .1f, 50);
     choice(spectralRate, "Spectral Rate", rack::GranularCloud::divisionNames(), 10);
