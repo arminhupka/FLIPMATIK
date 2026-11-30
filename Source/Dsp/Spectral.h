@@ -23,19 +23,23 @@ struct SpectralControls
     int size = 1;          // 0, 1, 2: a 1024, 2048 or 4096 sample window at 44.1 kHz
     float tone = .5f;      // 0 dark, .5 flat, 1 bright
     float mix = .5f;       // 0 to 1
-    int division = 10;     // Freeze recapture, see GranularCloud::divisionNames
+    int division = 18;     // Freeze recapture, see GranularCloud::divisionNames (18 is one bar)
 };
 
-// What the card's screen shows: the output spectrum as log-spaced bars.
+// What the card's screen shows: the output spectrum as log-spaced bars, and the window in use.
 struct SpectrumPicture
 {
     std::array<float, 48> bars {};
+    float windowMs = 0;
     bool active = false;
 };
 
 // A short-time Fourier transform card. Every window of the input is turned into magnitudes and phases, bent by the
-// chosen mode (hold, smear, chase, warp, thin out or re-phase) and overlap-added back. A hop is a quarter window.
-// The dry path is delayed by the window so Mix stays phase aligned; the card does not report latency to the host.
+// chosen mode (hold, smear, chase, warp, thin out or re-phase) and overlap-added back; a hop is a quarter window.
+//
+// The card has one fixed latency, the largest window, whatever the Size or power: while the card is `present` its
+// output is always that far behind the input, so the rack can report it to the host and delay its own dry path to
+// match. Size changes crossfade between two engines that share one input history, so they neither drop out nor dip.
 class SpectralMutator
 {
 public:
@@ -62,42 +66,64 @@ public:
         for (int s = 0; s < sizeCount; ++s)
         {
             const auto wanted = 1024.0 * static_cast<double>(1 << s) * rate / 44100.0;
-            const auto order = juce::jlimit(8, 15, static_cast<int>(std::lround(std::log2(wanted))));
-            sizes[static_cast<size_t>(s)] = 1 << order;
-            ffts[static_cast<size_t>(s)] = std::make_unique<juce::dsp::FFT>(order);
-            auto& window = windows[static_cast<size_t>(s)];
-            window.assign(static_cast<size_t>(1 << order), 0.0f);
-            for (size_t i = 0; i < window.size(); ++i)
-                window[i] = .5f - .5f * std::cos(2.0f * pi * static_cast<float>(i) / static_cast<float>(window.size()));
+            const auto order = juce::jlimit(8, 14, static_cast<int>(std::lround(std::log2(wanted))));
+            const auto at = static_cast<size_t>(s);
+            sizes[at] = 1 << order;
+            ffts[at] = std::make_unique<juce::dsp::FFT>(order);
+            windows[at].assign(static_cast<size_t>(1 << order), 0.0f);
+            for (size_t i = 0; i < windows[at].size(); ++i)
+                windows[at][i] = .5f - .5f * std::cos(2.0f * pi * static_cast<float>(i) / static_cast<float>(windows[at].size()));
             // Learn the transform's own scaling instead of assuming it: a unit impulse should come back as 1.
-            std::vector<float> probe(window.size() * 2, 0.0f);
+            std::vector<float> probe(windows[at].size() * 2, 0.0f);
             probe[0] = 1.0f;
-            ffts[static_cast<size_t>(s)]->performRealOnlyForwardTransform(probe.data(), true);
-            ffts[static_cast<size_t>(s)]->performRealOnlyInverseTransform(probe.data());
-            scales[static_cast<size_t>(s)] = std::abs(probe[0]) > 1e-9f ? 1.0f / probe[0] : 1.0f;
+            ffts[at]->performRealOnlyForwardTransform(probe.data(), true);
+            ffts[at]->performRealOnlyInverseTransform(probe.data());
+            scales[at] = std::abs(probe[0]) > 1e-9f ? 1.0f / probe[0] : 1.0f;
         }
-        const auto largest = sizes[sizeCount - 1];
+        fixedLatency = sizes[sizeCount - 1];
+        ringMask = 2 * static_cast<int64_t>(fixedLatency) - 1;
+        for (auto& ring : inputRings)
+            ring.assign(static_cast<size_t>(2 * fixedLatency), 0.0f);
         for (auto& engine : engines)
-            engine.allocate(largest);
+        {
+            engine.allocate(fixedLatency, ringMask);
+            engine.params = &targets;
+            engine.sampleRateForBars = rate;
+        }
 
+        controls.size = juce::jlimit(0, sizeCount - 1, controls.size);
         targets = controls;
+        position = 0;
         active = 0;
         switching = false;
-        engines[0].configure(sizes[index(controls.size)], ffts[index(controls.size)].get(), windows[index(controls.size)].data(),
-                             scales[index(controls.size)], &targets);
-        engines[0].sampleRateForBars = engines[1].sampleRateForBars = rate;
-        engines[1].configure(sizes[index(controls.size)], ffts[index(controls.size)].get(), windows[index(controls.size)].data(),
-                             scales[index(controls.size)], &targets);
+        running = false;
+        cooldown = 0;
+        coolSamples = 2 * fixedLatency;
         tempo = 120;
         freezeCountdown = freezeInterval();
-        cooldown = 0;
-        running = false;
-        warmLeft = 0;
         tone = {};
+        toneCoefficient = 1.0f - std::exp(-2.0f * pi * 2000.0f / static_cast<float>(rate));
+        engines[0].restart(sizes[index(controls.size)], controls.size, ffts[index(controls.size)].get(),
+                           windows[index(controls.size)].data(), scales[index(controls.size)], 0, gridQuarter, true);
         initialise(mixValue, rate, controls.mix, .005);
         initialise(toneValue, rate, controls.tone, .01);
+        initialise(presentValue, rate, present ? 1.0f : 0.0f, .025);
         publishTail();
     }
+
+    // Whether the card is in the signal path and adds its fixed latency. A card that is not present passes the
+    // input through untouched; the change crossfades over a few milliseconds.
+    void setPresent(bool inPath, bool immediately = false)
+    {
+        present = inPath;
+        if (immediately)
+            presentValue.setCurrentAndTargetValue(inPath ? 1.0f : 0.0f);
+        else
+            presentValue.setTargetValue(inPath ? 1.0f : 0.0f);
+    }
+
+    // Which quarter of a hop this card's frame grid is shifted by, so two cards never compute on the same sample.
+    void setGridPhase(int quarter) { gridQuarter = juce::jlimit(0, 3, quarter); }
 
     void beginBlock(SpectralControls controls, const juce::AudioPlayHead* playHead)
     {
@@ -123,90 +149,122 @@ public:
     {
         controls.mode = juce::jlimit(0, 5, controls.mode);
         controls.size = juce::jlimit(0, sizeCount - 1, controls.size);
-        if (controls.size != targets.size)
-            startSwitch(controls.size);
         targets = controls;
         mixValue.setTargetValue(controls.mix);
         toneValue.setTargetValue(controls.tone);
         publishTail();
     }
 
-    // One frame in, one frame out. `wet` is the card's own power fade; at 0 the input passes through undelayed.
+    // One frame in, one frame out. `wet` is the card's own power fade: at 0 the card passes its delayed input.
     void process(std::array<float, 2>& samples, int channelCount, float wet)
     {
         const auto channels = juce::jlimit(1, 2, channelCount);
         const auto mix = mixValue.getNextValue();
         const auto toneNow = toneValue.getNextValue();
+        const auto presence = presentValue.getNextValue();
+        const auto now = position++;
+        for (int c = 0; c < channels; ++c)
+            inputRings[static_cast<size_t>(c)][static_cast<size_t>(now & ringMask)] = samples[static_cast<size_t>(c)];
 
         if (--freezeCountdown <= 0)
         {
             freezeCountdown += freezeInterval();
             for (auto& engine : engines)
-                engine.capturePending = true;
+                for (auto& channel : engine.ch)
+                    channel.capture = true;
         }
 
-        const auto latency = engines[active].n;
-        if (wet > 0)
-            cooldown = 2 * (std::max(engines[0].n, engines[1].n) + engines[0].hop);
-        const auto run = cooldown > 0;
-        if (cooldown > 0)
+        const auto engaged = present || presence > 0.0f;
+        if (wet > 0 && engaged)
+            cooldown = coolSamples;
+        const auto run = engaged && cooldown > 0;
+        if (wet <= 0 && cooldown > 0)
             --cooldown;
         if (run && !running)
-            warmLeft = latency;
-        running = run;
-
-        std::array<float, 2> wetSignal {}, dry {};
-        std::array<float, 2> oldWet {}, oldDry {};
-        engines[active].tick(samples, channels, run, wetSignal, dry);
-        auto blend = 1.0f;
-        if (switching)
         {
-            const auto other = 1 - active;
-            engines[static_cast<size_t>(other)].tick(samples, channels, run, oldWet, oldDry);
-            const auto into = switchElapsed - engines[active].n;
-            blend = into <= 0 ? 0.0f : juce::jmin(1.0f, static_cast<float>(into) / static_cast<float>(engines[active].hop));
-            if (++switchElapsed > engines[active].n + engines[active].hop)
-                switching = false;
+            // Frames were not computed while idle: start afresh from the input history that is still there.
+            switching = false;
+            engines[static_cast<size_t>(active)].restart(sizes[index(targets.size)], targets.size, ffts[index(targets.size)].get(),
+                                                        windows[index(targets.size)].data(), scales[index(targets.size)], now,
+                                                        gridQuarter, false);
+        }
+        running = run;
+        if (!engaged && presence <= 0.0f)
+        {
+            // Nothing to do but keep listening: the history above is all the card needs.
+            tone = {};
+        }
+
+        if (run)
+        {
+            if (!switching && targets.size != engines[static_cast<size_t>(active)].sizeIndex)
+                startSwitch(now);
+            engines[static_cast<size_t>(active)].advance(inputRings, ringMask, now, channels, true);
+            if (switching)
+                engines[static_cast<size_t>(1 - active)].advance(inputRings, ringMask, now, channels, false);
+        }
+
+        const auto read = now - fixedLatency;
+        std::array<float, 2> delayed {}, wetNow {}, wetOld {};
+        auto gateNew = 1.0f, gateOld = 1.0f;
+        if (read >= 0)
+        {
+            const auto slot = static_cast<size_t>(read & ringMask);
             for (int c = 0; c < channels; ++c)
+                delayed[static_cast<size_t>(c)] = inputRings[static_cast<size_t>(c)][slot];
+            if (run)
             {
-                wetSignal[static_cast<size_t>(c)] = std::lerp(oldWet[static_cast<size_t>(c)], wetSignal[static_cast<size_t>(c)], blend);
-                dry[static_cast<size_t>(c)] = std::lerp(oldDry[static_cast<size_t>(c)], dry[static_cast<size_t>(c)], blend);
+                auto& live = engines[static_cast<size_t>(active)];
+                for (int c = 0; c < channels; ++c)
+                {
+                    auto& out = live.ch[static_cast<size_t>(c)].out[slot];
+                    wetNow[static_cast<size_t>(c)] = out;
+                    out = 0.0f;
+                }
+                gateNew = live.ready(read);
+                if (switching)
+                {
+                    auto& old = engines[static_cast<size_t>(1 - active)];
+                    for (int c = 0; c < channels; ++c)
+                    {
+                        auto& out = old.ch[static_cast<size_t>(c)].out[slot];
+                        wetOld[static_cast<size_t>(c)] = out;
+                        out = 0.0f;
+                    }
+                    gateOld = old.ready(read);
+                    if (read >= live.readyPos + live.hop && live.readyPos >= 0)
+                        switching = false;
+                }
             }
         }
 
-        const auto warm = warmLeft > 0 ? 1.0f - static_cast<float>(warmLeft) / static_cast<float>(juce::jmax(1, latency)) : 1.0f;
-        if (warmLeft > 0)
-            --warmLeft;
-        const auto amount = wet <= 0 ? 0.0f : wet;
-        const auto effective = mix * warm;
-
-        std::array<float, 2> mixed {};
+        auto share = gateNew;
+        if (switching)
+            share = gateOld * (1.0f - gateNew) + gateNew;
+        std::array<float, 2> out {};
         for (int c = 0; c < channels; ++c)
         {
-            auto& state = tone[static_cast<size_t>(c)];
-            auto signal = wetSignal[static_cast<size_t>(c)];
+            const auto cs = static_cast<size_t>(c);
+            auto signal = switching ? wetOld[cs] * gateOld * (1.0f - gateNew) + wetNow[cs] * gateNew : wetNow[cs] * gateNew;
+            auto& state = tone[cs];
+            state += (signal - state) * toneCoefficient;
             if (toneNow != .5f)
             {
-                state += (signal - state) * toneCoefficient;
                 const auto highs = signal - state;
                 signal += toneNow > .5f ? (toneNow - .5f) * 2.0f * highs : -(.5f - toneNow) * 1.8f * highs;
             }
-            else
-                state += (signal - state) * toneCoefficient;
-            mixed[static_cast<size_t>(c)] = dry[static_cast<size_t>(c)] * (1.0f - effective) + softLimit(signal) * effective;
-            if (!std::isfinite(mixed[static_cast<size_t>(c)]))
-                mixed[static_cast<size_t>(c)] = 0.0f;
+            const auto mixed = delayed[cs] * (1.0f - mix * share) + softLimit(signal) * mix;
+            auto result = std::lerp(delayed[cs], mixed, wet);
+            result = std::lerp(samples[cs], result, presence);
+            out[cs] = std::isfinite(result) ? result : 0.0f;
         }
-        if (channels < 2)
-        {
-            samples[0] = std::lerp(samples[0], mixed[0], amount);
-            return;
-        }
-        samples[0] = std::lerp(samples[0], mixed[0], amount);
-        samples[1] = std::lerp(samples[1], mixed[1], amount);
+        samples[0] = out[0];
+        if (channels > 1)
+            samples[1] = out[1];
     }
 
-    int latencySamples() const { return engines[static_cast<size_t>(active)].n; }
+    // How far behind the input the card is while present, whatever its Size or power.
+    int latencySamples() const { return fixedLatency; }
 
     // Published by the audio thread whenever the controls change; the host may ask from any thread.
     double tailSeconds() const { return tail.load(std::memory_order_relaxed); }
@@ -217,7 +275,8 @@ public:
         const auto& engine = engines[static_cast<size_t>(active)];
         for (size_t i = 0; i < result.bars.size(); ++i)
             result.bars[i] = engine.display[i].load(std::memory_order_relaxed);
-        result.active = running;
+        result.windowMs = static_cast<float>(1000.0 * sizes[index(targets.size)] / sampleRate);
+        result.active = running.load(std::memory_order_relaxed);
         return result;
     }
 
@@ -237,22 +296,22 @@ private:
     {
         struct Channel
         {
-            std::vector<float> in, out, time;
+            std::vector<float> out, time;
             std::vector<float> mag, ph, prevPh, inst, held, acc, adv, chase, frozenTarget, frozenCurrent, frozenPhase,
                 outMag, outPhase, sorted;
+            int64_t nextStart = 0;
+            bool capture = false;
             int lastMode = -1;
             bool frozen = false;
             float fade = 0;
         };
 
-        void allocate(int largest)
+        void allocate(int largest, int64_t mask)
         {
-            maxN = largest;
-            mask = 2 * largest - 1;
+            ringMask = mask;
             const auto bins = static_cast<size_t>(largest / 2 + 1);
             for (auto& c : ch)
             {
-                c.in.assign(static_cast<size_t>(2 * largest), 0.0f);
                 c.out.assign(static_cast<size_t>(2 * largest), 0.0f);
                 c.time.assign(static_cast<size_t>(2 * largest), 0.0f);
                 for (auto* v : { &c.mag, &c.ph, &c.prevPh, &c.inst, &c.held, &c.acc, &c.adv, &c.chase, &c.frozenTarget,
@@ -261,56 +320,65 @@ private:
             }
         }
 
-        void configure(int window, juce::dsp::FFT* transform, const float* hann, float scale, const SpectralControls* controls)
+        // Starts this engine over at `at` with a new window. Frames are computed from the shared input history, so
+        // the first complete output position is known in advance (`readyPos`).
+        void restart(int window, int size, juce::dsp::FFT* transform, const float* hann, float scale, int64_t at, int quarter,
+                     bool cold)
         {
             n = window;
             hop = window / 4;
+            sizeIndex = size;
             fft = transform;
             win = hann;
             fftScale = scale;
-            params = controls;
-            position = 0;
-            capturePending = false;
-            for (auto& c : ch)
+            readyPos = -1;
+            for (int c = 0; c < 2; ++c)
             {
-                std::fill(c.in.begin(), c.in.end(), 0.0f);
-                std::fill(c.out.begin(), c.out.end(), 0.0f);
-                c.lastMode = -1;
-                c.frozen = false;
-                c.fade = 0;
+                auto& channel = ch[static_cast<size_t>(c)];
+                channel.capture = false;
+                std::fill(channel.out.begin(), channel.out.end(), 0.0f);
+                std::fill(channel.prevPh.begin(), channel.prevPh.end(), 0.0f);
+                channel.lastMode = -1;
+                channel.frozen = false;
+                channel.fade = 0;
+                // Each channel and each card has its own frame grid, so the heavy work never lands on one sample.
+                const auto offset = static_cast<int64_t>((quarter * hop / 4 + c * hop / 2) % hop);
+                if (at >= n)
+                {
+                    const auto last = at - n;
+                    const auto behind = ((last - offset) % hop + hop) % hop;
+                    channel.nextStart = last - behind;
+                }
+                else
+                    channel.nextStart = offset;
+                if (!cold)
+                    readyPos = std::max(readyPos, channel.nextStart + 3 * static_cast<int64_t>(hop));
             }
+            if (cold)
+                readyPos = -1;
             for (auto& bar : display)
                 bar.store(0.0f, std::memory_order_relaxed);
         }
 
-        // Takes one input frame, gives back the delayed wet and dry signals.
-        void tick(const std::array<float, 2>& input, int channels, bool process, std::array<float, 2>& wet,
-                  std::array<float, 2>& dry)
+        // 0 until every position has all four overlapping frames, then up to 1 over one hop.
+        float ready(int64_t read) const
         {
-            const auto at = position;
+            if (readyPos < 0)
+                return 1.0f;
+            return juce::jlimit(0.0f, 1.0f, static_cast<float>(read - readyPos) / static_cast<float>(hop));
+        }
+
+        // Computes every frame whose last sample has now arrived.
+        void advance(const std::array<std::vector<float>, 2>& rings, int64_t mask, int64_t now, int channels, bool picture)
+        {
             for (int c = 0; c < channels; ++c)
-                ch[static_cast<size_t>(c)].in[static_cast<size_t>(at & mask)] = input[static_cast<size_t>(c)];
-            position = at + 1;
-            if (process && position >= n && (position - n) % hop == 0)
             {
-                for (int c = 0; c < channels; ++c)
-                    frame(ch[static_cast<size_t>(c)], position - n, c == 0);
-                capturePending = false;
-            }
-            const auto behind = at - n;
-            if (behind >= 0)
-                for (int c = 0; c < channels; ++c)
+                auto& channel = ch[static_cast<size_t>(c)];
+                while (channel.nextStart + n <= now + 1)
                 {
-                    auto& channel = ch[static_cast<size_t>(c)];
-                    const auto slot = static_cast<size_t>(behind & mask);
-                    wet[static_cast<size_t>(c)] = channel.out[slot];
-                    dry[static_cast<size_t>(c)] = channel.in[slot];
-                    channel.out[slot] = 0.0f;
+                    frame(channel, rings[static_cast<size_t>(c)].data(), mask, channel.nextStart, picture && c == 0);
+                    channel.nextStart += hop;
                 }
-            else
-            {
-                wet = {};
-                dry = {};
             }
         }
 
@@ -324,11 +392,11 @@ private:
 
         static float wrap(float x) { return x - 2.0f * pi * std::round(x / (2.0f * pi)); }
 
-        void frame(Channel& c, int64_t start, bool picture)
+        void frame(Channel& c, const float* input, int64_t mask, int64_t start, bool picture)
         {
             const auto bins = n / 2 + 1;
             for (int i = 0; i < n; ++i)
-                c.time[static_cast<size_t>(i)] = c.in[static_cast<size_t>((start + i) & mask)] * win[i];
+                c.time[static_cast<size_t>(i)] = input[(start + i) & mask] * win[i];
             std::fill(c.time.begin() + n, c.time.begin() + 2 * n, 0.0f);
             fft->performRealOnlyForwardTransform(c.time.data(), true);
 
@@ -346,10 +414,9 @@ private:
                 c.prevPh[ks] = c.ph[ks];
             }
 
-            const auto fresh = c.lastMode != mode;
-            c.lastMode = mode;
-            if (fresh)
+            if (c.lastMode != mode)
             {
+                c.lastMode = mode;
                 c.held = c.mag;
                 c.acc = c.ph;
                 c.adv = c.inst;
@@ -402,7 +469,7 @@ private:
                 }
                 case SpectralMode::freeze:
                 {
-                    if (capturePending)
+                    if (c.capture)
                     {
                         c.frozenTarget = c.mag;
                         c.frozenPhase = c.ph;
@@ -470,8 +537,9 @@ private:
             fft->performRealOnlyInverseTransform(c.time.data());
             const auto norm = fftScale / 1.5f;
             for (int i = 0; i < n; ++i)
-                c.out[static_cast<size_t>((start + i) & mask)] += c.time[static_cast<size_t>(i)] * win[i] * norm;
+                c.out[static_cast<size_t>((start + i) & ringMask)] += c.time[static_cast<size_t>(i)] * win[i] * norm;
 
+            c.capture = false;
             if (picture)
                 publish(c, bins);
         }
@@ -500,19 +568,20 @@ private:
         const SpectralControls* params = nullptr;
         double sampleRateForBars = 44100;
         float fftScale = 1.0f;
-        int maxN = 0, n = 0, hop = 0;
-        int64_t mask = 0, position = 0;
-        bool capturePending = false;
+        int n = 0, hop = 0, sizeIndex = 1;
+        int64_t ringMask = 0, readyPos = -1;
         uint32_t rng = 0x9e3779b9u;
     };
 
-    void startSwitch(int size)
+    // Brings up the other engine at the new window while this one keeps playing; the output crossfades once the
+    // newcomer has all four overlapping frames at every position.
+    void startSwitch(int64_t now)
     {
-        active = 1 - active;
-        auto& engine = engines[static_cast<size_t>(active)];
-        engine.configure(sizes[index(size)], ffts[index(size)].get(), windows[index(size)].data(), scales[index(size)], &targets);
-        engine.sampleRateForBars = sampleRate;
-        switchElapsed = 0;
+        const auto next = 1 - active;
+        engines[static_cast<size_t>(next)].restart(sizes[index(targets.size)], targets.size, ffts[index(targets.size)].get(),
+                                                   windows[index(targets.size)].data(), scales[index(targets.size)], now,
+                                                   gridQuarter, false);
+        active = next;
         switching = true;
     }
 
@@ -521,24 +590,27 @@ private:
 
     void publishTail()
     {
-        const auto window = static_cast<double>(sizes[index(targets.size)]) / sampleRate;
+        const auto window = static_cast<double>(fixedLatency) / sampleRate;
         const auto long_ = targets.mode == static_cast<int>(SpectralMode::smear) || targets.mode == static_cast<int>(SpectralMode::freeze)
                         || targets.mode == static_cast<int>(SpectralMode::drift);
         tail.store(window + (long_ ? 4.0 : .1), std::memory_order_relaxed);
     }
 
     std::array<Engine, 2> engines;
+    std::array<std::vector<float>, 2> inputRings;
     std::array<std::unique_ptr<juce::dsp::FFT>, sizeCount> ffts;
     std::array<std::vector<float>, sizeCount> windows;
     std::array<int, sizeCount> sizes {};
     std::array<float, sizeCount> scales {};
     SpectralControls targets;
-    juce::SmoothedValue<float> mixValue, toneValue;
+    juce::SmoothedValue<float> mixValue, toneValue, presentValue;
     std::array<float, 2> tone {};
     std::atomic<double> tail { 0.0 };
+    std::atomic<bool> running { false };
     double sampleRate = 44100, tempo = 120, freezeCountdown = 1;
-    static constexpr float toneCoefficient = .25f;
-    int active = 0, switchElapsed = 0, cooldown = 0, warmLeft = 0;
-    bool switching = false, running = false;
+    float toneCoefficient = .25f;
+    int fixedLatency = 4096, active = 0, cooldown = 0, coolSamples = 0, gridQuarter = 0;
+    int64_t position = 0, ringMask = 0;
+    bool switching = false, present = true;
 };
 }

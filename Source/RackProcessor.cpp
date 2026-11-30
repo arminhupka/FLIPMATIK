@@ -340,7 +340,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     choice(spectralSize, "Spectral Size", { "1K", "2K", "4K" }, 1);
     number(spectralTone, "Spectral Tone", "%", 0, 100, .1f, 50);
     number(spectralMix, "Spectral Mix", "%", 0, 100, .1f, 50);
-    choice(spectralRate, "Spectral Rate", rack::GranularCloud::divisionNames(), 10);
+    choice(spectralRate, "Spectral Rate", rack::GranularCloud::divisionNames(), 18);
     toggle(transportStop, "Tape Stop", false);
     number(transportStopTime, "Tape Stop Time", "ms", 50, 4000, 1, 900, 700);
     number(transportStartTime, "Tape Start Time", "ms", 20, 2000, 1, 350, 300);
@@ -388,6 +388,7 @@ public:
         const auto channels = juce::jlimit(1, 2, getTotalNumOutputChannels());
         const auto capacity = juce::jlimit(32, 1024, maximumBlockSize);
         wetBuffer.setSize(channels, capacity);
+        dryBuffer.setSize(channels, capacity);
         blendBuffer.resize(static_cast<size_t>(capacity));
         globals.prepare(sampleRate, channels, globalControls());
         displayTempo.store(120.0f, std::memory_order_relaxed);
@@ -411,6 +412,7 @@ public:
             bank.stretchEffect.prepare(sampleRate, stretchControls(routed, layer));
             bank.vhsEffect.prepare(sampleRate, vhsControls(routed, layer));
             bank.grainEffect.prepare(sampleRate, grainControls(routed, layer));
+            bank.spectralEffect.setGridPhase(layer);
             bank.spectralEffect.prepare(sampleRate, spectralControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
@@ -425,6 +427,21 @@ public:
         heldNotes = 0;
         rack::initialise(orderFade, sampleRate, 1.0f, 0.005);
         activeOrder = processingOrder();
+
+        // The dry path of Global Mix waits as long as the Spectral cards in the chain do. The card's latency is fixed,
+        // so it is known here; a card present when playback starts is accounted for at once.
+        const auto latency = banks[0].spectralEffect.latencySamples();
+        size_t ringSize = 1;
+        while (ringSize < static_cast<size_t>(4 * latency + 8))
+            ringSize <<= 1;
+        for (auto& ring : dryRing)
+            ring.assign(ringSize, 0.0f);
+        dryMask = static_cast<int64_t>(ringSize) - 1;
+        dryPosition = 0;
+        dryStep = static_cast<float>(1.0 / (.025 * sampleRate));
+        dryBlend = 1.0f;
+        dryFrom = dryTo = updateSpectralPresence(true);
+        setLatencySamples(dryTo);
     }
 
     void releaseResources() override {}
@@ -530,12 +547,21 @@ public:
         }
         if ((leaving & ~present) != 0)
             leavingCartridges.fetch_and(present, std::memory_order_acq_rel);
+        // Spectral cards in the signal path add their fixed latency; the host is told, and the dry path follows.
+        if (const auto latency = updateSpectralPresence(); latency != dryTo)
+        {
+            dryFrom = dryTo;
+            dryTo = latency;
+            dryBlend = 0.0f;
+            setLatencySamples(latency);
+        }
         const auto channelCount = audio.getNumChannels();
         auto* const* data = audio.getArrayOfWritePointers();
         const auto fromSidechain = sideChannels > 0 && modulationParameters.settings().env.sidechain;
         const auto* sideLeft = fromSidechain ? buffer.getReadPointer(sideOffset) : nullptr;
         const auto* sideRight = fromSidechain ? buffer.getReadPointer(sideOffset + juce::jmin(1, sideChannels - 1)) : nullptr;
         auto* const* wet = wetBuffer.getArrayOfWritePointers();
+        auto* const* dry = dryBuffer.getArrayOfWritePointers();
         for (int start = 0; start < audio.getNumSamples(); start += wetBuffer.getNumSamples())
         {
             const auto count = juce::jmin(wetBuffer.getNumSamples(), audio.getNumSamples() - start);
@@ -548,6 +574,20 @@ public:
                 if (modulation.update(i))
                     for (int layer = 0; layer < layers; ++layer)
                         applyRoutedTargets(routed, layer);
+                for (int c = 0; c < channelCount; ++c)
+                {
+                    auto& ring = dryRing[static_cast<size_t>(c)];
+                    ring[static_cast<size_t>(dryPosition & dryMask)] = data[c][i];
+                    const auto late = ring[static_cast<size_t>((dryPosition - dryTo) & dryMask)];
+                    dry[c][j] = dryFrom == dryTo ? late
+                        : std::lerp(ring[static_cast<size_t>((dryPosition - dryFrom) & dryMask)], late, dryBlend);
+                }
+                ++dryPosition;
+                if (dryBlend < 1.0f && (dryBlend += dryStep) >= 1.0f)
+                {
+                    dryBlend = 1.0f;
+                    dryFrom = dryTo;
+                }
                 std::array<rack::MotionFrames, rack::cartridgeCopies> motion {};
                 for (int layer = 0; layer < layers; ++layer)
                     motion[layer] = banks[layer].analogMotion.next();
@@ -590,7 +630,7 @@ public:
                 for (int j = 0; j < count; ++j)
                 {
                     auto& output = data[c][start + j];
-                    output = std::lerp(output, wet[c][j], blendBuffer[static_cast<size_t>(j)]);
+                    output = std::lerp(dry[c][j], wet[c][j], blendBuffer[static_cast<size_t>(j)]);
                 }
             }
         }
@@ -796,6 +836,25 @@ private:
             std::copy_if(visible.begin(), visible.end(), order.begin(), [](int item) { return item >= 0; });
         }
         return order;
+    }
+
+    // Marks which Spectral cards are in the signal path and returns the latency they add up to. A card in a custom
+    // rack counts for as long as it is inserted; in a preset's fixed rack it counts while it is powered on (or
+    // still fading out), since there the power switch is what takes it out of the chain.
+    int updateSpectralPresence(bool immediately = false)
+    {
+        const auto custom = cartridgeState.load(std::memory_order_acquire) != 0;
+        auto count = 0;
+        for (int layer = 0; layer < rack::cartridgeCopies; ++layer)
+        {
+            const auto instance = layer * moduleCount + spectralModule;
+            const auto inOrder = std::find(activeOrder.begin(), activeOrder.end(), instance) != activeOrder.end();
+            const auto present = inOrder && (custom || value(spectralActive, layer) > .5f
+                                             || banks[layer].moduleWet[spectralModule].getCurrentValue() > .001f);
+            banks[layer].spectralEffect.setPresent(present, immediately);
+            count += present ? 1 : 0;
+        }
+        return count * banks[0].spectralEffect.latencySamples();
     }
 
     static int slotCount(const rack::CartridgeOrder& order)
@@ -1286,7 +1345,11 @@ private:
     rack::ModulationParameters modulationParameters;
     rack::Modulation modulation;
     rack::GlobalEffects globals;
-    juce::AudioBuffer<float> wetBuffer;
+    juce::AudioBuffer<float> wetBuffer, dryBuffer;
+    std::array<std::vector<float>, 2> dryRing;
+    int64_t dryPosition = 0, dryMask = 0;
+    int dryFrom = 0, dryTo = 0;
+    float dryBlend = 1.0f, dryStep = .01f;
     std::vector<float> blendBuffer;
     std::array<std::array<const std::atomic<float>*, parameterCount>, rack::cartridgeCopies> values {};
     std::array<EffectBank, rack::cartridgeCopies> banks;

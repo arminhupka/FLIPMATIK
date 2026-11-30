@@ -135,7 +135,7 @@ inline const std::array<Preset, 6>& generatorExtras()
             { "grain_position", 120, 60 }, { "grain_pitch", 0 }, { "grain_voices", 8 }, { "grain_width", 70, 10 },
             { "grain_feedback", 20, 8 }, { "grain_mix", 40, 10 }} },
         { "Spectral Freeze Pad", 4, {{ "spectral_active", 1 }, { "spectral_mode", 0 }, { "spectral_amount", 70, 10 },
-            { "spectral_size", 2 }, { "spectral_rate", 8 }, { "spectral_tone", 50, 10 }, { "spectral_mix", 70, 10 }} },
+            { "spectral_size", 2 }, { "spectral_rate", 19 }, { "spectral_tone", 50, 10 }, { "spectral_mix", 70, 10 }} },
         { "Spectral Glass Smear", 1, {{ "spectral_active", 1 }, { "spectral_mode", 1 }, { "spectral_amount", 85, 8 },
             { "spectral_size", 1 }, { "spectral_tone", 65, 10 }, { "spectral_mix", 60, 10 }} },
         { "Spectral Drift Dream", 2, {{ "spectral_active", 1 }, { "spectral_mode", 2 }, { "spectral_amount", 80, 8 },
