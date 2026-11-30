@@ -1973,7 +1973,8 @@ std::array<CardTile, 4> cardLayout(size_t effect)
         // VHS: the on-screen display fills the top, like the Stretch map, with three knobs below.
         case 9: return { small(6, 134, 76, 84), small(82, 134, 76, 84), small(158, 134, 76, 84), CardTile {} };
         // Grain: the cloud screen fills the top, with all four knobs in a row below it.
-        case 10: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
+        case 10:
+        case 11: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
         default: return { small(6, 46, 84, 84), hero(96, 46, 138, 98), small(6, 138, 84, 86), small(118, 144, 100, 82) };
     }
 }
@@ -1981,7 +1982,7 @@ std::array<CardTile, 4> cardLayout(size_t effect)
 Area cardScreen(size_t effect)
 {
     const auto e = safeEffect(effect);
-    return e == 8 || e == 9 || e == 10 ? Area(8, 50, 224, 80) : Area();
+    return e == 8 || e == 9 || e == 10 || e == 11 ? Area(8, 50, 224, 80) : Area();
 }
 
 void electricFrame(juce::Graphics& g, AreaF frame, float reach, float intensity, juce::uint32 seed)

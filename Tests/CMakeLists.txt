@@ -38,4 +38,5 @@ add_test(NAME MELTIT.Editor COMMAND MELTITEditorTest
     "${CMAKE_CURRENT_BINARY_DIR}/editor-grain-controls.png"
     "${CMAKE_CURRENT_BINARY_DIR}/editor-mod-xy.png"
     "${CMAKE_CURRENT_BINARY_DIR}/editor-cables-docked.png"
-    "${CMAKE_CURRENT_BINARY_DIR}/editor-cable-feedthrough.png")
+    "${CMAKE_CURRENT_BINARY_DIR}/editor-cable-feedthrough.png"
+    "${CMAKE_CURRENT_BINARY_DIR}/editor-spectral.png")

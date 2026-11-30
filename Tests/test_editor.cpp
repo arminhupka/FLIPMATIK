@@ -571,6 +571,31 @@ void checkVhsCard(int argc, char** argv)
         snapshot(editor, argv[14]);
 }
 
+// The Spectral cartridge seats like any other: a spectrum screen, a mode selector and four knobs.
+void checkSpectralCard(int argc, char** argv)
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto opened = openEditor(processor);
+    auto& editor = *opened;
+    click(editor, "next_preset");
+    check(presetName(editor) == "Initialize", "Could not reset the rack before testing Spectral");
+    drag(editor, "spectral_cartridge", centre(editor, "add_slot"));
+    dispatch();
+    for (const auto* id : { "spectral_amount", "spectral_size", "spectral_tone", "spectral_mix", "spectral_quick_mode",
+                            "spectral_screen" })
+        check(find(editor, id) != nullptr, (juce::String("The Spectral card is missing ") + id).toRawUTF8());
+    check(value(processor, "spectral_active") == 1, "Inserting the Spectral cartridge did not power it");
+    auto& mode = control<juce::ComboBox>(editor, "spectral_quick_mode");
+    check(mode.getNumItems() == 6, "The Spectral mode selector should list six modes");
+    mode.setSelectedId(4, juce::sendNotificationSync);
+    check(value(processor, "spectral_mode") == 3, "The Spectral mode selector missed the parameter");
+    mode.setSelectedId(2, juce::sendNotificationSync);
+    check(value(processor, "spectral_mode") == 1, "The Spectral mode selector did not follow back to Smear");
+    if (argc >= 25)
+        snapshot(editor, argv[24]);
+}
+
 // The Grain cartridge seats like any other with its cloud screen, scale selector and four knobs. Through it a
 // tone stays finite and close in level, a dry mix leaves it untouched, a pitch of one octave doubles its frequency
 // and full feedback stays bounded.
@@ -1304,6 +1329,7 @@ int main(int argc, char** argv)
         checkModDrawer(argc, argv);
         checkVhsCard(argc, argv);
         checkGrainCard(argc, argv);
+        checkSpectralCard(argc, argv);
         checkStretchCard(argc, argv);
         checkUniformScaling(argc, argv);
         const std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
