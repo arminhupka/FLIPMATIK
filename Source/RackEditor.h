@@ -4,14 +4,17 @@
 #include "Modulation.h"
 #include "Granular.h"
 #include "Spectral.h"
+#include "Convolver.h"
+#include "Resonator.h"
+#include "Vocoder.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 
 namespace rack
 {
-inline constexpr size_t editorModuleCount = 12;
-inline constexpr int cartridgeSlots = 12;
+inline constexpr size_t editorModuleCount = 15;
+inline constexpr int cartridgeSlots = 30;
 inline constexpr int cartridgeCopies = 2;
 inline constexpr int noCartridge = -2;
 inline constexpr int emptyCartridge = -1;
@@ -44,6 +47,15 @@ public:
 
     // The output spectrum of a Spectral card, for its screen.
     virtual SpectrumPicture spectralPicture(int instance) const = 0;
+
+    // The outline of the impulse a Convolution card plays, for its screen.
+    virtual ImpulsePicture convolutionPicture(int instance) const = 0;
+
+    // How hard each note of a Resonator card rings, for its screen.
+    virtual ResonatorPicture resonatorPicture(int instance) const = 0;
+
+    // The band levels of a Vocoder card's voice, for its screen.
+    virtual VocoderPicture vocoderPicture(int instance) const = 0;
     virtual std::array<float, 2> takeOutputPeaks() = 0;
     virtual void loadPreset(int index) = 0;
     virtual bool loadPresetFile(const juce::File& file) = 0;

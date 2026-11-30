@@ -1,12 +1,24 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include "Modulation.h"
+#include "SpatialEffects.h"
+#include "Convolver.h"
+#include "Resonator.h"
+#include "Vocoder.h"
 #include "TimeStretch.h"
 
 #include <cmath>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+
+#if JUCE_WINDOWS
+ #include <Windows.h>
+ #undef min
+ #undef max
+#elif JUCE_MAC
+ #include <CoreFoundation/CoreFoundation.h>
+#endif
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
 
@@ -242,6 +254,341 @@ void verifyLfoPosition(PlayHead& playHead)
         std::abs(modulation.offsets()[rack::reverseForwardTarget] + .5f) > .002f)
         throw std::runtime_error("LFO phase did not resync after a transport jump");
 }
+
+float parameterValue(juce::AudioProcessor& processor, const juce::String& id)
+{
+    for (auto* parameter : processor.getParameters())
+        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(parameter); ranged != nullptr && ranged->paramID == id)
+            return ranged->convertFrom0to1(ranged->getValue());
+    throw std::runtime_error("Missing parameter: " + id.toStdString());
+}
+
+// Runs pending message-thread callbacks (runDispatchLoopUntil is compiled out without JUCE_MODAL_LOOPS_PERMITTED).
+void dispatch()
+{
+#if JUCE_WINDOWS
+    for (int i = 0; i < 4; ++i)
+    {
+        MSG message {};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
+        {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        juce::Thread::sleep(10);
+    }
+#elif JUCE_MAC
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+#endif
+}
+
+void verifyResamplerMachine()
+{
+    std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    setParameter(*processor, "resampler_machine", 1.0f);
+    dispatch();
+    if (parameterValue(*processor, "resampler_rate") != 26040.0f || parameterValue(*processor, "resampler_bits") != 12.0f
+        || parameterValue(*processor, "resampler_pre_filter") > .5f)
+        throw std::runtime_error("Choosing SP-1200 did not set the Resampler to its rate, bits and filter");
+
+    setParameter(*processor, "resampler_rate", 5000.0f);
+    juce::MemoryBlock saved;
+    processor->getStateInformation(saved);
+    std::unique_ptr<juce::AudioProcessor> reopened(createPluginFilter());
+    reopened->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    dispatch();
+    if (parameterValue(*reopened, "resampler_rate") != 5000.0f)
+        throw std::runtime_error("Loading a session reset the Resampler's knobs to its machine");
+}
+
+std::vector<std::array<float, 2>> resample(rack::ResamplerControls controls, float level)
+{
+    rack::Resampler resampler;
+    resampler.prepare(sampleRate, controls);
+    std::vector<std::array<float, 2>> output(static_cast<size_t>(sampleRate));
+    for (size_t i = 0; i < output.size(); ++i)
+    {
+        const auto sample = level * static_cast<float>(std::sin(2 * juce::MathConstants<double>::pi * 220 * i / sampleRate));
+        output[i] = { sample, sample };
+        resampler.process(output[i], 2, 1);
+        if (!std::isfinite(output[i][0]) || !std::isfinite(output[i][1]) || std::abs(output[i][0]) > 2)
+            throw std::runtime_error("Resampler produced a bad sample");
+    }
+    return output;
+}
+
+void verifyResamplerCharacter()
+{
+    const rack::ResamplerControls plain { 11025, 0, 0, false, true, false, 24 };
+    const auto difference = [](const auto& a, const auto& b, int left, int right)
+    {
+        double sum = 0;
+        for (size_t i = a.size() / 2; i < a.size(); ++i)
+            sum += std::abs(a[i][static_cast<size_t>(left)] - b[i][static_cast<size_t>(right)]);
+        return sum / static_cast<double>(a.size() / 2);
+    };
+
+    auto skewed = plain;
+    skewed.skew = 1;
+    const auto wide = resample(skewed, .5f);
+    if (difference(wide, wide, 0, 1) < .001)
+        throw std::runtime_error("Skew left both channels sampling together");
+    const auto same = resample(plain, .5f);
+    if (difference(same, same, 0, 1) != 0)
+        throw std::runtime_error("Without Skew the channels drifted apart");
+
+    auto starved = plain;
+    starved.starve = 1;
+    const auto clean = resample(plain, .01f), crumbled = resample(starved, .01f);
+    if (difference(clean, crumbled, 0, 0) < .0005)
+        throw std::runtime_error("Starve did not wear down a quiet signal");
+
+    auto linear = plain, companded = plain;
+    linear.bits = companded.bits = 8;
+    companded.machine = 2;
+    if (difference(resample(linear, .02f), resample(companded, .02f), 0, 0) < .0002)
+        throw std::runtime_error("The Emulator II's mu-law sounded the same as linear 8-bit");
+
+    // Stutter catches at random moments (about five a second at full amount); `difference` looks at the last half
+    // second, so allow a few tries before calling it broken.
+    auto skipping = plain;
+    skipping.stutter = 1;
+    auto caught = false;
+    for (int attempt = 0; attempt < 6 && !caught; ++attempt)
+        caught = difference(same, resample(skipping, .5f), 0, 0) >= .001;
+    if (!caught)
+        throw std::runtime_error("Stutter never caught on a loop");
+}
+
+// Runs `input` through a Convolver; returns the left channel.
+std::vector<float> convolve(rack::ConvolverControls controls, const std::vector<float>& input, double rate = sampleRate)
+{
+    rack::Convolver convolver;
+    convolver.prepare(rate, controls);
+    std::vector<float> output(input.size());
+    for (size_t i = 0; i < input.size(); ++i)
+    {
+        std::array<float, 2> frame { input[i], input[i] };
+        convolver.process(frame, 2, 1);
+        if (!std::isfinite(frame[0]) || !std::isfinite(frame[1]) || std::abs(frame[0]) > 8)
+            throw std::runtime_error("Convolution produced a bad sample");
+        output[i] = frame[0];
+    }
+    return output;
+}
+
+double energy(const std::vector<float>& signal, size_t from, size_t to)
+{
+    double sum = 0;
+    for (auto i = from; i < std::min(to, signal.size()); ++i)
+        sum += static_cast<double>(signal[i]) * signal[i];
+    return sum;
+}
+
+void verifyConvolution()
+{
+    constexpr auto latency = static_cast<size_t>(rack::Convolver::block);
+    juce::Random random(7);
+    std::vector<float> noise(static_cast<size_t>(sampleRate / 2));
+    for (auto& sample : noise)
+        sample = .5f * (random.nextFloat() * 2 - 1);
+
+    // Mix 0 is the dry signal, one block late.
+    rack::ConvolverControls dry;
+    dry.mix = 0;
+    const auto passed = convolve(dry, noise);
+    for (size_t i = latency; i < noise.size(); ++i)
+        if (passed[i] != noise[i - latency])
+            throw std::runtime_error("Convolution at Mix 0 is not the dry signal delayed by one block");
+
+    // The recorded library is bundled and readable, with the spring tank after it.
+    if (rack::impulses::names().size() != 67 || rack::ImpulseLibrary::names()[rack::ImpulseLibrary::count() - 1] != "Spring Tank")
+        throw std::runtime_error("The bundled impulse library is missing or incomplete");
+    for (int i = 0; i < rack::impulses::names().size(); ++i)
+    {
+        juce::AudioBuffer<float> impulse;
+        double rate = 0;
+        if (!rack::impulses::read(i, impulse, rate) || rate != 48000 || impulse.getNumSamples() < 480
+            || impulse.findMinMax(0, 0, impulse.getNumSamples()).getEnd() <= 0)
+            throw std::runtime_error("Bundled impulse " + rack::impulses::names()[i].toStdString() + " did not decode");
+    }
+
+    // An impulse rings on long after it, longer for a hall than a small room, and shorter again with less Decay.
+    std::vector<float> click(static_cast<size_t>(sampleRate * 4));
+    click[0] = 1;
+    rack::ConvolverControls hall;
+    hall.impulse = rack::ImpulseLibrary::indexOf("Hall Vast");
+    hall.mix = 1;
+    auto room = hall, cut = hall;
+    room.impulse = rack::ImpulseLibrary::indexOf("Room Cupboard");
+    cut.decay = .2f;
+    const auto hallTail = convolve(hall, click), roomTail = convolve(room, click), cutTail = convolve(cut, click);
+    const auto second = static_cast<size_t>(sampleRate);
+    if (energy(hallTail, 0, latency) != 0)
+        throw std::runtime_error("Convolution answered before its block of latency");
+    if (energy(hallTail, second, 2 * second) < 1.0e-6)
+        throw std::runtime_error("The Hall impulse died out within a second");
+    if (energy(roomTail, second, 2 * second) > .05 * energy(hallTail, second, 2 * second))
+        throw std::runtime_error("The Room rang on as long as the Hall");
+    if (energy(cutTail, second, 2 * second) > .05 * energy(hallTail, second, 2 * second))
+        throw std::runtime_error("Decay did not shorten the tail");
+
+    // Every impulse stays bounded with loud input, at any rate.
+    for (const auto rate : { 44100.0, 96000.0 })
+        for (int impulse = 0; impulse < rack::ImpulseLibrary::count(); impulse += rate == 44100.0 ? 1 : 11)
+        {
+            rack::ConvolverControls loud;
+            loud.impulse = impulse;
+            loud.mix = 1;
+            std::vector<float> hot(noise.size());
+            for (size_t i = 0; i < hot.size(); ++i)
+                hot[i] = 4 * noise[i];
+            convolve(loud, hot, rate);
+        }
+}
+
+// In the rack, an inserted Convolution card adds one block of latency, reported to the host.
+void verifyConvolutionInRack()
+{
+    std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    setParameter(*processor, "tape_active", 0.0f);
+    setParameter(*processor, "convolution_active", 1.0f);
+    processor->prepareToPlay(sampleRate, blockSize);
+    juce::AudioBuffer<float> audio(2, blockSize);
+    juce::MidiBuffer midi;
+    for (int block = 0; block < 20; ++block)
+    {
+        for (int channel = 0; channel < 2; ++channel)
+            for (int i = 0; i < blockSize; ++i)
+                audio.setSample(channel, i, .3f * std::sin(.05f * static_cast<float>(block * blockSize + i)));
+        processor->processBlock(audio, midi);
+    }
+    if (processor->getLatencySamples() != rack::Convolver::block)
+        throw std::runtime_error("The rack did not report the Convolution card's latency: " + std::to_string(processor->getLatencySamples()));
+    for (int channel = 0; channel < 2; ++channel)
+        for (int i = 0; i < blockSize; ++i)
+            if (!std::isfinite(audio.getSample(channel, i)))
+                throw std::runtime_error("The rack's Convolution output is not finite");
+}
+
+// Strength of one frequency in a stretch of signal (Goertzel).
+double strength(const std::vector<float>& signal, size_t from, size_t to, double hertz)
+{
+    const auto w = 2 * juce::MathConstants<double>::pi * hertz / sampleRate;
+    double s1 = 0, s2 = 0;
+    for (auto i = from; i < std::min(to, signal.size()); ++i)
+    {
+        const auto s0 = signal[i] + 2 * std::cos(w) * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    return std::sqrt(s1 * s1 + s2 * s2 - 2 * std::cos(w) * s1 * s2);
+}
+
+// Runs `input` through any tuned card (prepare / setTargets / process); returns the left channel.
+template <typename Card, typename Controls>
+std::vector<float> play(Controls controls, const std::vector<float>& input, double rate = sampleRate)
+{
+    auto card = std::make_unique<Card>();
+    card->prepare(rate, controls);
+    std::vector<float> output(input.size());
+    for (size_t i = 0; i < input.size(); ++i)
+    {
+        if (i % 256 == 0)
+            card->setTargets(controls);
+        std::array<float, 2> frame { input[i], input[i] };
+        card->process(frame, 2, 1);
+        if (!std::isfinite(frame[0]) || !std::isfinite(frame[1]) || std::abs(frame[0]) > 4)
+            throw std::runtime_error("A tuned card produced a bad sample");
+        output[i] = frame[0];
+    }
+    return output;
+}
+
+void verifyResonator()
+{
+    juce::Random random(3);
+    std::vector<float> burst(static_cast<size_t>(sampleRate));
+    for (size_t i = 0; i < burst.size() / 5; ++i)
+        burst[i] = .5f * (random.nextFloat() * 2 - 1);
+
+    // A noise burst through a single A2 string rings on at 110 Hz after the noise stops.
+    rack::ResonatorControls note;
+    note.chord = 11;
+    note.key = 9;
+    note.mix = 1;
+    note.decay = 2;
+    const auto rung = play<rack::ResonatorBank>(note, burst);
+    const auto after = static_cast<size_t>(sampleRate * .3), until = static_cast<size_t>(sampleRate * .8);
+    if (strength(rung, after, until, 110) < 8 * strength(rung, after, until, 155))
+        throw std::runtime_error("The Resonator did not ring at its note");
+    if (energy(rung, after, until) < 1.0e-3)
+        throw std::runtime_error("The Resonator stopped ringing when its input did");
+
+    // Mix 0 is the input untouched.
+    auto dry = note;
+    dry.mix = 0;
+    const auto passed = play<rack::ResonatorBank>(dry, burst);
+    for (size_t i = 0; i < burst.size(); ++i)
+        if (passed[i] != burst[i])
+            throw std::runtime_error("The Resonator at Mix 0 changed the input");
+
+    // Every chord and body stays bounded with loud input.
+    std::vector<float> hot(burst.size() / 4);
+    for (auto& sample : hot)
+        sample = 4 * (random.nextFloat() * 2 - 1);
+    for (int chord = 0; chord < 12; ++chord)
+        for (int body = 0; body < 5; ++body)
+        {
+            rack::ResonatorControls loud;
+            loud.chord = chord;
+            loud.body = body;
+            loud.decay = 8;
+            loud.mix = 1;
+            play<rack::ResonatorBank>(loud, hot, chord % 2 == 0 ? 48000.0 : 96000.0);
+        }
+}
+
+void verifyVocoder()
+{
+    // A pulsing noise through the Robot carrier sings at the carrier's pitch (A3, 220 Hz) and goes quiet between
+    // pulses.
+    juce::Random random(5);
+    std::vector<float> speech(static_cast<size_t>(sampleRate));
+    for (size_t i = 0; i < speech.size(); ++i)
+        speech[i] = (i / 6000) % 2 == 0 ? .4f * (random.nextFloat() * 2 - 1) : 0.0f;
+    rack::VocoderControls robot;
+    robot.carrier = 1;
+    robot.key = 9;
+    robot.mix = 1;
+    robot.sibilance = 0;
+    const auto sung = play<rack::VocoderBank>(robot, speech);
+    if (strength(sung, 12000, 18000, 220) < 6 * strength(sung, 12000, 18000, 250))
+        throw std::runtime_error("The Vocoder did not sing at its carrier's pitch");
+    if (energy(sung, 12000, 18000) < 20 * energy(sung, 6000 + 2400, 12000))
+        throw std::runtime_error("The Vocoder did not follow the input's level");
+
+    auto dry = robot;
+    dry.mix = 0;
+    const auto passed = play<rack::VocoderBank>(dry, speech);
+    for (size_t i = 0; i < speech.size(); ++i)
+        if (passed[i] != speech[i])
+            throw std::runtime_error("The Vocoder at Mix 0 changed the input");
+
+    std::vector<float> hot(speech.size() / 4);
+    for (auto& sample : hot)
+        sample = 4 * (random.nextFloat() * 2 - 1);
+    for (int carrier = 0; carrier < 5; ++carrier)
+        for (int bands = 0; bands < 3; ++bands)
+        {
+            rack::VocoderControls loud;
+            loud.carrier = carrier;
+            loud.bands = bands;
+            loud.formant = carrier * 6.0f - 12.0f;
+            loud.mix = 1;
+            play<rack::VocoderBank>(loud, hot, bands == 1 ? 96000.0 : 44100.0);
+        }
+}
 }
 
 int main()
@@ -268,7 +615,13 @@ int main()
         for (int engine = 0; engine < 4; ++engine)
             verifyStretch(playHead, engine);
         processor->setPlayHead(nullptr);
-        std::cout << "Host BPM, PPQ, LFO meter/seek, Tremolo, Delay, Reverse timing and Stretch passed.\n";
+        verifyResamplerMachine();
+        verifyResamplerCharacter();
+        verifyConvolution();
+        verifyConvolutionInRack();
+        verifyResonator();
+        verifyVocoder();
+        std::cout << "Host BPM, PPQ, LFO meter/seek, Tremolo, Delay, Reverse timing, Stretch, Resampler, Convolution, Resonator and Vocoder passed.\n";
         return 0;
     }
     catch (const std::exception& error)

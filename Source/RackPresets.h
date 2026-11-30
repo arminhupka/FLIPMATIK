@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ImpulsePack.h"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -50,6 +52,7 @@ inline const std::array<Preset, 9>& presets()
             { "saturation_mix", 34, 7 }, { "output_gain", -2 }} },
         { "Low-Band Copy", 1, {{ "tape_depth", 15, 6 }, { "resampler_active", 1 }, { "resampler_rate", 11800, 2400 },
             { "resampler_slot", 0 }, { "resampler_jitter", 5, 3 }, { "resampler_drive", 1.7f, 1 },
+            { "resampler_pre_filter", 1 }, { "resampler_bits", 24 },
             { "eq_high_gain", -2.6f, 1 }, { "global_mix", 65, 10 }} },
         { "Wide Reel", 2, {{ "tape_depth", 18, 6 }, { "tape_flutter_amount", 25, 8 }, { "chorus_active", 1 },
             { "chorus_depth", 34, 10 }, { "chorus_rate", .3f, .12f }, { "chorus_mix", 26, 8 },
@@ -81,11 +84,12 @@ struct CartridgeIds
     const char* active;
 };
 
-inline constexpr std::array<CartridgeIds, 12> cartridgeIds {{
+inline constexpr std::array<CartridgeIds, 15> cartridgeIds {{
     { "tape", "tape_active" }, { "tremolo", "tremolo_active" }, { "saturation", "saturation_active" },
     { "resampler", "resampler_active" }, { "chorus", "chorus_active" }, { "delay", "delay_active" },
     { "reverse", "reverse_active" }, { "reverb", "reverb_active" }, { "stretch", "stretch_active" },
-    { "vhs", "vhs_active" }, { "grain", "grain_active" }, { "spectral", "spectral_active" } }};
+    { "vhs", "vhs_active" }, { "grain", "grain_active" }, { "spectral", "spectral_active" },
+    { "convolution", "convolution_active" }, { "resonator", "resonator_active" }, { "vocoder", "vocoder_active" } }};
 
 inline std::string cartridgeOf(const char* id)
 {
@@ -121,11 +125,17 @@ inline std::string generatedName(int variation)
     return std::string(adjective) + " " + noun;
 }
 
+// Where a named impulse sits in the Convolution card's IR list.
+inline float impulseIndex(const char* name)
+{
+    return static_cast<float>(juce::jmax(0, impulses::names().indexOf(name)));
+}
+
 // Settings for the cartridges no factory preset uses, so Generate can reach every effect in the rack. They are not
 // listed in the preset menu.
-inline const std::array<Preset, 6>& generatorExtras()
+inline const std::array<Preset, 10>& generatorExtras()
 {
-    static const std::array<Preset, 6> extras {{
+    static const std::array<Preset, 10> extras {{
         { "Stretch Swell", 2, {{ "stretch_active", 1 }, { "stretch_engine", 0 }, { "stretch_length", 2 },
             { "stretch_shape", 3 }, { "stretch_ratio", 3, 1 }, { "stretch_start", 0 }, { "stretch_land", 70, 15 },
             { "stretch_mix", 55, 10 }} },
@@ -139,7 +149,17 @@ inline const std::array<Preset, 6>& generatorExtras()
         { "Spectral Glass Smear", 1, {{ "spectral_active", 1 }, { "spectral_mode", 1 }, { "spectral_amount", 85, 8 },
             { "spectral_size", 1 }, { "spectral_tone", 65, 10 }, { "spectral_mix", 60, 10 }} },
         { "Spectral Drift Dream", 2, {{ "spectral_active", 1 }, { "spectral_mode", 2 }, { "spectral_amount", 80, 8 },
-            { "spectral_size", 2 }, { "spectral_tone", 50, 10 }, { "spectral_mix", 80, 10 }} }
+            { "spectral_size", 2 }, { "spectral_tone", 50, 10 }, { "spectral_mix", 80, 10 }} },
+        { "Convolution Hall", 2, {{ "convolution_active", 1 }, { "convolution_ir", impulseIndex("Hall Grand") }, { "convolution_size", 100, 15 },
+            { "convolution_decay", 85, 10 }, { "convolution_pre_delay", 20, 10 }, { "convolution_low_cut", 120, 40 },
+            { "convolution_mix", 35, 10 }} },
+        { "Convolution Plate", 1, {{ "convolution_active", 1 }, { "convolution_ir", impulseIndex("Plate Classic") }, { "convolution_size", 90, 10 },
+            { "convolution_decay", 70, 15 }, { "convolution_high_cut", 9000, 2000 }, { "convolution_mix", 30, 8 }} },
+        { "Resonator Strings", 4, {{ "resonator_active", 1 }, { "resonator_chord", 0 }, { "resonator_body", 0 },
+            { "resonator_decay", 1.6f, .5f }, { "resonator_tone", 50, 12 }, { "resonator_width", 70, 15 },
+            { "resonator_mix", 45, 10 }} },
+        { "Vocoder Choir", 4, {{ "vocoder_active", 1 }, { "vocoder_carrier", 0 }, { "vocoder_chord", 1 },
+            { "vocoder_formant", 0, 3 }, { "vocoder_response", 25, 10 }, { "vocoder_mix", 75, 10 }} }
     }};
     return extras;
 }

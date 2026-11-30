@@ -596,6 +596,61 @@ void checkSpectralCard(int argc, char** argv)
         snapshot(editor, argv[24]);
 }
 
+// The Convolution cartridge seats like any other: an impulse screen, an IR selector and four knobs.
+void checkConvolutionCard(int argc, char** argv)
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto opened = openEditor(processor);
+    auto& editor = *opened;
+    click(editor, "next_preset");
+    check(presetName(editor) == "Initialize", "Could not reset the rack before testing Convolution");
+    drag(editor, "convolution_cartridge", centre(editor, "add_slot"));
+    dispatch();
+    for (const auto* id : { "convolution_size", "convolution_decay", "convolution_pre_delay", "convolution_mix",
+                            "convolution_quick_mode", "convolution_screen" })
+        check(find(editor, id) != nullptr, (juce::String("The Convolution card is missing ") + id).toRawUTF8());
+    check(value(processor, "convolution_active") == 1, "Inserting the Convolution cartridge did not power it");
+    auto& impulse = control<juce::ComboBox>(editor, "convolution_quick_mode");
+    check(impulse.getNumItems() == rack::ImpulseLibrary::count(),
+          "The Convolution IR selector should list every impulse");
+    impulse.setSelectedId(5, juce::sendNotificationSync);
+    check(value(processor, "convolution_ir") == 4, "The Convolution IR selector missed the parameter");
+    dispatch();
+    if (argc >= 26)
+        snapshot(editor, argv[25]);
+}
+
+// The Resonator and Vocoder cartridges seat like any other: a screen, a header selector and four knobs. Their
+// screens show the chord they play.
+void checkTunedCard(const char* name, std::initializer_list<const char*> knobs, const char* selector, int choices,
+                    int argc, char** argv, int snapshotIndex)
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto opened = openEditor(processor);
+    auto& editor = *opened;
+    click(editor, "next_preset");
+    check(presetName(editor) == "Initialize", (juce::String("Could not reset the rack before testing ") + name).toRawUTF8());
+    const juce::String prefix = juce::String(name).toLowerCase() + "_";
+    drag(editor, (prefix + "cartridge").toRawUTF8(), centre(editor, "add_slot"));
+    dispatch();
+    for (const auto* knob : knobs)
+        check(find(editor, (prefix + knob).toRawUTF8()) != nullptr,
+              (juce::String("The ") + name + " card is missing " + knob).toRawUTF8());
+    check(find(editor, (prefix + "screen").toRawUTF8()) != nullptr, (juce::String("The ") + name + " card has no screen").toRawUTF8());
+    check(value(processor, (prefix + "active").toRawUTF8()) == 1,
+          (juce::String("Inserting the ") + name + " cartridge did not power it").toRawUTF8());
+    auto& header = control<juce::ComboBox>(editor, (prefix + "quick_mode").toRawUTF8());
+    check(header.getNumItems() == choices, (juce::String("The ") + name + " header selector lists the wrong choices").toRawUTF8());
+    header.setSelectedId(3, juce::sendNotificationSync);
+    check(value(processor, (prefix + selector).toRawUTF8()) == 2,
+          (juce::String("The ") + name + " header selector missed the parameter").toRawUTF8());
+    dispatch();
+    if (argc > snapshotIndex)
+        snapshot(editor, argv[snapshotIndex]);
+}
+
 // The Grain cartridge seats like any other with its cloud screen, scale selector and four knobs. Through it a
 // tone stays finite and close in level, a dry mix leaves it untouched, a pitch of one octave doubles its frequency
 // and full feedback stays bounded.
@@ -1079,6 +1134,19 @@ void checkMixedRackPatching(bool onScreen)
     {
         editor.addToDesktop(juce::ComponentPeer::windowIsTemporary);
         editor.setVisible(true);
+        // A locked or sleeping display sends no frames, so nothing on screen can move; the check cannot run then.
+        int frames = 0;
+        {
+            juce::VBlankAttachment probe(&editor, [&frames] { ++frames; });
+            for (int i = 0; i < 5 && frames == 0; ++i)
+                dispatch();
+        }
+        if (frames == 0)
+        {
+            std::cerr << "SKIPPED the on-screen mixed rack check: the display sends no frames (is the session locked?)"
+                      << std::endl;
+            return;
+        }
     }
     click(editor, "next_preset");
     check(presetName(editor) == "Initialize", "Could not reset the rack before the mixed rack check");
@@ -1099,7 +1167,8 @@ void checkMixedRackPatching(bool onScreen)
             dispatch();
     };
     patch("lfo_1_jack", "chorus_depth");
-    check(value(processor, "lfo_1_target_1") == 9, "Could not patch Chorus Depth in a mixed rack");
+    check(value(processor, "lfo_1_target_1") == 9, (juce::String("Could not patch Chorus Depth in a mixed rack (")
+                                                     + (onScreen ? "on screen" : "off screen") + ")").toRawUTF8());
     for (const auto& [knob, target] : { std::pair { "vhs_wear", 23 }, std::pair { "vhs_tracking", 24 }, std::pair { "vhs_wobble", 25 } })
     {
         patch("lfo_2_jack", knob);
@@ -1187,6 +1256,61 @@ void checkCablesWhileScrolling(int argc, char** argv)
           "The plug did not return to its knob when the card scrolled back");
 }
 
+// Moving the window makes the cables lag behind, swing and settle back where they hung; a still window costs nothing.
+void checkCablesSway()
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto opened = openEditor(processor);
+    auto& editor = *opened;
+    click(editor, "next_preset");
+    drag(editor, "tape_cartridge", centre(editor, "add_slot"));
+    dispatch();
+    auto& cables = control<juce::Component>(editor, "patch_cables");
+    auto& knob = control<juce::Slider>(editor, "tape_depth");
+    const auto knobCentre = editor.getLocalPoint(&knob, juce::Point<int>(knob.getWidth() / 2, (knob.getHeight() - 28) / 2));
+    dragWithin(cables, cables.getLocalPoint(&editor, centre(editor, "lfo_1_jack")).toFloat(),
+               cables.getLocalPoint(&editor, knobCentre).toFloat());
+    check(value(processor, "lfo_1_target_1") == 1, "Could not patch a cable for the sway check");
+    (void) editor.createComponentSnapshot(editor.getLocalBounds());
+
+    constexpr int sway = 0x4d535701, step = 0x4d535702;
+    const auto mid = [&cables] {
+        return juce::Point<float>(static_cast<float>(double(cables.getProperties()["mid_x"])),
+                                  static_cast<float>(double(cables.getProperties()["mid_y"])));
+    };
+    const auto moving = [&cables] { return static_cast<bool>(cables.getProperties()["moving"]); };
+
+    // Still: a few frames settle the rope, then nothing moves, so nothing is repainted.
+    for (int i = 0; i < 400 && (i == 0 || moving()); ++i)
+        cables.handleCommandMessage(step);
+    check(!moving(), "A still cable never went to sleep");
+    const auto rest = mid();
+
+    // The window moves sideways by `pixels` in one frame: the middle of the rope stays behind, then swings and settles.
+    // Returns how far the middle swung.
+    const auto shove = [&](double pixels) {
+        cables.getProperties().set("sway_x", pixels);
+        cables.getProperties().set("sway_y", 0.0);
+        cables.handleCommandMessage(sway);
+        auto furthest = 0.f;
+        auto frames = 0;
+        do
+        {
+            cables.handleCommandMessage(step);
+            furthest = juce::jmax(furthest, mid().getDistanceFrom(rest));
+        } while (moving() && ++frames < 1500);
+        check(frames > 5 && frames < 1500, "The swinging cable did not settle in a sensible time");
+        check(mid().getDistanceFrom(rest) < 4.f, "The cable did not settle back where it hung");
+        cables.handleCommandMessage(step);
+        check(!moving(), "A settled cable kept moving");
+        return furthest;
+    };
+    const auto slow = shove(4.0), fast = shove(40.0);
+    check(slow > .5f, "A slowly moved window did not make the cable swing");
+    check(fast > slow * 1.5f, "A faster window move did not swing the cable further");
+}
+
 // A rack saved before the VHS cartridge existed numbered second copies from 9; it must come back with the same
 // cartridges in the same order.
 void checkRackMigration()
@@ -1228,6 +1352,28 @@ void checkRackMigration()
     check(centre(*reopened, "vhs_power").x < centre(*reopened, "cart2_tape_power").x
               && centre(*reopened, "cart2_tape_power").x < centre(*reopened, "cart2_vhs_power").x,
           "A rack from before the Grain cartridge did not keep its order");
+}
+
+// A rack can hold all 30 cards (every effect twice). Opened, it shows the last one and has no room for another.
+void checkFullRack(int argc, char** argv)
+{
+    const std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    auto block = save(*processor);
+    auto xml = juce::AudioProcessor::getXmlFromBinary(block.getData(), static_cast<int>(block.getSize()));
+    juce::StringArray all;
+    for (int i = 0; i < 30; ++i)
+        all.add(juce::String(i));
+    xml->setAttribute("cartridges", all.joinIntoString(","));
+    juce::MemoryBlock full;
+    juce::AudioProcessor::copyXmlToBinary(*xml, full);
+    restore(*processor, full);
+    const auto editor = openEditor(*processor);
+    dispatch();
+    check(find(*editor, "tape_power") != nullptr && find(*editor, "cart2_vocoder_power") != nullptr,
+          "A 30-card rack did not show its first and last cards");
+    check(!control<juce::Component>(*editor, "add_slot").isVisible(), "A full rack still offered to add a card");
+    if (argc >= 29)
+        snapshot(*editor, argv[28]);
 }
 
 // The Stretch cartridge seats like any other and shows its four featured controls and engine selector.
@@ -1321,6 +1467,7 @@ int main(int argc, char** argv)
         checkGenerations();
         checkPatchCables(argc, argv);
         checkCablesWhileScrolling(argc, argv);
+        checkCablesSway();
         checkEveryKnobPatches();
         checkMixedRackPatching(false);
         checkMixedRackPatching(true);
@@ -1330,6 +1477,10 @@ int main(int argc, char** argv)
         checkVhsCard(argc, argv);
         checkGrainCard(argc, argv);
         checkSpectralCard(argc, argv);
+        checkConvolutionCard(argc, argv);
+        checkFullRack(argc, argv);
+        checkTunedCard("Resonator", { "decay", "tone", "width", "mix" }, "chord", 12, argc, argv, 26);
+        checkTunedCard("Vocoder", { "formant", "response", "sibilance", "mix" }, "carrier", 5, argc, argv, 27);
         checkStretchCard(argc, argv);
         checkUniformScaling(argc, argv);
         const std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());

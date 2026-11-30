@@ -119,7 +119,7 @@ private:
 struct SaturationControls
 {
     float drive, tone, frequency, mix;
-    bool saturate;
+    int mode; // 0 Soft, 1 Saturate, 2 Drive (ProCo RAT-style hard distortion)
 };
 
 class Saturation
@@ -129,14 +129,20 @@ public:
     {
         sampleRate = rate;
         lowState.fill(0.0f);
+        ratState = {};
+        bassCoefficient = filterCoefficient(60.0f);
+        emphasisCoefficient = filterCoefficient(1500.0f);
+        toneCoefficient = filterCoefficient(7000.0f);
         initialise(gain, rate, driveGain(controls.drive));
         initialise(softTrim, rate, trim(controls.drive, softTrimDb));
         initialise(hardTrim, rate, trim(controls.drive, hardTrimDb));
+        initialise(distortTrim, rate, trim(controls.drive, distortTrimDb));
         initialise(driveMix, rate, driveBlend(controls.drive));
+        initialise(slew, rate, filterCoefficient(slewHertz(controls.drive)));
         initialise(tone, rate, controls.tone);
         initialise(frequency, rate, filterCoefficient(controls.frequency));
         initialise(mix, rate, controls.mix);
-        initialise(mode, rate, static_cast<float>(controls.saturate));
+        initialise(mode, rate, static_cast<float>(controls.mode));
     }
 
     void setTargets(SaturationControls controls)
@@ -144,11 +150,13 @@ public:
         gain.setTargetValue(driveGain(controls.drive));
         softTrim.setTargetValue(trim(controls.drive, softTrimDb));
         hardTrim.setTargetValue(trim(controls.drive, hardTrimDb));
+        distortTrim.setTargetValue(trim(controls.drive, distortTrimDb));
         driveMix.setTargetValue(driveBlend(controls.drive));
+        slew.setTargetValue(filterCoefficient(slewHertz(controls.drive)));
         tone.setTargetValue(controls.tone);
         frequency.setTargetValue(filterCoefficient(controls.frequency));
         mix.setTargetValue(controls.mix);
-        mode.setTargetValue(static_cast<float>(controls.saturate));
+        mode.setTargetValue(static_cast<float>(controls.mode));
     }
 
     void process(std::array<float, 2>& samples, int channelCount, float wet, float motion = 0)
@@ -156,13 +164,23 @@ public:
         const auto multiplier = gain.getNextValue() * (1.0f + motion);
         const auto softLevel = softTrim.getNextValue();
         const auto hardLevel = hardTrim.getNextValue();
+        const auto distortLevel = distortTrim.getNextValue();
         const auto modeBlend = mode.getNextValue();
         const auto amount = wet * mix.getNextValue() * driveMix.getNextValue();
         const auto balance = (tone.getNextValue() - 0.5f) * 2.0f;
         const auto coefficient = frequency.getNextValue();
-        const auto shapeSample = [=] (float sample)
+        const auto slewCoefficient = slew.getNextValue();
+        if (modeBlend <= 1.0f)
+            ratState = {};
+        const auto shapeSample = [&, multiplier, softLevel, hardLevel, distortLevel, modeBlend] (float sample, RatState& rat)
         {
             const auto input = multiplier * sample;
+            if (modeBlend > 1.0f)
+            {
+                const auto distorted = ratStage(sample, multiplier, slewCoefficient, rat) * distortLevel;
+                const auto saturated = input / (1.0f + input * input) * hardLevel;
+                return std::lerp(saturated, distorted, modeBlend - 1.0f);
+            }
             const auto soft = std::copysign(-std::expm1(-std::abs(input)), input) * softLevel;
             const auto saturated = input / (1.0f + input * input) * hardLevel;
             return std::lerp(soft, saturated, modeBlend);
@@ -175,14 +193,37 @@ public:
             low += coefficient * (sample - low);
             if (amount == 0.0f)
                 continue;
-            const auto full = shapeSample(sample);
+            const auto full = shapeSample(sample, ratState[index][0]);
             const auto band = balance < 0.0f ? low : sample - low;
-            const auto selective = shapeSample(band) + sample - band;
+            const auto selective = shapeSample(band, ratState[index][1]) + sample - band;
             sample = std::lerp(sample, std::lerp(full, selective, std::abs(balance)), amount);
         }
     }
 
 private:
+    // Drive models a ProCo RAT after Yeh, Abel & Smith's simplified pedal model (DAFx 2007): linear filtering, a
+    // memoryless clipper, then a tone filter. The op-amp stage cuts sub-bass (~60 Hz) and has far more gain above
+    // ~1.5 kHz; its slow op-amp (LM308) loses top end as the gain rises; two diodes to ground clip hard; the tone
+    // filter after them takes the fizz off.
+    struct RatState { float bass = 0, emphasis = 0, slewA = 0, slewB = 0, tone = 0; };
+
+    float ratStage(float sample, float multiplier, float slewCoefficient, RatState& rat) const
+    {
+        rat.bass += bassCoefficient * (sample - rat.bass);
+        const auto trimmed = sample - rat.bass;
+        rat.emphasis += emphasisCoefficient * (trimmed - rat.emphasis);
+        const auto emphasised = trimmed + 3.0f * (trimmed - rat.emphasis);
+        rat.slewA += slewCoefficient * (2.0f * multiplier * emphasised - rat.slewA);
+        rat.slewB += slewCoefficient * (rat.slewA - rat.slewB);
+        const auto square = rat.slewB * rat.slewB;
+        const auto clipped = rat.slewB / std::sqrt(std::sqrt(1.0f + square * square));
+        rat.tone += toneCoefficient * (clipped - rat.tone);
+        return rat.tone;
+    }
+
+    // The op-amp's bandwidth falls from ~18 kHz at no drive to ~5.3 kHz at full drive.
+    static float slewHertz(float db) { return 18000.0f * std::pow(5300.0f / 18000.0f, db / 30.9f); }
+
     static float driveGain(float db) { return juce::Decibels::decibelsToGain(db); }
     static float driveBlend(float db) { return std::min(1.0f, db / 3.7f); }
 
@@ -195,6 +236,7 @@ private:
     static constexpr std::array driveDb { 0.0f, 3.7f, 8.9f, 14.4f, 23.7f, 30.9f };
     static constexpr std::array softTrimDb { 0.0f, -1.65f, -3.75f, -5.55f, -7.45f, -8.22f };
     static constexpr std::array hardTrimDb { 0.0f, -2.19f, -4.25f, -6.01f, -7.88f, -8.59f };
+    static constexpr std::array distortTrimDb { -11.49f, -12.99f, -13.76f, -13.98f, -14.05f, -14.05f };
 
     static float trim(float drive, const std::array<float, driveDb.size()>& values)
     {
@@ -206,8 +248,10 @@ private:
         return driveGain(std::lerp(values[index - 1], values[index], fraction));
     }
 
-    juce::SmoothedValue<float> gain, softTrim, hardTrim, driveMix, tone, frequency, mix, mode;
+    juce::SmoothedValue<float> gain, softTrim, hardTrim, distortTrim, driveMix, slew, tone, frequency, mix, mode;
     std::array<float, 2> lowState {};
+    std::array<std::array<RatState, 2>, 2> ratState {}; // per channel: full-band path, then Tone's band path
+    float bassCoefficient = 0, emphasisCoefficient = 0, toneCoefficient = 0;
     double sampleRate = 48000;
 };
 }

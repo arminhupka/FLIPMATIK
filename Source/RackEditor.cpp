@@ -89,7 +89,8 @@ constexpr std::array<ModuleInfo, editorModuleCount> modules {{
     { "Tape", "tape" }, { "Tremolo", "tremolo" }, { "Saturation", "saturation" },
     { "Resampler", "resampler" }, { "Chorus", "chorus" }, { "Delay", "delay" },
     { "Reverse", "reverse" }, { "Reverb", "reverb" }, { "Stretch", "stretch" }, { "VHS", "vhs" },
-    { "Grain", "grain" }, { "Spectral", "spectral" }
+    { "Grain", "grain" }, { "Spectral", "spectral" }, { "Convolution", "convolution" },
+    { "Resonator", "resonator" }, { "Vocoder", "vocoder" }
 }};
 
 // Overshoots its end a little and settles back, like a part landing against a spring stop.
@@ -158,7 +159,9 @@ constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "reverb_size", "reverb_pre_delay", "grain_size", "grain_density", "grain_pitch", "grain_mix",
     "grain_position", "grain_feedback", "grain_window", "grain_pitch_random", "grain_size_random",
     "grain_density_random", "grain_width", "grain_offset", "grain_voices", "grain_stretch_speed",
-    "grain_tone_lowpass", "grain_tone_highpass", "spectral_amount", "spectral_tone", "spectral_mix" };
+    "grain_tone_lowpass", "grain_tone_highpass", "spectral_amount", "spectral_tone", "spectral_mix",
+    "convolution_width", "convolution_mix", "resonator_decay", "resonator_tone", "resonator_mix", "vocoder_formant",
+    "vocoder_mix" };
 
 // The modulation sources in the order of their jacks: parameter prefix and cable colour.
 constexpr std::array<const char*, 7> sourcePrefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_" };
@@ -958,6 +961,8 @@ public:
             case 9: // VHS
             case 10: // Grain
             case 11: // Spectral
+            case 12: // Convolution
+            case 14: // Vocoder
                 return cream;
             default:
                 return metalInk;
@@ -1516,7 +1521,7 @@ constexpr std::array<FeatureKnobs, editorModuleCount> featured {{
     {{ "depth", "wow_rate", "flutter_rate", "flutter_amount" }},
     {{ "depth", "rate", "shape", "stereo" }},
     {{ "drive", "frequency", "tone", "mix" }},
-    {{ "rate", "drive", "jitter", "post_filter" }},
+    {{ "rate", "drive", "jitter", "bits" }},
     {{ "depth", "rate", "width", "mix" }},
     {{ "feedback", "saturation", "analog", "mix" }},
     {{ "forward", "pitch", "highpass", "mix" }},
@@ -1524,7 +1529,10 @@ constexpr std::array<FeatureKnobs, editorModuleCount> featured {{
     {{ "ratio", "cycle", "mix", nullptr }},
     {{ "wear", "tracking", "wobble", nullptr }},
     {{ "size", "density", "pitch", "mix" }},
-    {{ "amount", "size", "tone", "mix" }}
+    {{ "amount", "size", "tone", "mix" }},
+    {{ "size", "decay", "pre_delay", "mix" }},
+    {{ "decay", "tone", "width", "mix" }},
+    {{ "formant", "response", "sibilance", "mix" }}
 }};
 
 juce::String controlName(juce::RangedAudioParameter& parameter, const juce::String& prefix)
@@ -2040,6 +2048,240 @@ private:
     juce::VBlankAttachment frames { this, [this] { tick(); } };
 };
 
+// The Convolution card's screen: the outline of the impulse the card plays, its first moment on the left and its
+// tail running out to the right, so Size and Decay can be seen. The IR's name and length sit along the top.
+class ImpulseScreen final : public juce::Component
+{
+public:
+    ImpulseScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : active(state.getRawParameterValue(prefix + "active")), impulse(state.getParameter(prefix + "ir"))
+    {
+        setComponentID(prefix + "screen");
+        setTitle("Impulse of the Convolution card");
+        setInterceptsMouseClicks(false, false);
+    }
+
+    std::function<ImpulsePicture()> source;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        g.setColour(juce::Colours::white.withAlpha(.1f));
+        g.drawRoundedRectangle(area.translated(0, 1), 5, 1);
+        g.setColour(juce::Colour(0xff120a07));
+        g.fillRoundedRectangle(area, 5);
+        g.setGradientFill(juce::ColourGradient(juce::Colours::black.withAlpha(.55f), 0, area.getY(),
+                                               juce::Colours::transparentBlack, 0, area.getY() + 10, false));
+        g.fillRoundedRectangle(area, 5);
+        g.setColour(juce::Colours::black.withAlpha(.7f));
+        g.drawRoundedRectangle(area, 5, 1);
+
+        const auto graph = area.reduced(9, 0).withTrimmedTop(17).withTrimmedBottom(7);
+        const auto alpha = on ? 1.f : .35f;
+        for (int i = 1; i < 4; ++i)
+        {
+            g.setColour(copper.withAlpha(.1f * alpha));
+            g.drawVerticalLine(juce::roundToInt(graph.getX() + graph.getWidth() * static_cast<float>(i) / 4.f), graph.getY(),
+                               graph.getBottom());
+        }
+
+        const auto picture = source ? source() : ImpulsePicture {};
+        const auto count = picture.envelope.size();
+        juce::Path outline;
+        outline.startNewSubPath(graph.getX(), graph.getBottom());
+        for (size_t i = 0; i < count; ++i)
+        {
+            const auto x = graph.getX() + graph.getWidth() * static_cast<float>(i) / static_cast<float>(count - 1);
+            outline.lineTo(x, graph.getBottom() - graph.getHeight() * picture.envelope[i]);
+        }
+        outline.lineTo(graph.getRight(), graph.getBottom());
+        outline.closeSubPath();
+        g.setGradientFill(juce::ColourGradient(glow.withAlpha(.75f * alpha), 0, graph.getY(),
+                                               copper.withAlpha(.25f * alpha), 0, graph.getBottom(), false));
+        g.fillPath(outline);
+        g.setColour(glow.withAlpha(.9f * alpha));
+        g.strokePath(outline, juce::PathStrokeType(1.2f));
+
+        const auto status = area.reduced(7, 3).removeFromTop(12);
+        g.setFont(readoutFont(10.5f));
+        g.setColour(glow.withAlpha(.85f * alpha));
+        g.drawText(impulse->getCurrentValueAsText().toUpperCase(), status, juce::Justification::centredLeft);
+        g.setColour(copper.brighter(.3f).withAlpha(.85f * alpha));
+        g.drawText(juce::String(picture.seconds, 1) + " S", status, juce::Justification::centredRight);
+        retro::crtGlass(g, area, 5);
+    }
+
+private:
+    void tick()
+    {
+        // The picture only changes when the impulse is rebuilt; a slow refresh is enough.
+        if (++frame % 6 == 0)
+            repaint();
+    }
+
+    const juce::Colour copper { 0xffc8743c }, glow { 0xffffc48a };
+    const std::atomic<float>* active;
+    juce::RangedAudioParameter* impulse;
+    int frame = 0;
+    juce::VBlankAttachment frames { this, [this] { tick(); } };
+};
+
+// The screen frame shared by the tuned cards: a dark glass well with a status line along the top.
+static juce::Rectangle<float> tunedScreenWell(juce::Graphics& g, juce::Rectangle<float> area, juce::Colour well)
+{
+    g.setColour(juce::Colours::white.withAlpha(.1f));
+    g.drawRoundedRectangle(area.translated(0, 1), 5, 1);
+    g.setColour(well);
+    g.fillRoundedRectangle(area, 5);
+    g.setGradientFill(juce::ColourGradient(juce::Colours::black.withAlpha(.55f), 0, area.getY(),
+                                           juce::Colours::transparentBlack, 0, area.getY() + 10, false));
+    g.fillRoundedRectangle(area, 5);
+    g.setColour(juce::Colours::black.withAlpha(.7f));
+    g.drawRoundedRectangle(area, 5, 1);
+    return area.reduced(9, 0).withTrimmedTop(17).withTrimmedBottom(7);
+}
+
+static juce::String choiceText(juce::RangedAudioParameter* parameter)
+{
+    return parameter != nullptr ? parameter->getCurrentValueAsText() : juce::String();
+}
+
+// The Resonator card's screen: one string per note of the chord, lowest on the left, glowing and bowing as it rings.
+// The chord and body sit along the top.
+class ResonatorScreen final : public juce::Component
+{
+public:
+    ResonatorScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : active(state.getRawParameterValue(prefix + "active")), chord(state.getParameter(prefix + "chord")),
+          key(state.getParameter(prefix + "key")), body(state.getParameter(prefix + "body"))
+    {
+        setComponentID(prefix + "screen");
+        setTitle("Strings of the Resonator card");
+        setInterceptsMouseClicks(false, false);
+    }
+
+    std::function<ResonatorPicture()> source;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        const auto graph = tunedScreenWell(g, area, juce::Colour(0xff120d08));
+        const auto alpha = on ? 1.f : .35f;
+        const auto picture = on && source ? source() : ResonatorPicture {};
+        const auto chordIndex = juce::roundToInt(chord->convertFrom0to1(chord->getValue()));
+        const auto count = juce::jlimit(1, static_cast<int>(picture.levels.size()),
+                                        static_cast<int>(Harmony::intervals(chordIndex).size()));
+        const auto slot = graph.getWidth() / static_cast<float>(count);
+        for (int n = 0; n < count; ++n)
+        {
+            const auto level = picture.levels[static_cast<size_t>(n)];
+            const auto x = graph.getX() + slot * (static_cast<float>(n) + .5f);
+            juce::Path string;
+            string.startNewSubPath(x, graph.getY());
+            string.quadraticTo(x + slot * .35f * level * (n % 2 == 0 ? 1.f : -1.f), graph.getCentreY(), x, graph.getBottom());
+            g.setColour(brass.withAlpha((.25f + .75f * level) * alpha));
+            g.strokePath(string, juce::PathStrokeType(1.f + 1.6f * level));
+            if (level > .05f)
+            {
+                g.setColour(glow.withAlpha(.25f * level * alpha));
+                g.strokePath(string, juce::PathStrokeType(5.f * level));
+            }
+        }
+
+        const auto status = area.reduced(7, 3).removeFromTop(12);
+        g.setFont(readoutFont(10.5f));
+        g.setColour(glow.withAlpha(.85f * alpha));
+        g.drawText((choiceText(key) + " " + choiceText(chord)).toUpperCase(), status, juce::Justification::centredLeft);
+        g.setColour(brass.withAlpha(.85f * alpha));
+        g.drawText(choiceText(body).toUpperCase(), status, juce::Justification::centredRight);
+        retro::crtGlass(g, area, 5);
+    }
+
+private:
+    void tick()
+    {
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        if (on || wasOn)
+            repaint();
+        wasOn = on;
+    }
+
+    const juce::Colour brass { 0xffd9b25f }, glow { 0xfffff0c8 };
+    const std::atomic<float>* active;
+    juce::RangedAudioParameter* chord;
+    juce::RangedAudioParameter* key;
+    juce::RangedAudioParameter* body;
+    bool wasOn = true;
+    juce::VBlankAttachment frames { this, [this] { tick(); } };
+};
+
+// The Vocoder card's screen: the voice's bands, lowest on the left, as a row of glowing bars. The carrier and the
+// chord it sings sit along the top.
+class VocoderScreen final : public juce::Component
+{
+public:
+    VocoderScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : active(state.getRawParameterValue(prefix + "active")), carrier(state.getParameter(prefix + "carrier")),
+          chord(state.getParameter(prefix + "chord")), key(state.getParameter(prefix + "key"))
+    {
+        setComponentID(prefix + "screen");
+        setTitle("Bands of the Vocoder card");
+        setInterceptsMouseClicks(false, false);
+    }
+
+    std::function<VocoderPicture()> source;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        const auto graph = tunedScreenWell(g, area, juce::Colour(0xff061217));
+        const auto alpha = on ? 1.f : .35f;
+        const auto picture = on && source ? source() : VocoderPicture {};
+        const auto count = juce::jlimit(1, static_cast<int>(picture.levels.size()), picture.bands);
+        const auto slot = graph.getWidth() / static_cast<float>(count);
+        for (int b = 0; b < count; ++b)
+        {
+            auto level = picture.levels[static_cast<size_t>(b)];
+            peaks[static_cast<size_t>(b)] = juce::jmax(level, peaks[static_cast<size_t>(b)] - .015f);
+            const auto height = juce::jmax(1.5f, graph.getHeight() * level);
+            const juce::Rectangle<float> bar(graph.getX() + slot * static_cast<float>(b) + 1, graph.getCentreY() - height * .5f,
+                                             slot - 2, height);
+            g.setGradientFill(juce::ColourGradient(amber.withAlpha(.95f * alpha), 0, bar.getCentreY(),
+                                                   orange.withAlpha(.6f * alpha), 0, bar.getY(), true));
+            g.fillRect(bar);
+        }
+
+        const auto status = area.reduced(7, 3).removeFromTop(12);
+        g.setFont(readoutFont(10.5f));
+        g.setColour(amber.withAlpha(.85f * alpha));
+        g.drawText(choiceText(carrier).toUpperCase(), status, juce::Justification::centredLeft);
+        g.setColour(orange.withAlpha(.85f * alpha));
+        g.drawText((choiceText(key) + " " + choiceText(chord)).toUpperCase(), status, juce::Justification::centredRight);
+        retro::crtGlass(g, area, 5);
+    }
+
+private:
+    void tick()
+    {
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        if (on || wasOn)
+            repaint();
+        wasOn = on;
+    }
+
+    const juce::Colour orange { 0xffff8a3d }, amber { 0xffffc36b };
+    const std::atomic<float>* active;
+    juce::RangedAudioParameter* carrier;
+    juce::RangedAudioParameter* chord;
+    juce::RangedAudioParameter* key;
+    std::array<float, VocoderPicture {}.levels.size()> peaks {};
+    bool wasOn = true;
+    juce::VBlankAttachment frames { this, [this] { tick(); } };
+};
+
 // The cassette in the Tape card's window. Its spools turn while audio plays, swaying with the wow, slowing with a
 // Stretch further down the chain and spinning up or down like a motor; a hard-worked tape shows tracking trouble.
 // It can be handled: pressing on it holds the tape still, dragging sideways winds it on or pulls it back, and
@@ -2193,6 +2435,21 @@ public:
             spectralScreen = std::make_unique<SpectralScreen>(state, prefix);
             addAndMakeVisible(*spectralScreen);
         }
+        if (prefix.endsWith("convolution_"))
+        {
+            impulseScreen = std::make_unique<ImpulseScreen>(state, prefix);
+            addAndMakeVisible(*impulseScreen);
+        }
+        if (prefix.endsWith("resonator_"))
+        {
+            resonatorScreen = std::make_unique<ResonatorScreen>(state, prefix);
+            addAndMakeVisible(*resonatorScreen);
+        }
+        if (prefix.endsWith("vocoder_"))
+        {
+            vocoderScreen = std::make_unique<VocoderScreen>(state, prefix);
+            addAndMakeVisible(*vocoderScreen);
+        }
         if (prefix.endsWith("tape_"))
         {
             for (const auto* id : { "depth", "wow_rate", "flutter_amount", "dropout_depth" })
@@ -2219,6 +2476,8 @@ public:
         {
             const auto* quickParameter = prefix.endsWith("reverb_") ? "type" : prefix.endsWith("stretch_") ? "engine"
                 : prefix.endsWith("vhs_") ? "speed" : prefix.endsWith("grain_") ? "scale" : prefix.endsWith("spectral_") ? "mode"
+                : prefix.endsWith("convolution_") ? "ir" : prefix.endsWith("resonator_") ? "chord"
+                : prefix.endsWith("vocoder_") ? "carrier"
                 : prefix.endsWith("chorus_") ? "stereo" : prefix.endsWith("tape_") ? "noise_type" : nullptr;
             if (quickParameter != nullptr)
             {
@@ -2316,6 +2575,27 @@ public:
     // Supplies the live Stretch program for the screen on a Stretch card.
     std::function<StretchPreview()> stretchSource;
 
+    // Supplies the ringing notes for the screen on a Resonator card.
+    void setResonatorSource(std::function<ResonatorPicture()> source)
+    {
+        if (resonatorScreen)
+            resonatorScreen->source = std::move(source);
+    }
+
+    // Supplies the voice's bands for the screen on a Vocoder card.
+    void setVocoderSource(std::function<VocoderPicture()> source)
+    {
+        if (vocoderScreen)
+            vocoderScreen->source = std::move(source);
+    }
+
+    // Supplies the impulse outline for the screen on a Convolution card.
+    void setConvolutionSource(std::function<ImpulsePicture()> source)
+    {
+        if (impulseScreen)
+            impulseScreen->source = std::move(source);
+    }
+
     // Supplies the live spectrum for the screen on a Spectral card.
     void setSpectralSource(std::function<SpectrumPicture()> source)
     {
@@ -2376,6 +2656,12 @@ public:
             grainScreen->setBounds(retro::cardScreen(type));
         if (spectralScreen)
             spectralScreen->setBounds(retro::cardScreen(type));
+        if (impulseScreen)
+            impulseScreen->setBounds(retro::cardScreen(type));
+        if (resonatorScreen)
+            resonatorScreen->setBounds(retro::cardScreen(type));
+        if (vocoderScreen)
+            vocoderScreen->setBounds(retro::cardScreen(type));
         if (!tapeValues.empty())
             reels.setBounds(retro::tapeWindowBounds(getLocalBounds()).getSmallestIntegerContainer());
     }
@@ -2507,6 +2793,9 @@ private:
     std::unique_ptr<VhsScreen> vhsScreen;
     std::unique_ptr<GrainScreen> grainScreen;
     std::unique_ptr<SpectralScreen> spectralScreen;
+    std::unique_ptr<ImpulseScreen> impulseScreen;
+    std::unique_ptr<ResonatorScreen> resonatorScreen;
+    std::unique_ptr<VocoderScreen> vocoderScreen;
     std::vector<const std::atomic<float>*> tapeValues;
     std::array<PaintCache, 2> panel;
 };
@@ -5500,8 +5789,9 @@ private:
         static constexpr int points = 20;
         std::array<juce::Point<float>, points> now {}, before {};
         bool ready = false, asleep = false;
+        float stir = 0; // Extra slack while the window is being moved; fades once it is still.
         std::optional<juce::Point<float>> dropFrom;
-        void reset() { ready = false; asleep = false; }
+        void reset() { ready = false; asleep = false; stir = 0; }
     };
 
     struct Cable
@@ -5729,7 +6019,7 @@ private:
             rope.ready = false;
         const auto straight = from.getDistanceFrom(to);
         // Only a little longer than the straight run: a gentle sag, never a loop lying on the deck.
-        const auto slack = straight * 1.025f + 6.f;
+        const auto slack = straight * (1.025f + .012f * rope.stir) + 6.f;
         const auto segment = slack / static_cast<float>(count - 1);
         if (!rope.ready)
         {
@@ -5813,7 +6103,8 @@ private:
         }
         for (int i = 1; i < count - 1; ++i)
             motion = juce::jmax(motion, rope.now[static_cast<size_t>(i)].getDistanceFrom(rope.before[static_cast<size_t>(i)]));
-        if (motion < .02f)
+        rope.stir = rope.stir < .01f ? 0.f : rope.stir * .94f;
+        if (motion < .02f && rope.stir == 0.f)
         {
             // Settled: stop exactly here, so what is on screen is where the rope stays.
             rope.before = rope.now;
@@ -6098,6 +6389,7 @@ private:
     void tick()
     {
         openRestingKey();
+        followWindow();
         const auto moving = update(true);
         if (moving || std::exchange(wasMoving, false) || carrying)
             repaint();
@@ -6109,6 +6401,71 @@ private:
         repaint();
     }
 
+    // The cables hang in the world while the window moves: the jacks and plugs travel with the window but the rope
+    // between them lags, swings and settles. Costs a position read per frame and nothing more while the window is still.
+    void followWindow()
+    {
+        if (getPeer() == nullptr)
+            return;
+        const auto position = getScreenPosition().toFloat();
+        if (lastScreen.has_value() && position != *lastScreen)
+            sway(position - *lastScreen);
+        lastScreen = position;
+    }
+
+    // Leaves the rope where it was on screen while its local frame moved by `delta` (screen pixels), so the ends
+    // carry it along and it swings behind them. A jump (a window snapped across the desktop) is capped.
+    void sway(juce::Point<float> delta)
+    {
+        constexpr auto cap = 30.f, drag = .18f;
+        const auto length = delta.getDistanceFromOrigin();
+        if (length > cap)
+            delta = delta * (cap / length);
+        const auto shift = delta * drag;
+        // The faster the window goes, the more the air drags the cable: it gets a kick against the motion, strongest
+        // mid-span, and a little extra length to swing with, both growing with the speed.
+        const auto speed = juce::jmin(1.f, delta.getDistanceFromOrigin() / 40.f);
+        for (auto& rope : ropes)
+        {
+            if (!rope.ready)
+                continue;
+            for (size_t i = 1; i + 1 < rope.now.size(); ++i)
+            {
+                const auto t = static_cast<float>(i) / static_cast<float>(rope.now.size() - 1);
+                const auto kick = delta * (.04f * std::sin(t * juce::MathConstants<float>::pi));
+                rope.now[i] -= shift;
+                rope.before[i] -= shift - kick;
+            }
+            rope.stir = juce::jmin(1.f, rope.stir + speed);
+            rope.asleep = false;
+        }
+        wasMoving = true;
+    }
+
+public:
+    // Test hook: a window move without a window. "sway_x"/"sway_y" hold the move; after a step the first cable's
+    // middle point is left in "mid_x"/"mid_y" and "moving" says whether any rope is still in motion.
+    static constexpr int swayCommand = 0x4d535701, stepCommand = 0x4d535702;
+
+    void handleCommandMessage(int command) override
+    {
+        auto& props = getProperties();
+        if (command == swayCommand)
+            sway({ static_cast<float>(props.getWithDefault("sway_x", 0.0)), static_cast<float>(props.getWithDefault("sway_y", 0.0)) });
+        else if (command == stepCommand)
+        {
+            props.set("moving", update(true));
+            for (size_t i = 0; i < ropes.size(); ++i)
+                if (ropes[i].ready)
+                {
+                    props.set("mid_x", ropes[i].now[Rope::points / 2].x);
+                    props.set("mid_y", ropes[i].now[Rope::points / 2].y);
+                    break;
+                }
+        }
+    }
+
+private:
     juce::AudioProcessorValueTreeState& state;
     Host host;
     std::vector<Cable> cables;
@@ -6120,6 +6477,7 @@ private:
     std::optional<size_t> pressedJack;
     std::optional<std::pair<int, juce::Rectangle<float>>> hover;
     juce::Point<float> hand, pressedAt;
+    std::optional<juce::Point<float>> lastScreen;
     bool carryingNew = false, tuning = false, moved = false, wasMoving = true, raised = false;
     float tuneStart = 0;
     int restingKey = -1, openedKey = -1;
@@ -6777,7 +7135,7 @@ private:
         }
         else
         {
-            notice.show("Rack is full", "Use up to two copies of each effect and up to twelve slots.");
+            notice.show("Rack is full", "Use up to two copies of each effect and up to " + juce::String(cartridgeSlots) + " slots.");
         }
     }
 
@@ -6935,6 +7293,12 @@ private:
                         slot->drawer->setGrainSource([this, instance] { return model.grainPicture(instance); });
                     if (juce::String(modules[type].prefix) == "spectral")
                         slot->drawer->setSpectralSource([this, instance] { return model.spectralPicture(instance); });
+                    if (juce::String(modules[type].prefix) == "convolution")
+                        slot->drawer->setConvolutionSource([this, instance] { return model.convolutionPicture(instance); });
+                    if (juce::String(modules[type].prefix) == "resonator")
+                        slot->drawer->setResonatorSource([this, instance] { return model.resonatorPicture(instance); });
+                    if (juce::String(modules[type].prefix) == "vocoder")
+                        slot->drawer->setVocoderSource([this, instance] { return model.vocoderPicture(instance); });
                 }
                 // A cartridge landing in its dock knocks the rack: the cards beside it jump and ring out, the
                 // nearest first and hardest.

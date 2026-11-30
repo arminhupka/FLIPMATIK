@@ -53,6 +53,38 @@ struct ResamplerControls
 {
     float rate, drive, jitter;
     bool preFilter, postFilter, rateRouted;
+    float bits = 24;    // depth each held sample is rounded to; 24 leaves it untouched
+    int machine = 0;    // index into ResamplerMachine::profiles; 0 is Custom
+    float starve = 0;   // -1..1: positive crumbles the quiet tail of each note, negative the loud hits
+    float skew = 0;     // 0..1: the right channel samples faster than the left
+    float stutter = 0;  // 0..1: how often the output catches on a short loop
+};
+
+// Classic samplers. Choosing one sets the Rate, Bits and Pre Filter knobs to its specs (see RackProcessor); while it
+// stays chosen the converter also keeps its own character: mu-law companding and, for the phone, a narrow band.
+struct ResamplerMachine
+{
+    const char* name;
+    float rate, bits;
+    bool preFilter, muLaw, phoneBand;
+
+    static const std::array<ResamplerMachine, 6>& profiles()
+    {
+        static constexpr std::array<ResamplerMachine, 6> all {{
+            { "Custom", 0, 0, false, false, false },
+            { "SP-1200", 26040, 12, false, false, false },
+            { "Emulator II", 27778, 8, true, true, false },
+            { "Fairlight", 30200, 8, false, false, false },
+            { "S900", 40000, 12, true, false, false },
+            { "Phone", 8000, 8, true, true, true }
+        }};
+        return all;
+    }
+
+    static const ResamplerMachine& of(int index)
+    {
+        return profiles()[static_cast<size_t>(juce::jlimit(0, static_cast<int>(profiles().size()) - 1, index))];
+    }
 };
 
 class Resampler
@@ -62,16 +94,31 @@ public:
     {
         rate = sampleRate;
         channels = {};
-        clock = 0.0;
-        nextTick = 1.0;
+        clocks = {};
         random.setSeed(juce::Random::getSystemRandom().nextInt64());
         initial = true;
         filterRate = legacyRate = -1;
         routed = controls.rateRouted;
+        envelope = 0;
+        attack = static_cast<float>(1.0 - std::exp(-1.0 / (rate * .004)));
+        release = static_cast<float>(1.0 - std::exp(-1.0 / (rate * .18)));
+        const auto corner = [this](double hertz) { return std::tan(juce::MathConstants<double>::pi * hertz / rate); };
+        phoneLow = BiquadCoefficients::pass(corner(300), .7071, true);
+        phoneHigh = BiquadCoefficients::pass(corner(3400), .7071);
+        history.assign(static_cast<size_t>(std::ceil(rate * historySeconds)) + 1, {});
+        written = 0;
+        loop = {};
         initialise(drive, rate, driveGain(controls.drive));
         initialise(preWet, rate, static_cast<float>(controls.preFilter));
         initialise(postWet, rate, static_cast<float>(controls.postFilter));
         initialise(jitter, rate, controls.jitter);
+        initialise(depth, rate, controls.bits);
+        initialise(starve, rate, controls.starve, .05);
+        initialise(skew, rate, controls.skew, .05);
+        initialise(stutter, rate, controls.stutter);
+        const auto& machine = ResamplerMachine::of(controls.machine);
+        initialise(muLaw, rate, static_cast<float>(machine.muLaw), .02);
+        initialise(phone, rate, static_cast<float>(machine.phoneBand), .02);
         initialise(movingFilter, rate, static_cast<float>(routed), .006);
         setTargets(controls);
     }
@@ -82,6 +129,13 @@ public:
         tickStep = target / rate;
         drive.setTargetValue(driveGain(controls.drive));
         jitter.setTargetValue(controls.jitter);
+        depth.setTargetValue(controls.bits);
+        starve.setTargetValue(controls.starve);
+        skew.setTargetValue(controls.skew);
+        stutter.setTargetValue(controls.stutter);
+        const auto& machine = ResamplerMachine::of(controls.machine);
+        muLaw.setTargetValue(static_cast<float>(machine.muLaw));
+        phone.setTargetValue(static_cast<float>(machine.phoneBand));
         preWet.setTargetValue(static_cast<float>(controls.preFilter));
         postWet.setTargetValue(static_cast<float>(controls.postFilter));
         if (routed != controls.rateRouted)
@@ -126,26 +180,78 @@ public:
         const auto pre = preWet.getNextValue();
         const auto post = postWet.getNextValue();
         const auto moving = movingFilter.getNextValue();
-        const auto update = initial || clock >= nextTick;
-        if (update)
+        const auto law = muLaw.getNextValue();
+        const auto band = phone.getNextValue();
+        const auto spread = skew.getNextValue();
+        const auto catching = stutter.getNextValue();
+
+        // Starve follows the input's level: positive starves the quiet tail of every note, negative the loud hits,
+        // dropping the rate by up to six octaves and the depth by up to ten bits.
+        const auto hunger = starve.getNextValue();
+        auto peak = std::abs(frame[0]);
+        if (numChannels > 1)
+            peak = std::max(peak, std::abs(frame[1]));
+        envelope += (peak > envelope ? attack : release) * (peak - envelope);
+        auto starved = 0.0f;
+        if (hunger != 0)
         {
-            if (!initial)
-                clock -= nextTick;
-            initial = false;
-            nextTick = amount > 0 ? 1.0 + amount * .3 * (2 * random.nextFloat() - 1) : 1.0;
+            const auto loudness = juce::jlimit(0.0f, 1.0f, (juce::Decibels::gainToDecibels(envelope, -60.0f) + 60.0f) / 60.0f);
+            starved = hunger > 0 ? hunger * (1.0f - loudness) : -hunger * loudness;
         }
-        clock += std::min(1.0, tickStep * (1.0 + motion));
+        const auto bits = std::max(2.0f, depth.getNextValue() - 10.0f * starved);
+        // Rounding to fewer bits: grit on loud parts, gated buzz on quiet ones, like an early sampler.
+        const auto levels = bits < 24.0f ? std::exp2(bits - 1.0f) : 0.0f;
+        const auto step = tickStep * (1.0 + motion) * (starved > 0 ? std::exp2(-6.0 * starved) : 1.0);
+
+        // Each channel keeps its own sample clock; with no Skew the right one just follows the left.
+        std::array<bool, 2> update {};
+        for (size_t i = 0; i < 2; ++i)
+        {
+            auto& clock = clocks[i];
+            if (i == 1 && spread == 0)
+            {
+                clock = clocks[0];
+                update[1] = update[0];
+                break;
+            }
+            update[i] = initial || clock.position >= clock.next;
+            if (update[i])
+            {
+                if (!initial)
+                    clock.position -= clock.next;
+                clock.next = amount > 0 ? 1.0 + amount * .3 * (2 * random.nextFloat() - 1) : 1.0;
+            }
+            const auto lean = i == 0 ? 1.0 - .04 * spread : 1.0 + .04 * spread;
+            clock.position += std::min(1.0, step * lean);
+        }
+        initial = false;
+
+        std::array<float, 2> effect {};
         for (int i = 0; i < numChannels; ++i)
         {
             const auto index = static_cast<size_t>(i);
             auto& channel = channels[index];
-            auto& sample = frame[index];
-            const auto driven = multiplier > 1 ? softDrive(sample, multiplier) : sample;
+            const auto driven = multiplier > 1 ? softDrive(frame[index], multiplier) : frame[index];
             const auto bandLimited = processFilter(channel.pre, channel.preMoving, driven, moving);
-            if (update)
-                channel.held = std::lerp(driven, bandLimited, pre);
+            if (update[index])
+                channel.held = quantise(std::lerp(driven, bandLimited, pre), levels, law);
             const auto reconstructed = processFilter(channel.post, channel.postMoving, channel.held, moving);
-            sample = std::lerp(sample, std::lerp(channel.held, reconstructed, post), wet);
+            auto out = std::lerp(channel.held, reconstructed, post);
+            if (band > 0)
+            {
+                const auto narrow = channel.phoneHigh.process(channel.phoneLow.process(out, phoneLow), phoneHigh);
+                out = std::lerp(out, static_cast<float>(narrow), band);
+            }
+            else
+                channel.phoneLow = channel.phoneHigh = {};
+            effect[index] = out;
+        }
+
+        stutterFrame(effect, catching);
+        for (int i = 0; i < numChannels; ++i)
+        {
+            const auto index = static_cast<size_t>(i);
+            frame[index] = std::lerp(frame[index], effect[index], wet);
         }
     }
 
@@ -174,9 +280,62 @@ private:
         double first = 0, second = 0;
     };
     using IntegratorState = std::array<Integrator, 6>;
-    struct Channel { FilterState pre, post; IntegratorState preMoving, postMoving; float held = 0; };
+    struct Channel { FilterState pre, post; IntegratorState preMoving, postMoving; Biquad phoneLow, phoneHigh; float held = 0; };
+    struct Clock { double position = 0, next = 1; };
+    struct Loop { size_t start = 0, length = 1, position = 0; int remaining = 0, elapsed = 0; };
 
     static float driveGain(float decibels) { return juce::Decibels::decibelsToGain(decibels); }
+
+    // Rounds to the given number of levels, straight (linear) or along a mu-law curve, which keeps quiet passages
+    // finely stepped and puts the coarse steps on loud ones, as the Emulator II and the phone network did.
+    static float quantise(float sample, float levels, float law)
+    {
+        if (levels <= 0)
+            return sample;
+        const auto linear = std::round(sample * levels) / levels;
+        if (law <= 0)
+            return linear;
+        constexpr auto mu = 255.0f;
+        const auto range = std::log1p(mu);
+        const auto compressed = std::copysign(std::log1p(mu * std::abs(sample)) / range, sample);
+        const auto stepped = std::round(compressed * levels) / levels;
+        const auto expanded = std::copysign(std::expm1(std::abs(stepped) * range) / mu, stepped);
+        return std::lerp(linear, expanded, law);
+    }
+
+    // Stutter: now and then the output catches on its last 20-90 ms and repeats it two to six times, like a sampler
+    // or CD player skipping. Recent output is kept in a short history, which stays frozen while a loop plays.
+    void stutterFrame(std::array<float, 2>& effect, float amount)
+    {
+        if (history.empty())
+            return;
+        const auto size = history.size();
+        if (loop.remaining <= 0)
+        {
+            history[written] = effect;
+            written = (written + 1) % size;
+            const auto chance = static_cast<float>(amount * amount * 5.0 / rate);
+            if (amount > 0 && random.nextFloat() < chance)
+            {
+                const auto seconds = .02 + .07 * random.nextDouble();
+                loop.length = std::clamp(static_cast<size_t>(seconds * rate), size_t { 1 }, size - 1);
+                loop.start = (written + size - loop.length) % size;
+                loop.position = 0;
+                loop.remaining = static_cast<int>(loop.length) * (2 + random.nextInt(5));
+                loop.elapsed = 0;
+            }
+            return;
+        }
+        constexpr auto fade = 64.0f;
+        const auto& repeated = history[(loop.start + loop.position) % size];
+        const auto blend = std::min({ 1.0f, static_cast<float>(loop.elapsed) / fade,
+                                      static_cast<float>(loop.remaining) / fade });
+        for (size_t i = 0; i < effect.size(); ++i)
+            effect[i] = std::lerp(effect[i], repeated[i], blend);
+        loop.position = (loop.position + 1) % loop.length;
+        ++loop.elapsed;
+        --loop.remaining;
+    }
 
     float processFilter(FilterState& state, IntegratorState& movingState, float sample, float moving) const
     {
@@ -193,12 +352,19 @@ private:
         return std::lerp(static_cast<float>(current), static_cast<float>(modulated), moving);
     }
 
+    static constexpr double historySeconds = .1;
     std::array<Channel, 2> channels;
+    std::array<Clock, 2> clocks;
     std::array<BiquadCoefficients, 6> filter;
     std::array<IntegratorCoefficients, 6> variable;
-    juce::SmoothedValue<float> drive, jitter, preWet, postWet, movingFilter;
+    BiquadCoefficients phoneLow, phoneHigh;
+    std::vector<std::array<float, 2>> history;
+    size_t written = 0;
+    Loop loop;
+    juce::SmoothedValue<float> drive, jitter, depth, starve, skew, stutter, muLaw, phone, preWet, postWet, movingFilter;
     juce::Random random;
-    double rate = 48000, clock = 0, tickStep = 1, nextTick = 1, filterRate = -1, legacyRate = -1;
+    double rate = 48000, tickStep = 1, filterRate = -1, legacyRate = -1;
+    float envelope = 0, attack = 1, release = 1;
     bool initial = true, routed = false;
 };
 

@@ -59,6 +59,10 @@ endif()
 juce_add_binary_data(MELTITPresets HEADER_NAME MeltitPresets.h NAMESPACE MeltitPresets
     SOURCES "${meltit_preset_zip}")
 
+# The Convolution card's impulse library: one scrambled pack built by Tools/impulses/build_pack.py.
+juce_add_binary_data(MELTITImpulses HEADER_NAME MeltitImpulses.h NAMESPACE MeltitImpulses
+    SOURCES Resources/Impulses/impulses.pack)
+
 set(plugin_sources
     Source/RackProcessor.cpp
     Source/RackEditor.cpp
@@ -66,6 +70,8 @@ set(plugin_sources
     Source/RetroArt.cpp
     Source/RetroArt.h
     Source/RackPresets.h
+    Source/ImpulsePack.cpp
+    Source/ImpulsePack.h
     Source/PresetLibrary.h
     Source/PresetFile.h
     Source/Dsp/Effects.h
@@ -78,7 +84,8 @@ set(plugin_sources
     Source/Dsp/TimeStretch.h
     Source/Dsp/VhsDegrade.h
     Source/Dsp/TapeTransport.h
-    Source/Dsp/GenerationLoss.h)
+    Source/Dsp/GenerationLoss.h
+    Source/Dsp/Convolver.h)
 target_sources(MELTIT PRIVATE ${plugin_sources})
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/Source" PREFIX Source FILES ${plugin_sources})
 target_include_directories(MELTIT PRIVATE Source/Dsp)
@@ -89,7 +96,7 @@ target_compile_definitions(MELTIT PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0)
-target_link_libraries(MELTIT PRIVATE MELTITArt MELTITPresets juce::juce_audio_processors juce::juce_audio_utils juce::juce_dsp)
+target_link_libraries(MELTIT PRIVATE MELTITArt MELTITPresets MELTITImpulses juce::juce_audio_processors juce::juce_audio_utils juce::juce_dsp)
 
 option(BUILD_TESTING "Build JUCE editor and transport tests" ON)
 if(BUILD_TESTING)

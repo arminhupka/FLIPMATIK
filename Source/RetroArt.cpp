@@ -32,12 +32,12 @@ struct Theme
 };
 
 // Panel colours follow the original hand-painted finishes.
-constexpr std::array<juce::uint32, 12> faceColours {
+constexpr std::array<juce::uint32, 15> faceColours {
     0xffc8b38c, 0xff8a3a2c, 0xff9c7040, 0xff44515b, 0xffc2581c, 0xff4e3444, 0xff5a613d, 0xff3c5a5f, 0xff2d2b52,
-    0xff2b2e33, 0xff1f4a3b, 0xff2b2a5c };
-constexpr std::array<juce::uint32, 12> inspectorColours {
+    0xff2b2e33, 0xff1f4a3b, 0xff2b2a5c, 0xff5b2e1c, 0xffd8c8a2, 0xff1f3d4a };
+constexpr std::array<juce::uint32, 15> inspectorColours {
     0xff4c443f, 0xff4d393a, 0xff4a3c31, 0xff384044, 0xff4f3e30, 0xff403742, 0xff3e4238, 0xff2f4044, 0xff2c2a42,
-    0xff2a2d31, 0xff233a32, 0xff29284a };
+    0xff2a2d31, 0xff233a32, 0xff29284a, 0xff3e2a22, 0xff4a4237, 0xff22343c };
 // The VHS sleeve's rainbow, red through blue.
 constexpr std::array<juce::uint32, 5> vhsRainbow { 0xffe8362f, 0xfff28c1c, 0xfff5cf1d, 0xff3fb24c, 0xff2c7fd6 };
 const Colour stretchAmber { 0xffffb347 };
@@ -47,11 +47,20 @@ const Colour grainMint { 0xff8ff5c4 };
 // The Spectral card's ice blue and violet.
 const Colour spectralIce { 0xff9fe3ff };
 const Colour spectralViolet { 0xff7a5cf0 };
+// The Convolution card's burnished copper and the warm glow of its screen.
+const Colour convolutionCopper { 0xffc8743c };
+const Colour convolutionGlow { 0xffffc48a };
+// The Resonator card's brass strings on ivory, and the Vocoder card's orange and amber bands on teal.
+const Colour resonatorBrass { 0xffc99a3e };
+const Colour resonatorWalnut { 0xff3a281c };
+const Colour vocoderOrange { 0xffff8a3d };
+const Colour vocoderAmber { 0xffffc36b };
 
 // Cards with a quick selector keep a header strip for it; the others give the whole face to their controls.
 bool hasHeader(size_t effect)
 {
-    return effect == 0 || effect == 4 || effect == 5 || effect == 7 || effect == 8 || effect == 9 || effect == 10 || effect == 11;
+    return effect == 0 || effect == 4 || effect == 5 || effect == 7 || effect == 8 || effect == 9 || effect == 10 || effect == 11
+        || effect == 12 || effect == 13 || effect == 14;
 }
 
 // Card layouts are written for controls between y = 44 and 226. Cards without a header stretch that range
@@ -614,6 +623,65 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
             }
             break;
         }
+        case 12: // Convolution: one sharp impulse and the ragged tail it leaves, copper on near-black.
+        {
+            verticalFill(g, a, Colour(0xff2a140c), Colour(0xff0d0604));
+            g.fillRect(a);
+            juce::Random tail(0xc017);
+            constexpr int count = 34;
+            const auto floor = a.getBottom() - a.getHeight() * .12f;
+            for (int i = 0; i < count; ++i)
+            {
+                const auto u = static_cast<float>(i) / (count - 1);
+                const auto envelope = i == 0 ? 1.f : std::exp(-3.2f * u) * (.45f + .55f * tail.nextFloat());
+                const auto height = a.getHeight() * .78f * envelope;
+                const auto x = a.getX() + a.getWidth() * (.08f + .86f * u);
+                g.setGradientFill(ColourGradient(convolutionGlow, 0, floor - height, convolutionCopper.withAlpha(.6f), 0, floor, false));
+                g.fillRect(AreaF(x, floor - height, i == 0 ? a.getWidth() * .03f : a.getWidth() * .014f, height));
+            }
+            break;
+        }
+        case 13: // Resonator: brass strings of every length across ivory, the shortest still trembling.
+        {
+            verticalFill(g, a, Colour(0xffeee2c4), Colour(0xffcdb98d));
+            g.fillRect(a);
+            constexpr int count = 9;
+            for (int i = 0; i < count; ++i)
+            {
+                const auto u = static_cast<float>(i) / (count - 1);
+                const auto x = a.getX() + a.getWidth() * (.1f + .8f * u);
+                const auto top = a.getY() + a.getHeight() * (.12f + .45f * u);
+                const auto bottom = a.getBottom() - a.getHeight() * .12f;
+                juce::Path string;
+                string.startNewSubPath(x, top);
+                string.quadraticTo(x + (i % 2 == 0 ? 1.f : -1.f) * a.getWidth() * .02f * u, (top + bottom) * .5f, x, bottom);
+                g.setColour(Colours::black.withAlpha(.25f));
+                g.strokePath(string, juce::PathStrokeType(h * .02f), juce::AffineTransform::translation(1.f, 1.5f));
+                g.setColour(resonatorBrass);
+                g.strokePath(string, juce::PathStrokeType(h * .02f));
+                g.setColour(resonatorWalnut);
+                g.fillEllipse(circle(Point { x, top }, h * .025f));
+            }
+            break;
+        }
+        case 14: // Vocoder: a row of orange bands rising and falling like a mouth shaping a word, on teal.
+        {
+            verticalFill(g, a, Colour(0xff163039), Colour(0xff071216));
+            g.fillRect(a);
+            constexpr int count = 15;
+            for (int i = 0; i < count; ++i)
+            {
+                const auto u = static_cast<float>(i) / (count - 1);
+                const auto shape = .25f + .65f * std::pow(std::sin(juce::MathConstants<float>::pi * (.15f + .85f * u)), 1.5f)
+                                 * (.7f + .3f * std::cos(9.f * u));
+                const auto height = a.getHeight() * .8f * shape;
+                const AreaF bar(a.getX() + a.getWidth() * (.06f + .88f * u) - a.getWidth() * .02f, a.getCentreY() - height * .5f,
+                                a.getWidth() * .04f, height);
+                g.setGradientFill(ColourGradient(vocoderAmber, 0, bar.getCentreY(), vocoderOrange.withAlpha(.7f), 0, bar.getY(), true));
+                g.fillRect(bar);
+            }
+            break;
+        }
         default: // Reverb: nested rooms fading into the distance.
         {
             g.setColour(Colour(0xfffcd7ae));
@@ -634,9 +702,9 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
 
 const char* effectName(size_t effect)
 {
-    static constexpr std::array<const char*, 12> names {
+    static constexpr std::array<const char*, 15> names {
         "Tape", "Tremolo", "Saturation", "Resampler", "Chorus", "Delay", "Reverse", "Reverb", "Stretch", "VHS", "Grain",
-        "Spectral" };
+        "Spectral", "Convolution", "Resonator", "Vocoder" };
     return names[safeEffect(effect)];
 }
 
@@ -1438,6 +1506,70 @@ void spectrumBars(juce::Graphics& g, AreaF band, juce::Random& random)
     }
 }
 
+// A copper rule, the Convolution card's divider under its header.
+void copperRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.55f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    g.setGradientFill(ColourGradient(convolutionCopper.darker(.45f), x0, y, convolutionGlow, (x0 + x1) * .5f, y, false));
+    g.drawLine(x0, y, x1, y, 1.6f);
+}
+
+// An impulse response along a band: one tall spike, then a ragged tail dying away to the right.
+void impulseTrace(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto count = juce::jmax(8, static_cast<int>(band.getWidth() / 3.f));
+    const auto slot = band.getWidth() / static_cast<float>(count);
+    for (int i = 0; i < count; ++i)
+    {
+        const auto u = static_cast<float>(i) / static_cast<float>(count - 1);
+        const auto envelope = i == 0 ? 1.f : std::exp(-3.5f * u) * (.35f + .65f * random.nextFloat());
+        const auto height = band.getHeight() * envelope;
+        const AreaF line(band.getX() + slot * static_cast<float>(i), band.getBottom() - height, juce::jmax(1.f, slot * .45f), height);
+        g.setGradientFill(ColourGradient(convolutionGlow.withAlpha(.9f), 0, line.getY(), convolutionCopper.withAlpha(.7f), 0, band.getBottom(), false));
+        g.fillRect(line);
+    }
+}
+
+// A row of brass strings along a band, longest on the left, like the Resonator card's harp.
+void stringRow(juce::Graphics& g, AreaF band, juce::Random&)
+{
+    const auto count = juce::jmax(6, static_cast<int>(band.getWidth() / 7.f));
+    for (int i = 0; i < count; ++i)
+    {
+        const auto u = static_cast<float>(i) / static_cast<float>(count - 1);
+        const auto x = band.getX() + band.getWidth() * u;
+        const auto top = band.getY() + band.getHeight() * .6f * u;
+        g.setColour(Colours::black.withAlpha(.3f));
+        g.drawLine(x + .6f, top + .8f, x + .6f, band.getBottom() + .8f, 1.f);
+        g.setColour(resonatorBrass);
+        g.drawLine(x, top, x, band.getBottom(), 1.f);
+    }
+}
+
+// Vocoder bands along a band: bars rising and falling around the centre line.
+void vocoderBars(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto count = juce::jmax(6, static_cast<int>(band.getWidth() / 5.f));
+    const auto slot = band.getWidth() / static_cast<float>(count);
+    for (int i = 0; i < count; ++i)
+    {
+        const auto height = band.getHeight() * (.3f + .7f * random.nextFloat());
+        const AreaF bar(band.getX() + slot * static_cast<float>(i) + 1.f, band.getCentreY() - height * .5f, slot - 2.f, height);
+        g.setGradientFill(ColourGradient(vocoderAmber.withAlpha(.95f), 0, bar.getCentreY(), vocoderOrange.withAlpha(.7f), 0, bar.getY(), true));
+        g.fillRect(bar);
+    }
+}
+
+// An orange rule, the Vocoder card's divider under its header.
+void orangeRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.55f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    g.setGradientFill(ColourGradient(vocoderOrange.darker(.4f), x0, y, vocoderAmber, (x0 + x1) * .5f, y, false));
+    g.drawLine(x0, y, x1, y, 1.6f);
+}
+
 void rivet(juce::Graphics& g, Point centre, float radius)
 {
     g.setColour(Colours::black.withAlpha(.45f));
@@ -1507,7 +1639,7 @@ void tapeWindow(juce::Graphics& g, Area card, float leftTurn, float rightTurn)
 
 void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
 {
-    static constexpr std::array<float, 12> corners { 8.f, 14.f, 12.f, 5.f, 24.f, 10.f, 6.f, 16.f, 11.f, 7.f, 13.f, 9.f };
+    static constexpr std::array<float, 15> corners { 8.f, 14.f, 12.f, 5.f, 24.f, 10.f, 6.f, 16.f, 11.f, 7.f, 13.f, 9.f, 15.f, 10.f, 12.f };
     const auto e = safeEffect(effect);
     const auto whole = area.toFloat().reduced(.5f);
     const auto sx = whole.getWidth() / 240.f, sy = whole.getHeight() / 242.f;
@@ -1764,6 +1896,43 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
                 spectrumBars(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
                 break;
             }
+            case 13: // Resonator: ivory lacquer under a walnut header, a brass rule and a row of strings.
+            {
+                verticalFill(g, body, colour.brighter(.08f), colour.darker(.08f));
+                g.fillRect(body);
+                verticalFill(g, header, Colour(0xff3a281c), Colour(0xff1e140d));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.08f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                goldRule(g, face.getX(), face.getRight(), split);
+                stringRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
+                break;
+            }
+            case 14: // Vocoder: teal metal-flake paint under a smoked header, an orange rule and a row of bands.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff0f1f26), Colour(0xff060d10));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.08f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                orangeRule(g, face.getX(), face.getRight(), split);
+                vocoderBars(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
+                break;
+            }
+            case 12: // Convolution: copper metal-flake paint under a smoked header, a copper rule and an impulse trace.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff2a140c), Colour(0xff0d0604));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.08f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                copperRule(g, face.getX(), face.getRight(), split);
+                impulseTrace(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
+                break;
+            }
             default: // Reverb: two-tone surf amp with a cream header, tolex body and a spring.
             {
                 crossHatch(g, body, 3.f, .045f);
@@ -1973,6 +2142,45 @@ void title(juce::Graphics& g, Area area, const juce::String& text, size_t effect
             }
             break;
         }
+        case 13: // Dark letters followed by three brass strings of falling length.
+        {
+            print(Colours::white.withAlpha(.65f), 0, 1);
+            print(Colour(0xff2a1d12));
+            for (int i = 0; i < 4; ++i)
+            {
+                const auto height = ink.getHeight() * (.9f - .18f * static_cast<float>(i));
+                const auto x = ink.getRight() + 4.f + static_cast<float>(i) * 3.f;
+                g.setColour(resonatorBrass);
+                g.fillRect(AreaF(x, ink.getBottom() - height, 1.2f, height));
+            }
+            break;
+        }
+        case 14: // Cream letters followed by a few orange bands.
+        {
+            print(Colours::black.withAlpha(.65f), 0, 1.2f);
+            print(palette::cream);
+            for (int i = 0; i < 6; ++i)
+            {
+                const auto height = ink.getHeight() * (.35f + .55f * std::abs(std::sin(1.3f * static_cast<float>(i) + .4f)));
+                const auto x = ink.getRight() + 4.f + static_cast<float>(i) * 3.2f;
+                g.setColour((i % 2 == 0 ? vocoderAmber : vocoderOrange).withAlpha(.9f));
+                g.fillRect(AreaF(x, ink.getCentreY() - height * .5f, 2.f, height));
+            }
+            break;
+        }
+        case 12: // Cream letters followed by a small impulse: a spike and its tail.
+        {
+            print(Colours::black.withAlpha(.65f), 0, 1.2f);
+            print(palette::cream);
+            for (int i = 0; i < 8; ++i)
+            {
+                const auto height = (i == 0 ? 1.f : std::exp(-.45f * static_cast<float>(i)) * .8f) * ink.getHeight() * .85f;
+                const auto x = ink.getRight() + 4.f + static_cast<float>(i) * 2.6f;
+                g.setColour((i == 0 ? convolutionGlow : convolutionCopper).withAlpha(.9f));
+                g.fillRect(AreaF(x, ink.getBottom() - height, 1.6f, height));
+            }
+            break;
+        }
         default: // Letterpress on cream with speed wings.
         {
             print(Colours::white.withAlpha(.65f), 0, 1);
@@ -2036,7 +2244,10 @@ std::array<CardTile, 4> cardLayout(size_t effect)
         case 9: return { small(6, 134, 76, 84), small(82, 134, 76, 84), small(158, 134, 76, 84), CardTile {} };
         // Grain: the cloud screen fills the top, with all four knobs in a row below it.
         case 10:
-        case 11: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
+        case 11:
+        case 12:
+        case 13:
+        case 14: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
         default: return { small(6, 46, 84, 84), hero(96, 46, 138, 98), small(6, 138, 84, 86), small(118, 144, 100, 82) };
     }
 }
@@ -2044,7 +2255,7 @@ std::array<CardTile, 4> cardLayout(size_t effect)
 Area cardScreen(size_t effect)
 {
     const auto e = safeEffect(effect);
-    return e == 8 || e == 9 || e == 10 || e == 11 ? Area(8, 50, 224, 80) : Area();
+    return e >= 8 && e <= 14 ? Area(8, 50, 224, 80) : Area();
 }
 
 void electricFrame(juce::Graphics& g, AreaF frame, float reach, float intensity, juce::uint32 seed)
@@ -2193,7 +2404,7 @@ void electricBloom(juce::Graphics& g, AreaF frame, float intensity)
 void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
 {
     // The expanded panel of a card: the same finish, header and trim as the card, spread over a larger plate.
-    static constexpr std::array<float, 12> corners { 10.f, 16.f, 14.f, 7.f, 26.f, 12.f, 8.f, 18.f, 13.f, 9.f, 15.f, 11.f };
+    static constexpr std::array<float, 15> corners { 10.f, 16.f, 14.f, 7.f, 26.f, 12.f, 8.f, 18.f, 13.f, 9.f, 15.f, 11.f, 17.f, 12.f, 14.f };
     const auto e = safeEffect(effect);
     const auto whole = area.toFloat().reduced(1);
     const auto radius = corners[e];
@@ -2399,6 +2610,28 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
                 g.fillRect(header);
                 chromeRule(g, face.getX(), face.getRight(), split, 2.f);
                 spectrumBars(g, bottomBand.reduced(14, 1), random);
+                break;
+            case 13: // Resonator: ivory lacquer under a walnut header, a brass rule and a row of strings.
+                verticalFill(g, body, colour.brighter(.08f), colour.darker(.08f));
+                g.fillRect(body);
+                verticalFill(g, header, Colour(0xff3a281c), Colour(0xff1e140d));
+                g.fillRect(header);
+                goldRule(g, face.getX(), face.getRight(), split);
+                stringRow(g, bottomBand.reduced(14, 1), random);
+                break;
+            case 14: // Vocoder: teal flake under a smoked header, an orange rule and a row of bands.
+                metalFlake(g, body, colour, random, 2600);
+                verticalFill(g, header, Colour(0xff0f1f26), Colour(0xff060d10));
+                g.fillRect(header);
+                orangeRule(g, face.getX(), face.getRight(), split);
+                vocoderBars(g, bottomBand.reduced(14, 1), random);
+                break;
+            case 12: // Convolution: copper flake under a smoked header, a copper rule and an impulse trace.
+                metalFlake(g, body, colour, random, 2600);
+                verticalFill(g, header, Colour(0xff2a140c), Colour(0xff0d0604));
+                g.fillRect(header);
+                copperRule(g, face.getX(), face.getRight(), split);
+                impulseTrace(g, bottomBand.reduced(14, 1), random);
                 break;
             default: // Reverb: tolex body under a cream header, chrome rules.
                 crossHatch(g, body, 3.f, .045f);
@@ -2682,6 +2915,42 @@ void knob(juce::Graphics& g, Point c, float diameter, float angle, size_t effect
             indexLine(g, c, angle, r * .6f, r * .92f, line, spectralIce);
             capShadow(g, c, r * .52f);
             turned(g, c, r * .52f, Colour(0xff3b2f86), Colour(0xffb7a8ff), 1.1f);
+            break;
+        }
+
+        case 13: // Resonator: a walnut skirt with a cream index under a turned brass cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xff3a281c));
+            matte(g, c, r - 1.5f, Colour(0xff21160f));
+            edgeLight(g, c, r);
+            indexLine(g, c, angle, r * .6f, r * .92f, line, palette::cream);
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff7a5a22), Colour(0xfff0d68a), 1.1f);
+            break;
+        }
+
+        case 14: // Vocoder: a dark teal skirt with an orange index under a smoked steel cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xff1d3138));
+            matte(g, c, r - 1.5f, Colour(0xff0e1a1f));
+            edgeLight(g, c, r);
+            indexLine(g, c, angle, r * .6f, r * .92f, line, vocoderOrange);
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff2c3e44), Colour(0xff9fb8bf), 1.1f);
+            break;
+        }
+
+        case 12: // Convolution: a dark brown skirt with a warm index under a burnished copper cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xff33211a));
+            matte(g, c, r - 1.5f, Colour(0xff1c120e));
+            edgeLight(g, c, r);
+            indexLine(g, c, angle, r * .6f, r * .92f, line, convolutionGlow);
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff7a3f1c), Colour(0xfff3b583), 1.1f);
             break;
         }
 

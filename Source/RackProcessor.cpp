@@ -13,8 +13,13 @@
 #include "VhsDegrade.h"
 #include "Granular.h"
 #include "Spectral.h"
+#include "Convolver.h"
+#include "Resonator.h"
+#include "Vocoder.h"
 #include "TapeTransport.h"
 #include "GenerationLoss.h"
+
+#include <thread>
 
 namespace
 {
@@ -48,6 +53,13 @@ enum Parameter
     grainFeedback, grainHighpass, grainLowpass, grainStretch, grainStretchSpeed, grainRetrigger, grainMix,
     grainOffset, grainToneHighpass, grainToneLowpass,
     spectralActive, spectralMode, spectralAmount, spectralSize, spectralTone, spectralMix, spectralRate,
+    resamplerBits, resamplerMachine, resamplerStarve, resamplerSkew, resamplerStutter,
+    convolutionActive, convolutionImpulse, convolutionSize, convolutionDecay, convolutionPreDelay,
+    convolutionLowCut, convolutionHighCut, convolutionWidth, convolutionMix,
+    resonatorActive, resonatorChord, resonatorKey, resonatorOctave, resonatorBody, resonatorDecay, resonatorTone,
+    resonatorSpread, resonatorWidth, resonatorMix,
+    vocoderActive, vocoderCarrier, vocoderChord, vocoderKey, vocoderOctave, vocoderBands, vocoderFormant,
+    vocoderResponse, vocoderSibilance, vocoderMix,
     parameterCount
 };
 
@@ -83,28 +95,94 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "grain_window", "grain_voices", "grain_feedback", "grain_highpass", "grain_lowpass", "grain_stretch",
     "grain_stretch_speed", "grain_retrigger", "grain_mix", "grain_offset", "grain_tone_highpass", "grain_tone_lowpass",
     "spectral_active", "spectral_mode", "spectral_amount", "spectral_size", "spectral_tone", "spectral_mix",
-    "spectral_rate"
+    "spectral_rate", "resampler_bits", "resampler_machine", "resampler_starve", "resampler_skew", "resampler_stutter",
+    "convolution_active", "convolution_ir", "convolution_size", "convolution_decay", "convolution_pre_delay",
+    "convolution_low_cut", "convolution_high_cut", "convolution_width", "convolution_mix",
+    "resonator_active", "resonator_chord", "resonator_key", "resonator_octave", "resonator_body", "resonator_decay",
+    "resonator_tone", "resonator_spread", "resonator_width", "resonator_mix",
+    "vocoder_active", "vocoder_carrier", "vocoder_chord", "vocoder_key", "vocoder_octave", "vocoder_bands",
+    "vocoder_formant", "vocoder_response", "vocoder_sibilance", "vocoder_mix"
 };
 
 enum Module
 {
     tapeModule, tremoloModule, saturationModule, resamplerModule, chorusModule, delayModule,
-    reverseModule, reverbModule, stretchModule, vhsModule, grainModule, spectralModule, moduleCount
+    reverseModule, reverbModule, stretchModule, vhsModule, grainModule, spectralModule, convolutionModule, resonatorModule,
+    vocoderModule, moduleCount
 };
 using ChainOrder = std::array<Module, moduleCount>;
+// The chain as it runs. A custom rack holds at most cartridgeSlots cards, but a preset's fixed rack runs every effect
+// type, which can be more than there are slots.
+using ProcessingOrder = std::array<int, std::max(static_cast<size_t>(rack::cartridgeSlots), static_cast<size_t>(moduleCount))>;
 static_assert(moduleCount == rack::editorModuleCount);
 static_assert(moduleCount * rack::cartridgeCopies <= 32, "leavingCartridges keeps one bit per instance");
 constexpr std::array cartridgePrefixes { "tape_", "tremolo_", "saturation_", "resampler_", "chorus_",
-                                         "delay_", "reverse_", "reverb_", "stretch_", "vhs_", "grain_", "spectral_" };
+                                         "delay_", "reverse_", "reverb_", "stretch_", "vhs_", "grain_", "spectral_",
+                                         "convolution_", "resonator_", "vocoder_" };
 constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationActive, resamplerActive,
                                         chorusActive, delayActive, reverseActive, reverbActive, stretchActive,
-                                        vhsActive, grainActive, spectralActive };
-constexpr uint64_t customRack = uint64_t{1} << 63;
-constexpr int bitsPerSlot = 5;
-constexpr uint64_t slotMask = (1u << bitsPerSlot) - 1u;
-static_assert(rack::cartridgeSlots * bitsPerSlot < 63);
-static_assert(rack::cartridgeCopies * moduleCount + 1 <= slotMask);
-static_assert(std::atomic<uint64_t>::is_always_lock_free);
+                                        vhsActive, grainActive, spectralActive, convolutionActive,
+                                        resonatorActive, vocoderActive };
+// Sessions saved before version 11 packed a custom rack of up to 12 cards into one 64-bit word: 5 bits per slot
+// (instance + 2; 0 ends the list, 1 is an empty slot), with the top bit marking the rack as custom.
+constexpr uint64_t legacyCustomRack = uint64_t{1} << 63;
+constexpr int legacyBitsPerSlot = 5;
+constexpr size_t legacySlots = 12;
+constexpr uint64_t legacySlotMask = (1u << legacyBitsPerSlot) - 1u;
+
+// The cards of a custom rack, in order, shared with the audio thread. Writes happen under a sequence lock: the
+// counter is odd while one is in progress, so a reader that finds it odd, or changed by the time it has read every
+// slot, knows its copy may be torn and tries again (or, on the audio thread, keeps the order it already has).
+class RackLayout
+{
+public:
+    RackLayout()
+    {
+        for (auto& slot : slots)
+            slot.store(rack::noCartridge, std::memory_order_relaxed);
+    }
+
+    void store(const rack::CartridgeOrder& order, bool custom)
+    {
+        const juce::SpinLock::ScopedLockType lock(writing);
+        sequence.fetch_add(1, std::memory_order_acq_rel);
+        for (size_t i = 0; i < slots.size(); ++i)
+            slots[i].store(order[i], std::memory_order_relaxed);
+        customRack.store(custom, std::memory_order_relaxed);
+        sequence.fetch_add(1, std::memory_order_release);
+    }
+
+    // Never blocks: false if a write got in the way.
+    bool tryLoad(rack::CartridgeOrder& order, bool& custom) const
+    {
+        const auto before = sequence.load(std::memory_order_acquire);
+        if ((before & 1u) != 0)
+            return false;
+        for (size_t i = 0; i < slots.size(); ++i)
+            order[i] = slots[i].load(std::memory_order_relaxed);
+        custom = customRack.load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        return sequence.load(std::memory_order_relaxed) == before;
+    }
+
+    // Off the audio thread: waits out a write in progress.
+    std::pair<rack::CartridgeOrder, bool> load() const
+    {
+        rack::CartridgeOrder order;
+        auto custom = false;
+        while (!tryLoad(order, custom))
+            std::this_thread::yield();
+        return { order, custom };
+    }
+
+    bool isCustom() const { return customRack.load(std::memory_order_acquire); }
+
+private:
+    std::array<std::atomic<int>, rack::cartridgeSlots> slots;
+    std::atomic<bool> customRack { false };
+    std::atomic<unsigned> sequence { 0 };
+    juce::SpinLock writing;
+};
 
 juce::String secondaryId(const juce::String& id) { return "cart2_" + id; }
 
@@ -131,6 +209,9 @@ struct EffectBank
     rack::VhsDegrade vhsEffect;
     rack::GranularCloud grainEffect;
     rack::SpectralMutator spectralEffect;
+    rack::Convolver convolutionEffect;
+    rack::ResonatorBank resonatorEffect;
+    rack::VocoderBank vocoderEffect;
     rack::AnalogMotion analogMotion;
     std::array<juce::SmoothedValue<float>, moduleCount> moduleWet;
     // A cartridge just put into the rack swells in from silence while its card drops out of the dock, instead of
@@ -225,16 +306,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     toggle(tremoloStereo, "Tremolo Stereo", false);
 
     toggle(saturationActive, "Saturation Active", false);
-    choice(saturationMode, "Saturation Mode", { "Soft", "Saturate" }, 1);
+    choice(saturationMode, "Saturation Mode", { "Soft", "Saturate", "Drive" }, 1);
     number(saturationDrive, "Saturation Drive", "dB", 0, 30.9f, 0.01f, 0, 14.4f);
     number(saturationFrequency, "Saturation Frequency", "Hz", 50, 10000, 1, 499, 499);
     number(saturationTone, "Saturation Tone", "%", 0, 100, 0.1f, 50);
     number(saturationMix, "Saturation Mix", "%", 0, 100, 0.1f, 100);
 
     toggle(resamplerActive, "Resampler Active", false);
-    number(resamplerRate, "Resampler Rate", "Hz", 44, 44100, 1.0f, 44100, 5551);
+    number(resamplerRate, "Resampler Rate", "Hz", 44, 44100, 1.0f, 11025, 5551);
     number(resamplerDrive, "Resampler Drive", "dB", 0, 12, .01f, 0, 8);
-    toggle(resamplerPreFilter, "Resampler Pre Filter", true);
+    toggle(resamplerPreFilter, "Resampler Pre Filter", false);
     toggle(resamplerPostFilter, "Resampler Post Filter", true);
     number(resamplerJitter, "Resampler Jitter", "%", 0, 100, .1f, 0);
 
@@ -359,12 +440,53 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(eqMidGain, "EQ Mid Gain", "dB", -15, 15, .01f, 0);
     number(eqHighFrequency, "EQ High Freq", "Hz", 3000, 15000, 1, 8000, 4500);
     number(eqHighGain, "EQ High Gain", "dB", -15, 15, .01f, 0);
+    number(resamplerBits, "Resampler Bits", "bit", 2, 24, .1f, 12, 10);
+    {
+        juce::StringArray machines;
+        for (const auto& machine : rack::ResamplerMachine::profiles())
+            machines.add(machine.name);
+        choice(resamplerMachine, "Resampler Machine", machines, 0);
+    }
+    number(resamplerStarve, "Resampler Starve", "%", -100, 100, .1f, 0);
+    number(resamplerSkew, "Resampler Skew", "%", 0, 100, .1f, 0);
+    number(resamplerStutter, "Resampler Stutter", "%", 0, 100, .1f, 0);
+    toggle(convolutionActive, "Convolution Active", false);
+    choice(convolutionImpulse, "Convolution IR", rack::ImpulseLibrary::names(), rack::ImpulseLibrary::indexOf("Hall Grand"));
+    number(convolutionSize, "Convolution Size", "%", 50, 150, .1f, 100);
+    number(convolutionDecay, "Convolution Decay", "%", 10, 100, .1f, 100);
+    number(convolutionPreDelay, "Convolution Pre Delay", "ms", 0, 250, .1f, 0, 40);
+    number(convolutionLowCut, "Convolution Low Cut", "Hz", 20, 1000, 1, 20, 150);
+    number(convolutionHighCut, "Convolution High Cut", "Hz", 1000, 20000, 1, 20000, 6000);
+    number(convolutionWidth, "Convolution Width", "%", 0, 150, .1f, 100);
+    number(convolutionMix, "Convolution Mix", "%", 0, 100, .1f, 35);
+    toggle(resonatorActive, "Resonator Active", false);
+    choice(resonatorChord, "Resonator Chord", rack::Harmony::chordNames(), 0);
+    choice(resonatorKey, "Resonator Key", rack::Harmony::keyNames(), 9);
+    choice(resonatorOctave, "Resonator Octave", rack::Harmony::octaveNames(), 2);
+    choice(resonatorBody, "Resonator Body", rack::ResonatorBank::bodyNames(), 0);
+    number(resonatorDecay, "Resonator Decay", "s", .05f, 8, .01f, 1.2f, 1);
+    number(resonatorTone, "Resonator Tone", "%", 0, 100, .1f, 50);
+    number(resonatorSpread, "Resonator Spread", "ct", 0, 30, .1f, 5);
+    number(resonatorWidth, "Resonator Width", "%", 0, 100, .1f, 60);
+    number(resonatorMix, "Resonator Mix", "%", 0, 100, .1f, 50);
+    toggle(vocoderActive, "Vocoder Active", false);
+    choice(vocoderCarrier, "Vocoder Carrier", rack::VocoderBank::carrierNames(), 0);
+    choice(vocoderChord, "Vocoder Chord", rack::Harmony::chordNames(), 0);
+    choice(vocoderKey, "Vocoder Key", rack::Harmony::keyNames(), 9);
+    choice(vocoderOctave, "Vocoder Octave", rack::Harmony::octaveNames(), 2);
+    choice(vocoderBands, "Vocoder Bands", rack::VocoderBank::bandNames(), 1);
+    number(vocoderFormant, "Vocoder Formant", "st", -12, 12, .01f, 0);
+    number(vocoderResponse, "Vocoder Response", "ms", 2, 200, .1f, 20, 30);
+    number(vocoderSibilance, "Vocoder Sibilance", "%", 0, 100, .1f, 30);
+    number(vocoderMix, "Vocoder Mix", "%", 0, 100, .1f, 80);
     for (auto& parameter : secondary)
         layout.add(std::move(parameter));
     return layout;
 }
 
-class RackProcessor final : public juce::AudioProcessor, private rack::EditorModel
+class RackProcessor final : public juce::AudioProcessor, private rack::EditorModel,
+                            private juce::AudioProcessorValueTreeState::Listener, private juce::AsyncUpdater,
+                            private juce::Timer
 {
 public:
     RackProcessor()
@@ -379,8 +501,20 @@ public:
             values[1][i] = state.getRawParameterValue(secondaryId(parameterIds[i]));
         }
         defaultState = state.copyState();
+        for (const auto& id : machineIds())
+            state.addParameterListener(id, this);
+        // Convolution cards rebuild their impulse here, off the audio thread, when IR, Size or Decay change.
+        startTimerHz(15);
         // Unpack the built-in presets into the user's data folder when they are not there yet.
         juce::Thread::launch([] { rack::presetLibraryDirectory(); });
+    }
+
+    ~RackProcessor() override
+    {
+        for (const auto& id : machineIds())
+            state.removeParameterListener(id, this);
+        stopTimer();
+        cancelPendingUpdate();
     }
 
     void prepareToPlay(double sampleRate, int maximumBlockSize) override
@@ -414,6 +548,9 @@ public:
             bank.grainEffect.prepare(sampleRate, grainControls(routed, layer));
             bank.spectralEffect.setGridPhase(layer);
             bank.spectralEffect.prepare(sampleRate, spectralControls(routed, layer));
+            bank.convolutionEffect.prepare(sampleRate, convolutionControls(routed, layer));
+            bank.resonatorEffect.prepare(sampleRate, resonatorControls(routed, layer));
+            bank.vocoderEffect.prepare(sampleRate, vocoderControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 rack::initialise(bank.moduleWet[i], sampleRate, value(enabledParameters[i], layer), powerSeconds);
@@ -428,9 +565,9 @@ public:
         rack::initialise(orderFade, sampleRate, 1.0f, 0.005);
         activeOrder = processingOrder();
 
-        // The dry path of Global Mix waits as long as the Spectral cards in the chain do. The card's latency is fixed,
+        // The dry path of Global Mix waits as long as the Spectral and Convolution cards in the chain do. Their latency is fixed,
         // so it is known here; a card present when playback starts is accounted for at once.
-        const auto latency = banks[0].spectralEffect.latencySamples();
+        const auto latency = banks[0].spectralEffect.latencySamples() + banks[0].convolutionEffect.latencySamples();
         size_t ringSize = 1;
         while (ringSize < static_cast<size_t>(4 * latency + 8))
             ringSize <<= 1;
@@ -440,7 +577,7 @@ public:
         dryPosition = 0;
         dryStep = static_cast<float>(1.0 / (.025 * sampleRate));
         dryBlend = 1.0f;
-        dryFrom = dryTo = updateSpectralPresence(true);
+        dryFrom = dryTo = updateLatentPresence(true);
         setLatencySamples(dryTo);
     }
 
@@ -486,7 +623,7 @@ public:
         auto newOrder = processingOrder();
         if ((routingVersion & 1u) || routingVersion != orderEdit.load(std::memory_order_acquire))
             newOrder = activeOrder;
-        const auto hasSecondary = [](const rack::CartridgeOrder& order)
+        const auto hasSecondary = [](const ProcessingOrder& order)
         {
             return std::any_of(order.begin(), order.end(), [](int item) { return item >= moduleCount; });
         };
@@ -508,6 +645,9 @@ public:
             bank.vhsEffect.setTargets(vhsControls(routed, layer));
             bank.grainEffect.beginBlock(grainControls(routed, layer), playHead);
             bank.spectralEffect.beginBlock(spectralControls(routed, layer), playHead);
+            bank.convolutionEffect.setTargets(convolutionControls(routed, layer));
+            bank.resonatorEffect.setTargets(resonatorControls(routed, layer));
+            bank.vocoderEffect.setTargets(vocoderControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
                 bank.moduleWet[i].setTargetValue(value(enabledParameters[i], layer));
         }
@@ -547,8 +687,9 @@ public:
         }
         if ((leaving & ~present) != 0)
             leavingCartridges.fetch_and(present, std::memory_order_acq_rel);
-        // Spectral cards in the signal path add their fixed latency; the host is told, and the dry path follows.
-        if (const auto latency = updateSpectralPresence(); latency != dryTo)
+        // Spectral and Convolution cards in the signal path add their fixed latency; the host is told, and the dry
+        // path follows.
+        if (const auto latency = updateLatentPresence(); latency != dryTo)
         {
             dryFrom = dryTo;
             dryTo = latency;
@@ -680,6 +821,12 @@ public:
                 tail = std::max(tail, banks[layer].grainEffect.tailSeconds());
             if (type == spectralModule)
                 tail = std::max(tail, banks[layer].spectralEffect.tailSeconds());
+            if (type == convolutionModule)
+                tail = std::max(tail, banks[layer].convolutionEffect.tailSeconds());
+            if (type == resonatorModule)
+                tail = std::max(tail, banks[layer].resonatorEffect.tailSeconds());
+            if (type == vocoderModule)
+                tail = std::max(tail, banks[layer].vocoderEffect.tailSeconds());
         }
         return tail + (globalPitchAmount() == 0 ? 0.0 : globals.pitchTailSeconds());
     }
@@ -692,10 +839,9 @@ public:
     void getStateInformation(juce::MemoryBlock& output) override
     {
         auto updated = state.copyState();
-        updated.setProperty("stateVersion", 8, nullptr);
-        const auto order = cartridgeState.load(std::memory_order_acquire);
-        if (order != 0)
-            updated.setProperty("cartridgeOrder", juce::String::toHexString(static_cast<juce::int64>(order)), nullptr);
+        updated.setProperty("stateVersion", 11, nullptr);
+        if (const auto [order, custom] = layout.load(); custom)
+            updated.setProperty("cartridges", cartridgeList(order), nullptr);
         const auto identity = presetIdentity();
         if (identity.origin >= 0)
             updated.setProperty("presetOrigin", identity.origin, nullptr);
@@ -714,13 +860,57 @@ public:
     }
 
 private:
+    // Picking a machine on a Resampler card sets its Rate, Bits and Pre Filter knobs to that machine's specs. The
+    // knobs stay free afterwards. Loading a session or preset never does this: their knobs are already as saved.
+    static std::array<juce::String, 2> machineIds()
+    {
+        return { parameterIds[resamplerMachine], secondaryId(parameterIds[resamplerMachine]) };
+    }
+
+    struct QuietMachines
+    {
+        explicit QuietMachines(std::atomic<int>& count) : quiet(count) { quiet.fetch_add(1); }
+        ~QuietMachines() { quiet.fetch_sub(1); }
+        std::atomic<int>& quiet;
+    };
+
+    void parameterChanged(const juce::String& id, float) override
+    {
+        if (machinesQuiet.load() > 0)
+            return;
+        pendingMachine[id == machineIds()[0] ? 0 : 1].store(true);
+        triggerAsyncUpdate();
+    }
+
+    void handleAsyncUpdate() override
+    {
+        for (int layer = 0; layer < 2; ++layer)
+        {
+            if (!pendingMachine[static_cast<size_t>(layer)].exchange(false))
+                continue;
+            const auto& machine = rack::ResamplerMachine::of(option(resamplerMachine, layer));
+            if (machine.rate <= 0)
+                continue;
+            const auto set = [&](Parameter key, float plain)
+            {
+                const auto id = layer == 0 ? juce::String(parameterIds[key]) : secondaryId(parameterIds[key]);
+                if (auto* parameter = state.getParameter(id))
+                    setParameter(*parameter, parameter->convertTo0to1(plain));
+            };
+            set(resamplerRate, machine.rate);
+            set(resamplerBits, machine.bits);
+            set(resamplerPreFilter, machine.preFilter ? 1.0f : 0.0f);
+        }
+    }
+
     bool restoreState(const void* input, int size)
     {
+        const QuietMachines quiet(machinesQuiet);
         if (const auto xml = getXmlFromBinary(input, size); xml && xml->hasTagName(state.state.getType()))
         {
             const auto restored = juce::ValueTree::fromXml(*xml);
             const auto version = static_cast<int>(restored.getProperty("stateVersion", 1));
-            if (version < 1 || version > 8)
+            if (version < 1 || version > 11)
                 return false;
 
             auto migrated = defaultState.createCopy();
@@ -730,15 +920,35 @@ private:
                 if (target.isValid() && parameter.hasProperty("value"))
                     target.setProperty("value", parameter.getProperty("value"), nullptr);
             }
-            auto order = static_cast<uint64_t>(restored.getProperty("cartridgeOrder").toString().getHexValue64());
-            // Racks saved with fewer effects numbered second copies from that count; they now start later.
-            if (version < 8)
-                order = withNewNumbering(order, version < 6 ? vhsModule : version < 7 ? grainModule : spectralModule);
+            // Racks saved before the Resampler had Bits ran it at full depth; keep them sounding the same.
+            for (const auto& id : { juce::String(parameterIds[resamplerBits]), secondaryId(parameterIds[resamplerBits]) })
+                if (!restored.getChildWithProperty("id", id).isValid())
+                    migrated.getChildWithProperty("id", id).setProperty("value", 24.0f, nullptr);
+            rack::CartridgeOrder order;
+            order.fill(rack::noCartridge);
+            auto custom = false;
+            if (version >= 11)
+            {
+                custom = restored.hasProperty("cartridges");
+                if (custom)
+                    order = parseCartridges(restored.getProperty("cartridges").toString());
+            }
+            else
+            {
+                auto packed = static_cast<uint64_t>(restored.getProperty("cartridgeOrder").toString().getHexValue64());
+                // Racks saved with fewer effects numbered second copies from that count; they now start later.
+                if (version < 10)
+                    packed = withNewNumbering(packed, version < 6 ? vhsModule : version < 7 ? grainModule
+                                                     : version < 8 ? spectralModule : version < 9 ? convolutionModule
+                                                     : resonatorModule);
+                custom = (packed & legacyCustomRack) != 0;
+                if (custom)
+                    order = decodeLegacyCartridges(packed);
+            }
             if (restored.hasProperty("editorScale"))
                 setEditorScale(static_cast<float>(static_cast<double>(restored.getProperty("editorScale"))));
             state.replaceState(migrated);
-            cartridgeState.store(order & customRack ? encodeCartridges(decodeCartridges(order)) : 0,
-                                 std::memory_order_release);
+            layout.store(order, custom);
             const auto origin = static_cast<int>(restored.getProperty("presetOrigin", -1));
             const auto isPreset = origin >= 0 && origin < static_cast<int>(rack::presets().size());
             const auto isGenerated = origin >= rack::generatedOriginBase
@@ -757,82 +967,112 @@ private:
     }
 
     // Racks saved before the VHS cartridge numbered second copies from 9 (one past the nine effects then), and
-    // racks saved before the Grain cartridge from 10, and racks saved before Spectral from 11; they now start at
+    // racks saved before the Grain cartridge from 10, and racks saved before Spectral from 11, and racks saved before Convolution from 12, and racks saved before Resonator and Vocoder from 13; they now start at
     // moduleCount.
+    // Works on the legacy packed word, before decodeLegacyCartridges reads it. A renumbered instance that no longer
+    // fits the word's five bits ends the list there.
     static uint64_t withNewNumbering(uint64_t packed, int previousModules)
     {
-        if ((packed & customRack) == 0)
+        if ((packed & legacyCustomRack) == 0)
             return packed;
-        auto renumbered = customRack;
-        for (size_t i = 0; i < rack::cartridgeSlots; ++i)
+        auto renumbered = legacyCustomRack;
+        for (size_t i = 0; i < legacySlots; ++i)
         {
-            auto item = static_cast<int>((packed >> (bitsPerSlot * i)) & slotMask) - 2;
+            auto item = static_cast<int>((packed >> (legacyBitsPerSlot * i)) & legacySlotMask) - 2;
             if (item >= previousModules)
                 item += moduleCount - previousModules;
-            if (item + 2 > static_cast<int>(slotMask))
+            if (item + 2 > static_cast<int>(legacySlotMask))
                 item = rack::noCartridge;
-            renumbered |= static_cast<uint64_t>(item + 2) << (bitsPerSlot * i);
+            renumbered |= static_cast<uint64_t>(item + 2) << (legacyBitsPerSlot * i);
             if (item == rack::noCartridge)
                 break;
         }
         return renumbered;
     }
 
-    static uint64_t encodeCartridges(const rack::CartridgeOrder& order)
-    {
-        auto packed = customRack;
-        for (size_t i = 0; i < order.size() && order[i] != rack::noCartridge; ++i)
-            packed |= static_cast<uint64_t>(order[i] + 2) << (bitsPerSlot * i);
-        return packed;
-    }
-
-    static rack::CartridgeOrder decodeCartridges(uint64_t packed)
+    // Keeps empty slots and each valid instance once, in order, up to the end marker or the rack's size.
+    template <typename Items>
+    static rack::CartridgeOrder cleanCartridges(const Items& items)
     {
         rack::CartridgeOrder ordered;
         ordered.fill(rack::noCartridge);
         std::array<bool, moduleCount * rack::cartridgeCopies> used {};
         size_t destination = 0;
-        for (size_t i = 0; i < ordered.size(); ++i)
+        for (const auto item : items)
         {
-            const auto item = static_cast<int>((packed >> (bitsPerSlot * i)) & slotMask) - 2;
-            if (item == rack::noCartridge)
+            if (item == rack::noCartridge || destination >= ordered.size())
                 break;
             if (item == rack::emptyCartridge)
                 ordered[destination++] = item;
-            else if (item < static_cast<int>(used.size()) && !std::exchange(used[item], true))
+            else if (item >= 0 && item < static_cast<int>(used.size()) && !std::exchange(used[static_cast<size_t>(item)], true))
                 ordered[destination++] = item;
         }
         return ordered;
     }
 
+    static rack::CartridgeOrder decodeLegacyCartridges(uint64_t packed)
+    {
+        std::array<int, legacySlots> items {};
+        for (size_t i = 0; i < legacySlots; ++i)
+            items[i] = static_cast<int>((packed >> (legacyBitsPerSlot * i)) & legacySlotMask) - 2;
+        return cleanCartridges(items);
+    }
+
+    // A custom rack as saved in the session: instances separated by commas, -1 for an empty slot.
+    static juce::String cartridgeList(const rack::CartridgeOrder& order)
+    {
+        juce::StringArray items;
+        for (const auto item : order)
+        {
+            if (item == rack::noCartridge)
+                break;
+            items.add(juce::String(item));
+        }
+        return items.joinIntoString(",");
+    }
+
+    static rack::CartridgeOrder parseCartridges(const juce::String& text)
+    {
+        std::vector<int> items;
+        for (const auto& token : juce::StringArray::fromTokens(text, ",", {}))
+            if (token.trim().isNotEmpty())
+                items.push_back(token.trim().getIntValue());
+        return cleanCartridges(items);
+    }
+
     rack::CartridgeOrder cartridges() const override
     {
-        const auto packed = cartridgeState.load(std::memory_order_acquire);
-        if (packed != 0)
-            return decodeCartridges(packed);
+        if (const auto [order, custom] = layout.load(); custom)
+            return order;
 
         rack::CartridgeOrder order;
         order.fill(rack::noCartridge);
         size_t position = 0;
         for (const auto type : readOrder())
-            if (value(enabledParameters[type]) >= .5f)
+            if (value(enabledParameters[type]) >= .5f && position < order.size())
                 order[position++] = type;
         return order;
     }
 
-    rack::CartridgeOrder processingOrder() const
+    // Safe on the audio thread: if the rack is being rearranged right now, the chain already running stays.
+    ProcessingOrder processingOrder() const
     {
-        const auto packed = cartridgeState.load(std::memory_order_acquire);
-        rack::CartridgeOrder order;
+        rack::CartridgeOrder visible;
+        auto custom = false;
+        auto read = false;
+        for (int attempt = 0; attempt < 4 && !read; ++attempt)
+            read = layout.tryLoad(visible, custom);
+        if (!read)
+            return activeOrder;
+        ProcessingOrder order;
         order.fill(rack::noCartridge);
-        if (packed == 0)
+        if (!custom)
         {
             const auto legacy = readOrder();
             std::copy(legacy.begin(), legacy.end(), order.begin());
         }
         else
         {
-            const auto visible = decodeCartridges(packed);
             std::copy_if(visible.begin(), visible.end(), order.begin(), [](int item) { return item >= 0; });
         }
         return order;
@@ -841,9 +1081,30 @@ private:
     // Marks which Spectral cards are in the signal path and returns the latency they add up to. A card in a custom
     // rack counts for as long as it is inserted; in a preset's fixed rack it counts while it is powered on (or
     // still fading out), since there the power switch is what takes it out of the chain.
+    int updateLatentPresence(bool immediately = false)
+    {
+        return updateSpectralPresence(immediately) + updateConvolutionPresence(immediately);
+    }
+
+    int updateConvolutionPresence(bool immediately = false)
+    {
+        const auto custom = layout.isCustom();
+        auto count = 0;
+        for (int layer = 0; layer < rack::cartridgeCopies; ++layer)
+        {
+            const auto instance = layer * moduleCount + convolutionModule;
+            const auto inOrder = std::find(activeOrder.begin(), activeOrder.end(), instance) != activeOrder.end();
+            const auto present = inOrder && (custom || value(convolutionActive, layer) > .5f
+                                             || banks[layer].moduleWet[convolutionModule].getCurrentValue() > .001f);
+            banks[layer].convolutionEffect.setPresent(present, immediately);
+            count += present ? 1 : 0;
+        }
+        return count * banks[0].convolutionEffect.latencySamples();
+    }
+
     int updateSpectralPresence(bool immediately = false)
     {
-        const auto custom = cartridgeState.load(std::memory_order_acquire) != 0;
+        const auto custom = layout.isCustom();
         auto count = 0;
         for (int layer = 0; layer < rack::cartridgeCopies; ++layer)
         {
@@ -864,7 +1125,7 @@ private:
 
     void publishCartridges(const rack::CartridgeOrder& order)
     {
-        cartridgeState.store(encodeCartridges(order), std::memory_order_release);
+        layout.store(order, true);
         updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
     }
 
@@ -894,7 +1155,7 @@ private:
             setParameter(powerParameter(instance), 1.0f);
         }
         order[position] = instance;
-        cartridgeState.store(encodeCartridges(order), std::memory_order_release);
+        layout.store(order, true);
         if (type >= 0)
             orderEdit.fetch_add(1, std::memory_order_release);
         updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
@@ -948,7 +1209,7 @@ private:
         if (position < 0 || position >= slotCount(order) || order[position] < 0)
             return;
         auto& parameter = powerParameter(order[position]);
-        cartridgeState.store(encodeCartridges(order), std::memory_order_release);
+        layout.store(order, true);
         setParameter(parameter, parameter.getValue() >= .5f ? 0.0f : 1.0f);
         updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
     }
@@ -977,6 +1238,21 @@ private:
         return banks[instance / moduleCount].grainEffect.picture();
     }
 
+    rack::ResonatorPicture resonatorPicture(int instance) const override
+    {
+        return banks[instance / moduleCount].resonatorEffect.picture();
+    }
+
+    rack::VocoderPicture vocoderPicture(int instance) const override
+    {
+        return banks[instance / moduleCount].vocoderEffect.picture();
+    }
+
+    rack::ImpulsePicture convolutionPicture(int instance) const override
+    {
+        return banks[instance / moduleCount].convolutionEffect.picture();
+    }
+
     rack::SpectrumPicture spectralPicture(int instance) const override
     {
         return banks[instance / moduleCount].spectralEffect.picture();
@@ -999,6 +1275,7 @@ private:
 
     void applyPreset(const std::vector<rack::PresetValue>& settings, rack::PresetIdentity identity)
     {
+        const QuietMachines quiet(machinesQuiet);
         orderEdit.fetch_add(1, std::memory_order_acq_rel);
         for (auto* item : getParameters())
         {
@@ -1012,7 +1289,9 @@ private:
             setParameter(*parameter, value == settings.end() ? parameter->getDefaultValue()
                 : parameter->convertTo0to1(value->value));
         }
-        cartridgeState.store(0, std::memory_order_release);
+        rack::CartridgeOrder blank;
+        blank.fill(rack::noCartridge);
+        layout.store(blank, false);
         currentPreset.store(identity, std::memory_order_relaxed);
         orderEdit.fetch_add(1, std::memory_order_release);
         updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
@@ -1123,6 +1402,9 @@ private:
                 case vhsModule: bank.vhsEffect.process(frame, channelCount, wet); break;
                 case grainModule: bank.grainEffect.process(frame, channelCount, wet); break;
                 case spectralModule: bank.spectralEffect.process(frame, channelCount, wet); break;
+                case convolutionModule: bank.convolutionEffect.process(frame, channelCount, wet); break;
+                case resonatorModule: bank.resonatorEffect.process(frame, channelCount, wet); break;
+                case vocoderModule: bank.vocoderEffect.process(frame, channelCount, wet); break;
                 case moduleCount: jassertfalse; break;
             }
         }
@@ -1159,6 +1441,9 @@ private:
         bank.vhsEffect.setTargets(vhsControls(routed, layer));
         bank.grainEffect.setTargets(grainControls(routed, layer));
         bank.spectralEffect.setTargets(spectralControls(routed, layer));
+        bank.convolutionEffect.setTargets(convolutionControls(routed, layer));
+        bank.resonatorEffect.setTargets(resonatorControls(routed, layer));
+        bank.vocoderEffect.setTargets(vocoderControls(routed, layer));
     }
     float globalPitchAmount() const { return value(globalPitch) + .01f * value(globalDetune); }
 
@@ -1186,10 +1471,14 @@ private:
         insert(reverseModule, 6, option(reverseSlot));
         insert(reverbModule, 7, option(reverbSlot));
         insert(stretchModule, 8, option(stretchSlot));
-        // Sessions from before the VHS, Grain and Spectral cartridges have no place for them; they run last.
+        // Sessions from before the VHS, Grain, Spectral, Convolution, Resonator and Vocoder cartridges have no place
+        // for them; they run last.
         result[vhsModule] = vhsModule;
         result[grainModule] = grainModule;
         result[spectralModule] = spectralModule;
+        result[convolutionModule] = convolutionModule;
+        result[resonatorModule] = resonatorModule;
+        result[vocoderModule] = vocoderModule;
         return result;
     }
 
@@ -1217,7 +1506,7 @@ private:
                  route(percent(saturationTone, layer), m, rack::saturationToneTarget, 0, 1),
                  route(value(saturationFrequency, layer), m, rack::saturationFrequencyTarget, 50, 10000),
                  route(percent(saturationMix, layer), m, rack::saturationMixTarget, 0, 1),
-                 option(saturationMode, layer) == 1 };
+                 juce::jlimit(0, 2, option(saturationMode, layer)) };
     }
 
     rack::TapeTextureControls textureControls(int layer = 0) const
@@ -1232,7 +1521,9 @@ private:
                  route(value(resamplerDrive, layer), m, rack::resamplerDriveTarget, 0, 12),
                  route(percent(resamplerJitter, layer), m, rack::resamplerJitterTarget, 0, 1),
                  value(resamplerPreFilter, layer) > .5f, value(resamplerPostFilter, layer) > .5f,
-                 modulation.changes(rack::resamplerRateTarget) };
+                 modulation.changes(rack::resamplerRateTarget), value(resamplerBits, layer),
+                 option(resamplerMachine, layer), value(resamplerStarve, layer) * .01f,
+                 percent(resamplerSkew, layer), percent(resamplerStutter, layer) };
     }
 
     rack::ChorusControls chorusControls(const rack::ModOffsets& m, int layer = 0) const
@@ -1314,6 +1605,56 @@ private:
         return c;
     }
 
+    rack::ConvolverControls convolutionControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::ConvolverControls c;
+        c.impulse = juce::jlimit(0, rack::ImpulseLibrary::count() - 1, option(convolutionImpulse, layer));
+        c.size = percent(convolutionSize, layer);
+        c.decay = percent(convolutionDecay, layer);
+        c.preDelayMs = value(convolutionPreDelay, layer);
+        c.lowCut = value(convolutionLowCut, layer);
+        c.highCut = value(convolutionHighCut, layer);
+        c.width = route(percent(convolutionWidth, layer), m, rack::convolutionWidthTarget, 0, 1.5f);
+        c.mix = route(percent(convolutionMix, layer), m, rack::convolutionMixTarget, 0, 1);
+        return c;
+    }
+
+    rack::ResonatorControls resonatorControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::ResonatorControls c;
+        c.chord = juce::jlimit(0, 11, option(resonatorChord, layer));
+        c.key = juce::jlimit(0, 11, option(resonatorKey, layer));
+        c.octave = juce::jlimit(0, 4, option(resonatorOctave, layer)) - 2;
+        c.body = juce::jlimit(0, 4, option(resonatorBody, layer));
+        c.decay = route(value(resonatorDecay, layer), m, rack::resonatorDecayTarget, .05f, 8);
+        c.tone = route(percent(resonatorTone, layer), m, rack::resonatorToneTarget, 0, 1);
+        c.spread = value(resonatorSpread, layer);
+        c.width = percent(resonatorWidth, layer);
+        c.mix = route(percent(resonatorMix, layer), m, rack::resonatorMixTarget, 0, 1);
+        return c;
+    }
+
+    rack::VocoderControls vocoderControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::VocoderControls c;
+        c.carrier = juce::jlimit(0, 4, option(vocoderCarrier, layer));
+        c.chord = juce::jlimit(0, 11, option(vocoderChord, layer));
+        c.key = juce::jlimit(0, 11, option(vocoderKey, layer));
+        c.octave = juce::jlimit(0, 4, option(vocoderOctave, layer)) - 2;
+        c.bands = juce::jlimit(0, 2, option(vocoderBands, layer));
+        c.formant = route(value(vocoderFormant, layer), m, rack::vocoderFormantTarget, -12, 12);
+        c.responseMs = value(vocoderResponse, layer);
+        c.sibilance = percent(vocoderSibilance, layer);
+        c.mix = route(percent(vocoderMix, layer), m, rack::vocoderMixTarget, 0, 1);
+        return c;
+    }
+
+    void timerCallback() override
+    {
+        for (int layer = 0; layer < rack::cartridgeCopies; ++layer)
+            banks[layer].convolutionEffect.refreshImpulse(convolutionControls({}, layer));
+    }
+
     rack::SpectralControls spectralControls(const rack::ModOffsets& m, int layer = 0) const
     {
         rack::SpectralControls c;
@@ -1337,6 +1678,8 @@ private:
 
     juce::AudioProcessorValueTreeState state;
     juce::ValueTree defaultState;
+    std::atomic<int> machinesQuiet { 0 };
+    std::array<std::atomic<bool>, 2> pendingMachine {};
     std::atomic<unsigned> orderEdit { 0 };
     std::atomic<rack::PresetIdentity> currentPreset { rack::PresetIdentity{} };
     std::atomic<float> savedEditorScale { 1.f };
@@ -1353,7 +1696,7 @@ private:
     std::vector<float> blendBuffer;
     std::array<std::array<const std::atomic<float>*, parameterCount>, rack::cartridgeCopies> values {};
     std::array<EffectBank, rack::cartridgeCopies> banks;
-    std::atomic<uint64_t> cartridgeState { 0 };
+    RackLayout layout;
     juce::SmoothedValue<float> mix, orderFade;
     // Instances whose cartridge is being pulled out of the rack, one bit each.
     std::atomic<uint32_t> leavingCartridges { 0 };
@@ -1371,7 +1714,7 @@ private:
     std::atomic<bool> scrubbing { false };
     std::atomic<float> scrubSpeed { 0.0f };
     int heldNotes = 0;
-    rack::CartridgeOrder activeOrder {};
+    ProcessingOrder activeOrder {};
 };
 }
 

@@ -24,7 +24,10 @@ enum ModTarget
     grainPositionTarget, grainFeedbackTarget, grainWindowTarget, grainPitchRandomTarget, grainSizeRandomTarget,
     grainDensityRandomTarget, grainWidthTarget, grainOffsetTarget, grainVoicesTarget, grainStretchSpeedTarget,
     grainToneLowpassTarget, grainToneHighpassTarget,
-    spectralAmountTarget, spectralToneTarget, spectralMixTarget, modTargetCount
+    spectralAmountTarget, spectralToneTarget, spectralMixTarget,
+    convolutionWidthTarget, convolutionMixTarget,
+    resonatorDecayTarget, resonatorToneTarget, resonatorMixTarget, vocoderFormantTarget, vocoderMixTarget,
+    modTargetCount
 };
 using ModOffsets = std::array<float, modTargetCount>;
 
@@ -275,7 +278,9 @@ private:
                  "Grain Position", "Grain Feedback", "Grain Window", "Grain Pitch Random", "Grain Size Random",
                  "Grain Density Random", "Grain Width", "Grain Offset", "Grain Voices", "Grain Stretch Speed",
                  "Grain Tone LPF", "Grain Tone HPF",
-                 "Spectral Amount", "Spectral Tone", "Spectral Mix" };
+                 "Spectral Amount", "Spectral Tone", "Spectral Mix",
+                 "Convolution Width", "Convolution Mix",
+                 "Resonator Decay", "Resonator Tone", "Resonator Mix", "Vocoder Formant", "Vocoder Mix" };
     }
 
     static float raw(const Value* p) { return p->load(std::memory_order_relaxed); }

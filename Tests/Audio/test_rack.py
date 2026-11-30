@@ -50,7 +50,8 @@ def main():
         bins = 2 * np.abs(np.fft.rfft(result[0, -SAMPLE_RATE:])) / SAMPLE_RATE
         return 20 * np.log10([bins[1000] / .25, bins[3000] / bins[1000], bins[5000] / bins[1000]])
 
-    soft, saturate = (saturation_metrics(mode) for mode in ('Soft', 'Saturate'))
+    soft, saturate, drive = (saturation_metrics(mode) for mode in ('Soft', 'Saturate', 'Drive'))
+    assert abs(drive[0]) < 1.0 and drive[1] > saturate[1] and drive[2] > saturate[2] + 4, drive
     assert np.max(np.abs(soft - [4.52, -20, -32.7])) < 4.5, soft
     assert np.max(np.abs(saturate - [1.6, -12.2, -24.4])) < 2.0, saturate
     assert np.array_equal(TWO_CHANNELS, render(saturation_active=True, saturation_drive_db=0))
@@ -79,7 +80,7 @@ def main():
         assert np.isfinite(wet).all() and wet.shape == audio.shape and not np.array_equal(audio, wet)
 
     print('Tape parity, transparent bypass/dry, two tremolo modes, saturation reference, reorder, state and rendering passed.')
-    print(f'Saturation at 14.4 dB, fundamental gain and 3rd/5th harmonics: Soft {soft.round(1)}, Saturate {saturate.round(1)}')
+    print(f'Saturation at 14.4 dB, fundamental gain and 3rd/5th harmonics: Soft {soft.round(1)}, Saturate {saturate.round(1)}, Drive {drive.round(1)}')
 
 
 if __name__ == '__main__':

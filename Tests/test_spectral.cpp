@@ -443,9 +443,9 @@ void v7SessionLoads()
     processor->getStateInformation(saved);
     auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
     check(xml != nullptr, "The saved state should be XML");
-    check(xml->getIntAttribute("stateVersion") == 8, "New sessions should be saved as state version 8");
+    check(xml->getIntAttribute("stateVersion") == 11, "New sessions should be saved as state version 11");
 
-    // A version 7 rack: tape, grain, then a second copy of tape (numbered from 11 then, from 12 now).
+    // A version 7 rack: tape, grain, then a second copy of tape (numbered from 11 then, from 15 now).
     constexpr uint64_t customRack = uint64_t { 1 } << 63;
     xml->setAttribute("stateVersion", 7);
     xml->setAttribute("cartridgeOrder", juce::String::toHexString(static_cast<juce::int64>(customRack | 2u | (12u << 5) | (13u << 10))));
@@ -457,10 +457,72 @@ void v7SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     check(restored != nullptr, "The restored state should be XML");
-    const auto order = static_cast<uint64_t>(restored->getStringAttribute("cartridgeOrder").getHexValue64());
-    const auto expected = customRack | 2u | (12u << 5) | (14u << 10);
-    check(order == expected, "A version 7 rack lost its cartridge numbering: "
-                                 + juce::String::toHexString(static_cast<juce::int64>(order)).toStdString());
+    const auto order = restored->getStringAttribute("cartridges");
+    check(order == "0,10,15", "A version 7 rack lost its cartridge numbering: " + order.toStdString());
+}
+
+// Version 8 and 9 racks (saved before the Convolution card, and before Resonator and Vocoder) numbered second copies
+// from 12 and 13; they now start at 15.
+void v8SessionLoads()
+{
+    for (const auto [version, copy] : { std::pair { 8, 12u }, std::pair { 9, 13u } })
+    {
+        std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        juce::MemoryBlock saved;
+        processor->getStateInformation(saved);
+        auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
+        constexpr uint64_t customRack = uint64_t { 1 } << 63;
+        xml->setAttribute("stateVersion", version);
+        // Tape, Spectral (11), then a second copy of tape.
+        xml->setAttribute("cartridgeOrder", juce::String::toHexString(static_cast<juce::int64>(customRack | 2u | (13u << 5) | ((copy + 2) << 10))));
+        juce::MemoryBlock old;
+        juce::AudioProcessor::copyXmlToBinary(*xml, old);
+        processor->setStateInformation(old.getData(), static_cast<int>(old.getSize()));
+        juce::MemoryBlock again;
+        processor->getStateInformation(again);
+        const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
+        const auto order = restored->getStringAttribute("cartridges");
+        check(order == "0,11,15", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
+                                      + order.toStdString());
+    }
+}
+
+// A custom rack can hold every card at once: 15 effects, two copies each. It comes back in the same order, and the
+// rack plays it. Duplicates, unknown instances and anything past the 30th slot are dropped on load.
+void thirtyCardRack()
+{
+    std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    juce::StringArray all;
+    for (int i = 29; i >= 0; --i)
+        all.add(juce::String(i));
+    juce::MemoryBlock saved;
+    processor->getStateInformation(saved);
+    auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
+    xml->setAttribute("cartridges", all.joinIntoString(",") + ",3,99,-7");
+    juce::MemoryBlock full;
+    juce::AudioProcessor::copyXmlToBinary(*xml, full);
+    processor->setStateInformation(full.getData(), static_cast<int>(full.getSize()));
+
+    juce::MemoryBlock again;
+    processor->getStateInformation(again);
+    const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
+    check(restored->getStringAttribute("cartridges") == all.joinIntoString(","),
+          "A 30-card rack did not come back as saved: " + restored->getStringAttribute("cartridges").toStdString());
+
+    processor->prepareToPlay(48000, 256);
+    juce::AudioBuffer<float> audio(2, 256);
+    juce::MidiBuffer midi;
+    juce::Random random(9);
+    for (int block = 0; block < 40; ++block)
+    {
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < 256; ++i)
+                audio.setSample(c, i, .2f * (random.nextFloat() * 2 - 1));
+        processor->processBlock(audio, midi);
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < 256; ++i)
+                check(std::isfinite(audio.getSample(c, i)), "A 30-card rack produced a bad sample");
+    }
 }
 
 void oldPresetLeavesSpectralOff(const char* presetPath)
@@ -591,6 +653,8 @@ int main(int argc, char** argv)
         rackProcessesSpectral();
         activeToggleNoPop();
         v7SessionLoads();
+        v8SessionLoads();
+        thirtyCardRack();
         factoryPresetsLoad();
         if (std::getenv("SPECTRAL_BENCH") != nullptr)
             benchmarkWorstSample();
