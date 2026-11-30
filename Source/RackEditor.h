@@ -64,6 +64,8 @@ public:
     // strength: 0 subtle, 1 normal, 2 wild.
     virtual void generate(int tag, uint32_t seed, int strength) = 0;
     virtual PresetIdentity presetIdentity() const = 0;
+    // Changes when a preset or host state replaces the rack, including an identical saved rack.
+    virtual uint64_t rackRevision() const = 0;
     virtual CartridgeOrder cartridges() const = 0;
     virtual bool insertCartridge(int type, int position) = 0;
     virtual void ejectCartridge(int position) = 0;

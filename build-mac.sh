@@ -33,7 +33,7 @@ cmake -S . -B "$BUILD_DIR" \
 JOBS="$(sysctl -n hw.ncpu)"
 echo "==> Budowanie (Release)"
 cmake --build "$BUILD_DIR" --config Release --parallel "$JOBS" \
-  --target MELTIT_Standalone MELTIT_VST3 MELTITTransportTest MELTITEditorTest
+  --target MELTIT_Standalone MELTIT_VST3 MELTITTransportTest MELTITEditorTest MELTITSpectralTest
 
 if [ "$SKIP_TESTS" = 0 ]; then
   echo "==> Testy"

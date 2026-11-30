@@ -98,6 +98,26 @@ target_compile_definitions(MELTIT PUBLIC
     JUCE_VST3_CAN_REPLACE_VST2=0)
 target_link_libraries(MELTIT PRIVATE MELTITArt MELTITPresets MELTITImpulses juce::juce_audio_processors juce::juce_audio_utils juce::juce_dsp)
 
+# Reverse-engineering hardening for Release builds: hide internal symbol names and
+# strip local/debug symbols from the macOS binaries so a disassembler doesn't get a
+# map of the implementation. No LTO here: it was bisected out after it broke the
+# transport bar's VFD flicker animation (Display::flicker in Source/RackEditor.cpp)
+# on a running build -- confirmed via A/B testing, not caught by the automated tests.
+set_target_properties(MELTIT PROPERTIES
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON)
+
+if(APPLE AND CMAKE_BUILD_TYPE STREQUAL "Release")
+    add_custom_command(TARGET MELTIT_VST3 POST_BUILD
+        COMMAND strip -x "$<TARGET_FILE:MELTIT_VST3>"
+        COMMAND codesign --force --sign - "$<TARGET_BUNDLE_DIR:MELTIT_VST3>"
+        VERBATIM)
+    add_custom_command(TARGET MELTIT_Standalone POST_BUILD
+        COMMAND strip "$<TARGET_FILE:MELTIT_Standalone>"
+        COMMAND codesign --force --sign - "$<TARGET_BUNDLE_DIR:MELTIT_Standalone>"
+        VERBATIM)
+endif()
+
 option(BUILD_TESTING "Build JUCE editor and transport tests" ON)
 if(BUILD_TESTING)
     enable_testing()

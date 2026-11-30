@@ -2916,7 +2916,12 @@ public:
             done();
     }
 
-    bool isLeaving() const { return leaving; }
+    // The animation may have ended while its async completion is still waiting in the message queue.
+    bool isLeaving() const { return leaving || onRemoved != nullptr; }
+
+    // Drops a pending exit without running it: the rack is about to be replaced wholesale (a preset was loaded), so
+    // finishing the eject afterwards would pull a cartridge out of the new rack.
+    void abandonExit() { onRemoved = nullptr; }
 
     // For Generate's deal: the dock falls into the rack empty and waits for its cartridge to be thrown in.
     void awaitCartridge()
@@ -5801,7 +5806,8 @@ private:
         float amount = 0;
         juce::Point<float> from, to;
         std::optional<juce::Point<float>> exit;
-        juce::Slider* knob = nullptr;
+        // Tracked, not raw: a cable is drawn up to a frame after its card was torn down (a preset, an eject).
+        juce::Component::SafePointer<juce::Slider> knob;
         juce::Rectangle<float> knobBounds;
         bool loose = false, docked = false, offscreen = false, lit = true;
         int stack = 0, shared = 1; // This plug's place among the plugs sharing its key, and how many share it.
@@ -6241,10 +6247,11 @@ private:
     // source can push it.
     void paintRing(juce::Graphics& g, const Cable& cable) const
     {
-        if (cable.offscreen || cable.knob == nullptr)
+        auto* const knob = cable.knob.getComponent();
+        if (cable.offscreen || knob == nullptr)
             return;
-        const auto rotary = cable.knob->getRotaryParameters();
-        const auto proportion = static_cast<float>(cable.knob->valueToProportionOfLength(cable.knob->getValue()));
+        const auto rotary = knob->getRotaryParameters();
+        const auto proportion = static_cast<float>(knob->valueToProportionOfLength(knob->getValue()));
         const auto start = rotary.startAngleRadians, end = rotary.endAngleRadians;
         const auto from = start + (end - start) * proportion;
         // An LFO or the sequencer swings both ways; the Macro and the envelope push one way from where the knob sits.
@@ -7236,6 +7243,9 @@ private:
         master.setActivity(activity);
         if (modWindow.isOpen())
             modWindow.drawer.update(activity);
+        const auto revision = model.rackRevision();
+        if (std::exchange(displayedRevision, revision) != revision)
+            cancelPendingExits();
         const auto current = model.cartridges();
         if (!dragging && order != current)
         {
@@ -7263,8 +7273,11 @@ private:
                         model.fadeOutCartridge(instance, true);
                     // Captures the model itself, not this surface: the completion may run from the slot's destructor.
                     // Cartridges are found by instance, since an earlier eject may have shifted their positions.
-                    safe->remove([&rackModel = model, index, instance]
+                    safe->remove([&rackModel = model, index, instance, revision = model.rackRevision()]
                     {
+                        // A host restore can replace the rack before the UI has a chance to cancel this exit.
+                        if (rackModel.rackRevision() != revision)
+                            return;
                         const auto current = rackModel.cartridges();
                         auto position = static_cast<int>(std::find(current.begin(), current.end(), instance) - current.begin());
                         if (instance < 0)
@@ -7753,8 +7766,26 @@ private:
             });
     }
 
+    // A preset replaces the whole rack, so exits still playing out in the old one must not run against it afterwards.
+    // The fade they started on the effects is undone, as a preset that keeps an effect must not find it silenced.
+    void cancelPendingExits()
+    {
+        for (const auto& slot : slots)
+        {
+            if (!slot->isLeaving())
+                continue;
+            slot->abandonExit();
+            if (slot->instance >= 0)
+                model.fadeOutCartridge(slot->instance, false);
+            // The half-gone slot would stay hidden if the new rack kept its cartridge, so force a rebuild.
+            order.fill(noCartridge);
+        }
+    }
+
     void loadFile(const juce::File& file)
     {
+        if (dealing)
+            return;
         if (model.loadPresetFile(file))
         {
             inspector.reset();
@@ -7768,6 +7799,8 @@ private:
 
     void loadFactory(int index)
     {
+        if (dealing)
+            return;
         selectedFile = juce::File{};
         preset.setButtonText({});
         inspector.reset();
@@ -7849,6 +7882,7 @@ private:
     ModDrawerWindow modWindow { state };
     std::unique_ptr<PatchCables> cables;
     PresetIdentity displayed;
+    uint64_t displayedRevision = 0;
     juce::File selectedFile;
     std::unique_ptr<juce::FileChooser> chooser;
     int target = -1, tag = 0, strength = 1, animatePosition = -1;
