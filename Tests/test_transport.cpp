@@ -11,6 +11,7 @@
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <thread>
 
 #if JUCE_WINDOWS
  #include <Windows.h>
@@ -449,6 +450,67 @@ void verifyConvolution()
         }
 }
 
+// The host plays the card on one thread while the editor changes its impulse on another (picking an IR, Size or
+// Decay, a preset, Generate). Doing so for a second must not corrupt anything; it once crashed Studio One.
+void verifyConvolutionChangedWhilePlaying()
+{
+    rack::Convolver convolver;
+    rack::ConvolverControls controls;
+    controls.mix = 1;
+    convolver.prepare(sampleRate, controls);
+    std::atomic<bool> playing { true };
+    std::thread audio([&]
+    {
+        juce::Random random(11);
+        while (playing.load())
+        {
+            std::array<float, 2> frame { random.nextFloat() - .5f, random.nextFloat() - .5f };
+            convolver.process(frame, 2, 1);
+            if (!std::isfinite(frame[0]))
+                throw std::runtime_error("Convolution went bad while its impulse changed");
+        }
+    });
+    const auto until = juce::Time::getMillisecondCounterHiRes() + 1500;
+    for (int change = 0; juce::Time::getMillisecondCounterHiRes() < until; ++change)
+    {
+        auto next = controls;
+        next.impulse = change % rack::ImpulseLibrary::count();
+        next.size = change % 2 == 0 ? .7f : 1.2f;
+        next.decay = .2f + .1f * static_cast<float>(change % 8);
+        convolver.refreshImpulse(next);
+    }
+    playing.store(false);
+    audio.join();
+
+    // A change made while playing is taken up between blocks: a long hall switched to a cupboard rings short.
+    rack::ConvolverControls hall;
+    hall.impulse = rack::ImpulseLibrary::indexOf("Hall Vast");
+    hall.mix = 1;
+    auto cupboard = hall;
+    cupboard.impulse = rack::ImpulseLibrary::indexOf("Room Cupboard");
+    rack::Convolver live;
+    live.prepare(sampleRate, hall);
+    live.refreshImpulse(cupboard);
+    const auto run = [&live](std::vector<float> signal)
+    {
+        for (auto& sample : signal)
+        {
+            std::array<float, 2> frame { sample, sample };
+            live.process(frame, 2, 1);
+            sample = frame[0];
+        }
+        return signal;
+    };
+    run(std::vector<float>(4800));
+    juce::Thread::sleep(400); // JUCE builds the new engine on its own thread
+    run(std::vector<float>(static_cast<size_t>(sampleRate / 2)));
+    std::vector<float> click(static_cast<size_t>(sampleRate * 2));
+    click[0] = 1;
+    const auto second = static_cast<size_t>(sampleRate);
+    if (energy(run(click), second, 2 * second) > .05 * energy(convolve(hall, click), second, 2 * second))
+        throw std::runtime_error("An impulse changed while playing was never taken up");
+}
+
 // In the rack, an inserted Convolution card adds one block of latency, reported to the host.
 void verifyConvolutionInRack()
 {
@@ -688,6 +750,7 @@ int main()
         verifyResamplerCharacter();
         verifyConvolution();
         verifyConvolutionInRack();
+        verifyConvolutionChangedWhilePlaying();
         verifyShape(playHead);
         verifyResonator();
         verifyVocoder();

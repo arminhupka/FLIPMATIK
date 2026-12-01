@@ -113,7 +113,8 @@ public:
             const juce::ScopedLock lock(loading);
             built = {};
             built.impulse = -1;
-            loadImpulse(controls);
+            // Audio is not running here, so the impulse goes straight into the engine (prepare below applies it).
+            loadImpulse(controls, true);
         }
         convolution.prepare({ sampleRate, static_cast<juce::uint32>(block), 2 });
         convolution.reset();
@@ -154,12 +155,12 @@ public:
         }
     }
 
-    // Message thread (or any thread but the audio one): builds and loads a new impulse when the impulse, Size or Decay
-    // changed since the last one. Returns whether it did.
+    // Message thread (or any thread but the audio one): builds a new impulse when the impulse, Size or Decay changed
+    // since the last one, and leaves it for the audio thread to load. Returns whether it built one.
     bool refreshImpulse(ConvolverControls controls)
     {
         const juce::ScopedLock lock(loading);
-        return loadImpulse(controls);
+        return loadImpulse(controls, false);
     }
 
     // Whether the card is in the signal path and adds its block of latency. A card that is not passes the input
@@ -236,6 +237,7 @@ public:
         if (++fill == block)
         {
             fill = 0;
+            takeHandedImpulse();
             if (resting)
             {
                 output.clear();
@@ -262,7 +264,23 @@ public:
 private:
     struct Filters { Biquad low, high; };
 
-    bool loadImpulse(ConvolverControls controls)
+    // juce::dsp::Convolution must not have its methods called from two threads at once: a new impulse is loaded from
+    // the audio thread, between blocks. The editor's thread builds it and leaves it here; handing it over moves the
+    // buffer, so the audio thread neither allocates nor waits (if the editor is mid-handover it tries next block).
+    void takeHandedImpulse()
+    {
+        if (!handoffLock.tryEnter())
+            return;
+        if (handoff.ready)
+        {
+            convolution.loadImpulseResponse(std::move(handoff.buffer), handoff.rate, juce::dsp::Convolution::Stereo::yes,
+                                            juce::dsp::Convolution::Trim::no, juce::dsp::Convolution::Normalise::yes);
+            handoff.ready = false;
+        }
+        handoffLock.exit();
+    }
+
+    bool loadImpulse(ConvolverControls controls, bool immediately)
     {
         const auto sampleRate = rate.load();
         const Shape shape { controls.impulse, controls.size, controls.decay, sampleRate };
@@ -316,10 +334,28 @@ private:
         }
         tail.store(picture.seconds);
 
-        convolution.loadImpulseResponse(std::move(impulse), sourceRate, juce::dsp::Convolution::Stereo::yes,
-                                        juce::dsp::Convolution::Trim::no, juce::dsp::Convolution::Normalise::yes);
+        if (immediately)
+        {
+            const juce::SpinLock::ScopedLockType hold(handoffLock);
+            handoff.ready = false;
+            convolution.loadImpulseResponse(std::move(impulse), sourceRate, juce::dsp::Convolution::Stereo::yes,
+                                            juce::dsp::Convolution::Trim::no, juce::dsp::Convolution::Normalise::yes);
+            return true;
+        }
+        // Replacing an impulse the audio thread has not taken yet frees that one here, off the audio thread.
+        const juce::SpinLock::ScopedLockType hold(handoffLock);
+        handoff.buffer = std::move(impulse);
+        handoff.rate = sourceRate;
+        handoff.ready = true;
         return true;
     }
+
+    struct Handoff
+    {
+        juce::AudioBuffer<float> buffer;
+        double rate = 48000;
+        bool ready = false;
+    };
 
     struct Shape
     {
@@ -331,6 +367,8 @@ private:
 
     juce::dsp::Convolution convolution;
     juce::CriticalSection loading;
+    juce::SpinLock handoffLock;
+    Handoff handoff;
     Shape built;
     std::atomic<double> rate { 48000.0 };
     std::atomic<float> tail { 0.0f };
