@@ -20,11 +20,11 @@
       "configurePreset": "windows-x64",
       "configuration": "Release",
       "targets": [
-        "MELTIT_Standalone",
-        "MELTIT_VST3",
-        "MELTITTransportTest",
-        "MELTITEditorTest",
-        "MELTITSpectralTest"
+        "FLIPMATIK_Standalone",
+        "FLIPMATIK_VST3",
+        "FLIPMATIKTransportTest",
+        "FLIPMATIKEditorTest",
+        "FLIPMATIKSpectralTest"
       ]
     }
   ],

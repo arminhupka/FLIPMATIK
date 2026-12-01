@@ -5,7 +5,7 @@ Usage (needs numpy, scipy, soundfile):
 
 Each impulse listed in names.csv is read from its stereo .wir file (Waves IR: 40-byte header, then float32 frames),
 resampled from 96 kHz to 48 kHz, trimmed where its tail falls 90 dB under its peak, normalised and stored as 16-bit
-FLAC under its MELTIT name. The pack is then scrambled with a keystream (same key and generator as
+FLAC under its FLIPMATIK name. The pack is then scrambled with a keystream (same key and generator as
 Source/ImpulsePack.cpp) so the impulses cannot be lifted out of the plug-in as plain audio files. This is
 obfuscation, not strong encryption: the key ships inside the plug-in.
 

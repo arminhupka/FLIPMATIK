@@ -1,18 +1,30 @@
 #pragma once
 
 #include <juce_core/juce_core.h>
-#include "MeltitPresets.h"
+#include "FlipmatikPresets.h"
 
 namespace rack
 {
-// %APPDATA%/Producersources/MELTIT (~/Library/Application Support/Producersources/MELTIT on macOS).
+// %APPDATA%/Producersources/FLIPMATIK (~/Library/Application Support/Producersources/FLIPMATIK on macOS).
+// The plug-in was called MELTIT before: the first time FLIPMATIK runs, the MELTIT folder (with the presets the user
+// saved there) moves to the new name, or is copied when it cannot be moved.
 inline juce::File dataDirectory()
 {
     auto base = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
    #if JUCE_MAC
     base = base.getChildFile("Application Support");
    #endif
-    return base.getChildFile("Producersources").getChildFile("MELTIT");
+    const auto vendor = base.getChildFile("Producersources");
+    const auto current = vendor.getChildFile("FLIPMATIK");
+    static const bool moved = [&]
+    {
+        const auto previous = vendor.getChildFile("MELTIT");
+        if (current.exists() || !previous.isDirectory())
+            return false;
+        return previous.moveFileTo(current) || previous.copyDirectoryTo(current);
+    }();
+    juce::ignoreUnused(moved);
+    return current;
 }
 
 // The preset library in the data directory. The presets are built into the plug-in; whenever the folder is
@@ -25,7 +37,7 @@ inline juce::File presetLibraryDirectory()
         const auto target = root.getChildFile("Presets");
         if (target.findChildFiles(juce::File::findFiles, true, "*.vstpreset").isEmpty())
         {
-            juce::MemoryInputStream stream(MeltitPresets::MeltitPresets_zip, MeltitPresets::MeltitPresets_zipSize, false);
+            juce::MemoryInputStream stream(FlipmatikPresets::FlipmatikPresets_zip, FlipmatikPresets::FlipmatikPresets_zipSize, false);
             juce::ZipFile zip(stream);
             // Unpack beside the target and move it into place, so an interrupted run (a host closing while
             // the library is written) never leaves a half-filled folder that would pass for a complete one.

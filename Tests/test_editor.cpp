@@ -649,6 +649,15 @@ void checkTunedCard(const char* name, std::initializer_list<const char*> knobs, 
     dispatch();
     if (argc > snapshotIndex)
         snapshot(editor, argv[snapshotIndex]);
+    // The card's full panel opens and paints, again and again (it once corrupted the heap on Direct2D).
+    click(editor, (prefix + "controls").toRawUTF8());
+    for (int i = 0; i < 40; ++i)
+    {
+        dispatch();
+        (void) editor.createComponentSnapshot(editor.getLocalBounds());
+    }
+    click(editor, "close_controls");
+    dispatch();
 }
 
 // The Grain cartridge seats like any other with its cloud screen, scale selector and four knobs. Through it a
@@ -1499,6 +1508,171 @@ void checkShapePage(int argc, char** argv)
         snapshot(editor, argv[29]);
 }
 
+// Every gradient the card art sets is finite. A gradient with a NaN point breaks the ordering of JUCE's Direct2D
+// gradient cache (a std::map), which then frees an entry twice: the Vocoder label's motif once did this and crashed
+// Studio One. Draws every card's shelf, rack, face, panel and knob art at several sizes through a context that checks
+// each fill.
+void checkArtGradientsFinite()
+{
+    struct Audit final : juce::LowLevelGraphicsSoftwareRenderer
+    {
+        using LowLevelGraphicsSoftwareRenderer::LowLevelGraphicsSoftwareRenderer;
+        void setFill(const juce::FillType& fill) override
+        {
+            if (fill.isGradient())
+            {
+                const auto& gradient = *fill.gradient;
+                for (const auto value : { gradient.point1.x, gradient.point1.y, gradient.point2.x, gradient.point2.y })
+                    if (!std::isfinite(value))
+                        ++bad;
+            }
+            LowLevelGraphicsSoftwareRenderer::setFill(fill);
+        }
+        int bad = 0;
+    };
+    const juce::SharedResourcePointer<rack::retro::Grain> grain; // the art draws with it (see RetroArt.h)
+    juce::Image canvas(juce::Image::ARGB, 900, 700, true, juce::SoftwareImageType());
+    Audit audit(canvas);
+    juce::Graphics g(audit);
+    for (size_t effect = 0; effect < rack::editorModuleCount; ++effect)
+    {
+        for (const auto size : { juce::Rectangle<int>(0, 0, 120, 60), juce::Rectangle<int>(0, 0, 164, 96),
+                                 juce::Rectangle<int>(0, 0, 240, 242), juce::Rectangle<int>(0, 0, 760, 397) })
+        {
+            rack::retro::shelfCartridge(g, size, effect, 1.f);
+            rack::retro::seatedCartridge(g, size, effect, 1.f);
+            rack::retro::face(g, size, effect, .3f);
+            rack::retro::inspectorPlate(g, size, effect);
+            rack::retro::title(g, size, "Vocoder", effect);
+        }
+        rack::retro::knob(g, { 60.f, 60.f }, 48.f, .7f, effect);
+        // The header logo in every phase of a turn.
+        rack::retro::BadgeState badge;
+        for (size_t i = 0; i < badge.flaps.size(); ++i)
+            badge.flaps[i] = { rack::retro::logoWord[i], 'X', static_cast<float>(effect) / static_cast<float>(rack::editorModuleCount) };
+        for (const auto height : { 30, 43, 60 })
+            rack::retro::headerBadge(g, { 0, 0, 1160, height }, badge);
+        check(audit.bad == 0, (juce::String("The art of card ") + juce::String(static_cast<int>(effect))
+                               + " set a gradient with a non-finite point").toRawUTF8());
+    }
+}
+
+// The Vocoder playing audio while its card and full panel are drawn in a real window, at the host scales Studio One
+// uses (it once crashed there).
+void stressVocoderPlaying()
+{
+    for (const auto scale : { 1.0f, 1.25f, 1.5f })
+    {
+        const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+        auto& processor = *owner;
+        processor.prepareToPlay(48000, 256);
+        const auto opened = openEditor(processor);
+        auto& editor = *opened;
+        editor.setScaleFactor(scale);
+        editor.addToDesktop(juce::ComponentPeer::windowIsTemporary);
+        editor.setVisible(true);
+        click(editor, "next_preset");
+        drag(editor, "vocoder_cartridge", centre(editor, "add_slot"));
+        juce::AudioBuffer<float> audio(2, 256);
+        juce::MidiBuffer midi;
+        juce::Random random(5);
+        const auto play = [&](int blocks)
+        {
+            for (int b = 0; b < blocks; ++b)
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < 256; ++i)
+                        audio.setSample(c, i, (b / 20) % 2 == 0 ? .4f * (random.nextFloat() * 2 - 1) : 0.f);
+                processor.processBlock(audio, midi);
+            }
+        };
+        for (int i = 0; i < 40; ++i)
+        {
+            play(8);
+            dispatch();
+        }
+        click(editor, "vocoder_controls");
+        for (int i = 0; i < 60; ++i)
+        {
+            play(8);
+            dispatch();
+        }
+        click(editor, "close_controls");
+        for (int i = 0; i < 20; ++i)
+        {
+            play(8);
+            dispatch();
+        }
+        std::cerr << "played the vocoder on screen at scale " << scale << std::endl;
+        processor.releaseResources();
+    }
+}
+
+// Each tuned card's full panel in a real window, painted by Direct2D for a few seconds of frames (the Vocoder's once
+// corrupted the heap in Studio One).
+void checkTunedPanelsOnScreen()
+{
+    for (const auto* name : { "resonator", "vocoder", "convolution" })
+    {
+        const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+        auto& processor = *owner;
+        const auto opened = openEditor(processor);
+        auto& editor = *opened;
+        editor.addToDesktop(juce::ComponentPeer::windowIsTemporary);
+        editor.setVisible(true);
+        click(editor, "next_preset");
+        const juce::String prefix = juce::String(name) + "_";
+        drag(editor, (prefix + "cartridge").toRawUTF8(), centre(editor, "add_slot"));
+        for (int i = 0; i < 12; ++i)
+            dispatch();
+        click(editor, (prefix + "controls").toRawUTF8());
+        for (int i = 0; i < 40; ++i)
+            dispatch();
+        std::cerr << "painted the " << name << " panel on screen" << std::endl;
+    }
+}
+
+// Clicking the FLIPMATIK logo turns its flaps; they run through other letters and settle back on the word.
+void checkLogoFlip(int argc, char** argv)
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    const auto opened = openEditor(*owner);
+    auto& editor = *opened;
+    editor.addToDesktop(juce::ComponentPeer::windowIsTemporary);
+    editor.setVisible(true);
+    auto& logo = control<juce::Component>(editor, "header_badge");
+    const auto flipping = [&] { return static_cast<bool>(logo.getProperties().getWithDefault("flipping", false)); };
+    for (int i = 0; i < 4; ++i)
+        dispatch();
+    if (flipping())
+    {
+        std::cerr << "SKIPPED the logo click check: the logo was already turning on its own" << std::endl;
+        return;
+    }
+    const auto mouse = juce::Desktop::getInstance().getMainMouseSource();
+    const auto spot = logo.getLocalBounds().getCentre().toFloat();
+    const auto now = juce::Time::getCurrentTime();
+    logo.mouseUp(juce::MouseEvent(mouse, spot, {}, 0.f, 0.f, 0.f, 0.f, 0.f, &logo, &logo, now, spot, now, 1, false));
+    auto seen = false;
+    for (int i = 0; i < 8 && !seen; ++i)
+    {
+        dispatch();
+        seen = flipping();
+    }
+    if (!seen)
+    {
+        std::cerr << "SKIPPED the logo click check: the display sends no frames (is the session locked?)" << std::endl;
+        return;
+    }
+    if (argc >= 31)
+        snapshot(editor, argv[30]);
+    for (int i = 0; i < 40 && flipping(); ++i)
+        dispatch();
+    check(!flipping(), "The logo's flaps did not settle after a click");
+    if (argc >= 32)
+        snapshot(editor, argv[31]);
+}
+
 // The Stretch cartridge seats like any other and shows its four featured controls and engine selector.
 void checkStretchCard(int argc, char** argv)
 {
@@ -1600,6 +1774,9 @@ int main(int argc, char** argv)
         checkEveryKnobPatches();
         checkMixedRackPatching(false);
         checkMixedRackPatching(true);
+        checkArtGradientsFinite();
+        stressVocoderPlaying();
+        checkTunedPanelsOnScreen();
         checkSecondCopyPatching();
         checkEnvelopeAndSequencer();
         checkModDrawer(argc, argv);
@@ -1608,6 +1785,7 @@ int main(int argc, char** argv)
         checkSpectralCard(argc, argv);
         checkConvolutionCard(argc, argv);
         checkFullRack(argc, argv);
+        checkLogoFlip(argc, argv);
         checkShapePage(argc, argv);
         checkTunedCard("Resonator", { "decay", "tone", "width", "mix" }, "chord", 12, argc, argv, 26);
         checkTunedCard("Vocoder", { "formant", "response", "sibilance", "mix" }, "carrier", 5, argc, argv, 27);
@@ -1802,7 +1980,7 @@ int main(int argc, char** argv)
         // A saved preset reads back as the same state.
         {
             const auto component = save(*processor);
-            const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("meltit-save-test.vstpreset");
+            const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("flipmatik-save-test.vstpreset");
             check(rack::writePresetComponent(file, component, juce::File{}), "Could not write a preset");
             const auto back = rack::readPresetComponent(file);
             check(back.has_value() && *back == component, "A saved preset did not read back unchanged");

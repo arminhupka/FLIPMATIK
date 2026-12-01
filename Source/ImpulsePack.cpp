@@ -1,6 +1,6 @@
 #include "ImpulsePack.h"
 
-#include "MeltitImpulses.h"
+#include "FlipmatikImpulses.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -56,7 +56,7 @@ bool readValue(const std::vector<juce::uint8>& bytes, size_t& at, T& value)
 Pack load()
 {
     Pack pack;
-    pack.bytes = unscramble(MeltitImpulses::impulses_pack, static_cast<size_t>(MeltitImpulses::impulses_packSize));
+    pack.bytes = unscramble(FlipmatikImpulses::impulses_pack, static_cast<size_t>(FlipmatikImpulses::impulses_packSize));
     const auto& bytes = pack.bytes;
     if (bytes.size() < 12 || std::memcmp(bytes.data(), "MLIR", 4) != 0)
         return {};

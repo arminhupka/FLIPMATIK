@@ -792,7 +792,7 @@ public:
 
     bool hasEditor() const override { return true; }
     juce::AudioProcessorEditor* createEditor() override { return rack::makeCartridgeEditor(*this, state, *this); }
-    const juce::String getName() const override { return "MELTIT"; }
+    const juce::String getName() const override { return "FLIPMATIK"; }
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override

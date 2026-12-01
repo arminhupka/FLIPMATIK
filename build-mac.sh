@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Buduje MELTIT (Standalone + VST3) na macOS (universal: arm64 + x86_64)
+# Buduje FLIPMATIK (Standalone + VST3) na macOS (universal: arm64 + x86_64)
 # i kopiuje gotowe pliki do dist/mac.
 # Uzycie:  ./build-mac.sh [--skip-tests] [--clean]
 set -euo pipefail
@@ -33,29 +33,29 @@ cmake -S . -B "$BUILD_DIR" \
 JOBS="$(sysctl -n hw.ncpu)"
 echo "==> Budowanie (Release)"
 cmake --build "$BUILD_DIR" --config Release --parallel "$JOBS" \
-  --target MELTIT_Standalone MELTIT_VST3 MELTITTransportTest MELTITEditorTest MELTITSpectralTest
+  --target FLIPMATIK_Standalone FLIPMATIK_VST3 FLIPMATIKTransportTest FLIPMATIKEditorTest FLIPMATIKSpectralTest
 
 if [ "$SKIP_TESTS" = 0 ]; then
   echo "==> Testy"
   ctest --test-dir "$BUILD_DIR" -C Release --output-on-failure
 fi
 
-ART="$BUILD_DIR/MELTIT_artefacts/Release"
-APP="$ART/Standalone/MELTIT.app"
-VST3="$ART/VST3/MELTIT.vst3"
+ART="$BUILD_DIR/FLIPMATIK_artefacts/Release"
+APP="$ART/Standalone/FLIPMATIK.app"
+VST3="$ART/VST3/FLIPMATIK.vst3"
 [ -d "$APP" ]  || { echo "Brak po buildzie: $APP" >&2; exit 1; }
 [ -d "$VST3" ] || { echo "Brak po buildzie: $VST3" >&2; exit 1; }
 
 rm -rf "$OUT"
 mkdir -p "$OUT/Standalone" "$OUT/VST3"
 # ditto zachowuje atrybuty i symlinki bundli
-ditto "$APP" "$OUT/Standalone/MELTIT.app"
-ditto "$VST3" "$OUT/VST3/MELTIT.vst3"
+ditto "$APP" "$OUT/Standalone/FLIPMATIK.app"
+ditto "$VST3" "$OUT/VST3/FLIPMATIK.vst3"
 cp Assets/Fonts/*.txt "$OUT/" 2>/dev/null || true
 
 # Podpis ad-hoc (lokalne uruchamianie; do dystrybucji uzyj Developer ID + notaryzacji)
-codesign --force --deep --sign - "$OUT/Standalone/MELTIT.app"
-codesign --force --deep --sign - "$OUT/VST3/MELTIT.vst3"
+codesign --force --deep --sign - "$OUT/Standalone/FLIPMATIK.app"
+codesign --force --deep --sign - "$OUT/VST3/FLIPMATIK.vst3"
 
 echo
 echo "Gotowe: $OUT"

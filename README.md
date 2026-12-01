@@ -1,6 +1,6 @@
-# MELTIT FX Plugin
+# FLIPMATIK FX Plugin
 
-MELTIT w formacie Standalone i VST3 (vendor: Producersources). Presety są wbudowane we wtyczkę; przy pierwszym uruchomieniu, gdy folderu nie ma lub jest pusty, rozpakowują się do `%APPDATA%\Producersources\MELTIT\Presets` (macOS: `~/Library/Application Support/Producersources/MELTIT/Presets`). Zależności JUCE 9.0.2 i Signalsmith są dostępne lokalnie w `ThirdParty/`.
+FLIPMATIK w formacie Standalone i VST3 (vendor: Producersources). Presety są wbudowane we wtyczkę; przy pierwszym uruchomieniu, gdy folderu nie ma lub jest pusty, rozpakowują się do `%APPDATA%\Producersources\FLIPMATIK\Presets` (macOS: `~/Library/Application Support/Producersources/FLIPMATIK/Presets`). Zależności JUCE 9.0.2 i Signalsmith są dostępne lokalnie w `ThirdParty/`.
 
 ## Budowanie na Windows
 
@@ -16,12 +16,12 @@ ctest --preset windows-release
 
 ```powershell
 cmake --preset windows-x64
-cmake --build build/windows-x64 --config Release --target MELTIT_Standalone
-& "./build/windows-x64/MELTIT_artefacts/Release/Standalone/MELTIT.exe"
+cmake --build build/windows-x64 --config Release --target FLIPMATIK_Standalone
+& "./build/windows-x64/FLIPMATIK_artefacts/Release/Standalone/FLIPMATIK.exe"
 ```
 
 
-CMake generuje projekt Visual Studio w `build/windows-x64/`. Pakiet VST3 trafia do `build/windows-x64/MELTIT_artefacts/Release/VST3/`.
+CMake generuje projekt Visual Studio w `build/windows-x64/`. Pakiet VST3 trafia do `build/windows-x64/FLIPMATIK_artefacts/Release/VST3/`.
 
 ## Katalogi
 

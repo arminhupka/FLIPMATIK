@@ -1,3 +1,4 @@
+#include <optional>
 #include "RetroArt.h"
 #include "CartridgeArt.h"
 
@@ -672,8 +673,10 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
             for (int i = 0; i < count; ++i)
             {
                 const auto u = static_cast<float>(i) / (count - 1);
-                const auto shape = .25f + .65f * std::pow(std::sin(juce::MathConstants<float>::pi * (.15f + .85f * u)), 1.5f)
-                                 * (.7f + .3f * std::cos(9.f * u));
+                // sin(pi) comes out a hair below zero in float, and a negative number to the power 1.5 is NaN; a NaN
+                // gradient corrupts JUCE's Direct2D gradient cache (it crashed Studio One), so the sine is kept >= 0.
+                const auto arch = std::max(0.f, std::sin(juce::MathConstants<float>::pi * (.15f + .85f * u)));
+                const auto shape = .25f + .65f * std::pow(arch, 1.5f) * (.7f + .3f * std::cos(9.f * u));
                 const auto height = a.getHeight() * .8f * shape;
                 const AreaF bar(a.getX() + a.getWidth() * (.06f + .88f * u) - a.getWidth() * .02f, a.getCentreY() - height * .5f,
                                 a.getWidth() * .04f, height);
@@ -827,165 +830,139 @@ void deck(juce::Graphics& g, Area area)
 
 namespace
 {
-// The MELTIT badge: a glowing oval CRT tube in the header's left corner.
-AreaF logoOval(Area area)
+// The FLIPMATIK split-flap display in the header's left corner, sized from the header's height: a bezel with a
+// screw at each end around a dark window holding one flap unit per letter.
+struct FlapLayout
+{
+    AreaF device, window;
+    std::array<AreaF, logoWord.size()> flaps;
+    float u = 1;
+};
+
+FlapLayout flapLayout(Area area)
 {
     const auto bounds = area.toFloat();
-    const auto scale = bounds.getWidth() / 1160.f;
-    const auto height = bounds.getHeight() - 4.f;
-    return { bounds.getX() + 100 * scale, bounds.getCentreY() - height * .5f, height * 2.9f, height };
+    const auto height = bounds.getHeight() - 6.f;
+    FlapLayout layout;
+    const auto u = layout.u = height / 11.4f;
+    const auto flapWidth = 5.2f * u, flapHeight = 7.8f * u, gap = .45f * u;
+    const auto count = static_cast<float>(logoWord.size());
+    const auto windowWidth = count * flapWidth + (count - 1.f) * gap + 1.2f * u;
+    layout.device = { bounds.getX() + 12.f, bounds.getCentreY() - height * .5f, windowWidth + 3.2f * u, height };
+    layout.window = layout.device.reduced(1.6f * u, 1.2f * u);
+    for (size_t i = 0; i < layout.flaps.size(); ++i)
+        layout.flaps[i] = { layout.window.getX() + .6f * u + static_cast<float>(i) * (flapWidth + gap),
+                            layout.window.getY() + .6f * u, flapWidth, flapHeight };
+    return layout;
 }
 
-// The wordmark set in the heading font, then bent so every letter fills the oval from top to bottom.
-Path logoPath(AreaF oval)
+// A character's outline at cap height 1, centred on (0, 0) across and on the cap height up and down, so every
+// letter sits on the same line. Built once per character in the heading font and scaled for each flap.
+const Path& flapGlyph(char c)
 {
-    juce::GlyphArrangement glyphs;
-    glyphs.addFittedText(headingFont(100.f), "MELTIT", 0, 0, 1000, 100, juce::Justification::centred, 1, 1.f);
-    Path text;
-    glyphs.createPath(text);
-    const auto source = text.getBounds();
-    const auto centre = oval.getCentre();
-    const auto rx = oval.getWidth() * .5f, ry = oval.getHeight() * .5f;
-    const auto warp = [&](float x, float y)
+    static std::array<std::optional<Path>, 128> cache;
+    const auto index = static_cast<size_t>(static_cast<unsigned char>(c) & 127u);
+    auto& slot = cache[index];
+    if (!slot)
     {
-        const auto u = (x - source.getX()) / source.getWidth();
-        const auto v = (y - source.getY()) / source.getHeight();
-        const auto px = oval.getX() + oval.getWidth() * (.07f + .86f * u);
-        const auto nx = juce::jlimit(-1.f, 1.f, (px - centre.x) / rx);
-        const auto half = ry * std::sqrt(1.f - nx * nx) * .93f;
-        return Point(px, centre.y - half + 2 * half * v);
-    };
-
-    Path bent;
-    for (juce::PathFlatteningIterator it(text, {}, .05f); it.next();)
-    {
-        if (it.subPathIndex == 0)
-            bent.startNewSubPath(warp(it.x1, it.y1));
-        // Long straight edges are split so they follow the curve too.
-        const auto steps = juce::jmax(1, juce::roundToInt(Point(it.x1, it.y1).getDistanceFrom({ it.x2, it.y2 }) / 2.f));
-        for (int i = 1; i <= steps; ++i)
+        const auto outline = [](const juce::String& text)
         {
-            const auto t = (float) i / (float) steps;
-            bent.lineTo(warp(it.x1 + (it.x2 - it.x1) * t, it.y1 + (it.y2 - it.y1) * t));
+            juce::GlyphArrangement glyphs;
+            glyphs.addLineOfText(headingFont(100.f), text, 0, 0);
+            Path path;
+            glyphs.createPath(path);
+            return path;
+        };
+        static const auto cap = outline("H").getBounds();
+        Path path = outline(juce::String::charToString(static_cast<juce::juce_wchar>(index)));
+        const auto box = path.getBounds();
+        path.applyTransform(juce::AffineTransform::translation(-box.getCentreX(), -cap.getCentreY()).scaled(1.f / cap.getHeight()));
+        slot = std::move(path);
+    }
+    return *slot;
+}
+
+// One half of a flap (the top or the bottom leaf), squashed towards the split while it turns and shaded as it
+// faces away from the light.
+void flapLeaf(juce::Graphics& g, AreaF flap, bool top, char c, Colour ink, float squash, float shade)
+{
+    if (squash < .02f)
+        return;
+    const auto split = flap.getCentreY();
+    const auto half = top ? flap.withBottom(split) : flap.withTop(split);
+    const auto radius = flap.getWidth() * .09f;
+    juce::Graphics::ScopedSaveState state(g);
+    g.addTransform(juce::AffineTransform::scale(1.f, squash, flap.getCentreX(), split));
+    Path leaf;
+    leaf.addRoundedRectangle(half.getX(), half.getY(), half.getWidth(), half.getHeight(), radius, radius, top, top, !top, !top);
+    g.setGradientFill(ColourGradient(top ? Colour(0xff3d4045) : Colour(0xff232528), 0, half.getY(),
+                                     top ? Colour(0xff2a2c30) : Colour(0xff151618), 0, half.getBottom(), false));
+    g.fillPath(leaf);
+    g.reduceClipRegion(leaf);
+    const auto capHeight = flap.getHeight() * .54f;
+    g.setColour(ink);
+    g.fillPath(flapGlyph(c), juce::AffineTransform::scale(capHeight).translated(flap.getCentreX(), split));
+    if (top)
+    {
+        // The light from above catches the upper leaf's top edge.
+        g.setGradientFill(ColourGradient(Colours::white.withAlpha(.09f), 0, half.getY(), Colours::white.withAlpha(0.f), 0,
+                                         half.getY() + half.getHeight() * .5f, false));
+        g.fillPath(leaf);
+    }
+    if (shade > 0.f)
+    {
+        g.setColour(Colours::black.withAlpha(juce::jlimit(0.f, 1.f, shade)));
+        g.fillPath(leaf);
+    }
+}
+
+void flapUnit(juce::Graphics& g, AreaF flap, const FlapState& state, size_t index)
+{
+    const auto ink = [index](char c) { return index == logoAccent && c == logoWord[logoAccent] ? Colour(0xffff6a2b) : Colour(0xfff3ecd9); };
+    // The edges of the flaps stacked underneath, peeking out below.
+    const auto stack = AreaF(flap.getX() + flap.getWidth() * .05f, flap.getBottom(), flap.getWidth() * .9f, flap.getHeight() * .035f);
+    for (int k = 0; k < 3; ++k)
+    {
+        g.setColour((k % 2 == 0 ? Colour(0xff2a2c30) : Colour(0xff0e0f10)));
+        g.fillRect(stack.withHeight(stack.getHeight() / 3.f).translated(0, stack.getHeight() * static_cast<float>(k) / 3.f));
+    }
+
+    const auto turning = state.progress > 0.f;
+    flapLeaf(g, flap, true, turning ? state.next : state.shown, ink(turning ? state.next : state.shown), 1.f, 0.f);
+    flapLeaf(g, flap, false, state.shown, ink(state.shown), 1.f, 0.f);
+    if (turning)
+    {
+        // The old top leaf falls, quicker and darker as it goes; then the new bottom leaf swings down and lands.
+        if (state.progress < .5f)
+        {
+            const auto fall = juce::square(state.progress / .5f);
+            flapLeaf(g, flap, true, state.shown, ink(state.shown), 1.f - fall, fall * .7f);
         }
-        if (it.closesSubPath)
-            bent.closeSubPath();
-    }
-    bent.setUsingNonZeroWinding(text.isUsingNonZeroWinding());
-    return bent;
-}
-}
-
-namespace
-{
-juce::Image blurred(const juce::Image& source, int shrink, float radius)
-{
-    juce::Image small(juce::Image::ARGB, juce::jmax(1, source.getWidth() / shrink), juce::jmax(1, source.getHeight() / shrink), true, juce::SoftwareImageType());
-    {
-        juce::Graphics s(small);
-        s.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
-        s.drawImage(source, small.getBounds().toFloat());
-    }
-    juce::Image soft(juce::Image::ARGB, small.getWidth(), small.getHeight(), true, juce::SoftwareImageType());
-    juce::ImageConvolutionKernel kernel(2 * juce::roundToInt(radius * 1.5f) + 1);
-    kernel.createGaussianBlur(radius);
-    kernel.applyToImage(soft, small, small.getBounds());
-    juce::Image full(juce::Image::ARGB, source.getWidth(), source.getHeight(), true, juce::SoftwareImageType());
-    juce::Graphics f(full);
-    f.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
-    f.drawImage(soft, full.getBounds().toFloat());
-    return full;
-}
-
-// MELTIT as a picture on a cathode-ray tube: the signal is softened like a scanning beam, broken up by an
-// aperture grille of red, green and blue phosphor columns and faint scanlines, then left to bloom through the
-// dark gaps where it is brightest, all behind curved glass.
-juce::Image crtLogo(float tubeWidth, float tubeHeight, float margin)
-{
-    const AreaF tube(margin, margin, tubeWidth, tubeHeight);
-    const auto width = juce::roundToInt(tubeWidth + 2 * margin), height = juce::roundToInt(tubeHeight + 2 * margin);
-    const auto centre = tube.getCentre();
-    const auto text = logoPath(tube);
-
-    juce::Image signal(juce::Image::ARGB, width, height, true, juce::SoftwareImageType());
-    {
-        juce::Graphics p(signal);
-        p.setColour(Colours::black);
-        p.fillEllipse(tube);
-        ColourGradient core(Colour(0xfffff3a0), centre.x, centre.y,
-                            Colour(0xffff9a10).withAlpha(0.f), centre.x + tubeHeight * .6f, centre.y, true);
-        core.addColour(.35, Colour(0xffffd830));
-        core.addColour(.75, Colour(0xffffa818).withAlpha(.6f));
-        p.setGradientFill(core);
-        p.fillEllipse(tube.withSizeKeepingCentre(tubeHeight * 1.25f, tubeHeight * .9f));
-
-        // A black keyline keeps each letter apart from the core and its neighbours.
-        p.setColour(Colours::black);
-        p.strokePath(text, juce::PathStrokeType(tubeHeight * .06f, juce::PathStrokeType::curved));
-        p.setColour(Colour(0xffff5a12));
-        p.fillPath(text);
+        else
+        {
+            const auto k = (state.progress - .5f) / .5f;
+            const auto land = 1.f - juce::square(1.f - k);
+            flapLeaf(g, flap, false, state.next, ink(state.next), land, (1.f - land) * .6f);
+        }
     }
 
-    const auto beam = blurred(signal, 2, .8f);
-    const auto bloom = blurred(signal, 4, 2.5f);
-
-    juce::Image screen(juce::Image::ARGB, width, height, true, juce::SoftwareImageType());
-    {
-        const juce::Image::BitmapData out(screen, juce::Image::BitmapData::writeOnly);
-        const juce::Image::BitmapData in(beam, juce::Image::BitmapData::readOnly);
-        const juce::Image::BitmapData halo(bloom, juce::Image::BitmapData::readOnly);
-        const auto grille = tubeHeight / 17.f;
-        const auto scan = tubeHeight / 24.f;
-        const auto rx = tubeWidth * .5f, ry = tubeHeight * .5f;
-        for (int y = 0; y < height; ++y)
-            for (int x = 0; x < width; ++x)
-            {
-                const auto px = (float) x + .5f, py = (float) y + .5f;
-                const auto nx = (px - centre.x) / rx, ny = (py - centre.y) / ry;
-                const auto r2 = nx * nx + ny * ny;
-                const auto glow = halo.getPixelColour(x, y);
-                if (r2 > 1.f)
-                {
-                    // Light spilling past the glass onto the panel.
-                    const auto fade = juce::jlimit(0.f, 1.f, 1.f - (std::sqrt(r2) - 1.f) * 2.2f);
-                    out.setPixelColour(x, y, Colour(0xffff6a1c).withAlpha(glow.getBrightness() * .4f * fade));
-                    continue;
-                }
-                const auto colour = in.getPixelColour(x, y);
-                const auto column = std::fmod(px, grille) / grille;
-                const auto phosphor = (int) (column * 3.f);
-                const auto edge = std::abs(std::fmod(column * 3.f, 1.f) - .5f) * 2.f;
-                const auto shape = 1.f - .55f * edge * edge;
-                const auto line = .72f + .28f * std::sin(py / scan * twoPi) * .5f + .14f;
-                const float gain[3] { phosphor == 0 ? 1.f : .5f, phosphor == 1 ? 1.f : .5f, phosphor == 2 ? 1.f : .5f };
-                const auto vignette = 1.f - .55f * std::pow(r2, 2.f);
-                // Only the brightest light blooms across the grille's dark gaps.
-                const auto lit = [&](float c, float g, float h)
-                { return juce::jlimit(0.f, 1.f, (c * g * shape * line * 1.85f + juce::jmax(0.f, h - .3f) * .6f) * vignette + .02f); };
-                out.setPixelColour(x, y, Colour::fromFloatRGBA(lit(colour.getFloatRed(), gain[0], glow.getFloatRed()),
-                                                               lit(colour.getFloatGreen(), gain[1], glow.getFloatGreen()),
-                                                               lit(colour.getFloatBlue(), gain[2], glow.getFloatBlue()), 1.f));
-            }
-    }
-
-    juce::Graphics c(screen);
-    // Curved glass: the lamp's reflection at top-left, a soft rim shadow, and the dark bezel.
-    Path reflection;
-    reflection.addEllipse(tube.reduced(tubeHeight * .08f).withTrimmedBottom(tubeHeight * .45f).withTrimmedRight(tubeWidth * .35f));
-    c.setGradientFill(ColourGradient(Colours::white.withAlpha(.16f), tube.getX() + tubeWidth * .2f, tube.getY(),
-                                     Colours::transparentWhite, tube.getX() + tubeWidth * .3f, centre.y, false));
-    c.fillPath(reflection);
-    c.setColour(Colour(0xff050505));
-    c.drawEllipse(tube.reduced(1.5f), tubeHeight * .04f);
-    c.setColour(Colours::white.withAlpha(.12f));
-    c.drawEllipse(tube.reduced(tubeHeight * .045f), 1.f);
-    return screen;
+    // The shadow the upper leaf casts under the split, the split itself and the hinge pins at both ends.
+    const auto split = flap.getCentreY();
+    g.setGradientFill(ColourGradient(Colours::black.withAlpha(.45f), 0, split, Colours::black.withAlpha(0.f), 0,
+                                     split + flap.getHeight() * .22f, false));
+    g.fillRect(flap.withTop(split).withHeight(flap.getHeight() * .22f));
+    g.setColour(Colour(0xff050505));
+    g.fillRect(flap.withY(split - flap.getHeight() * .012f).withHeight(juce::jmax(1.f, flap.getHeight() * .026f)));
+    g.setColour(Colour(0xff7f838a));
+    const auto pin = AreaF(flap.getWidth() * .065f, flap.getHeight() * .075f);
+    g.fillRect(pin.withCentre({ flap.getX(), split }));
+    g.fillRect(pin.withCentre({ flap.getRight(), split }));
 }
 }
 
 float headerLogoRight(Area area)
 {
-    return logoOval(area).getRight() + 6.f;
+    return flapLayout(area).device.getRight() + 6.f;
 }
 
 void header(juce::Graphics& g, Area area)
@@ -1003,68 +980,13 @@ void header(juce::Graphics& g, Area area)
     g.setColour(Colours::black);
     g.drawHorizontalLine(area.getBottom() - 1, bounds.getX(), bounds.getRight());
 
-    const auto scale = bounds.getWidth() / 1160.f;
-    const AreaF stripeBand(bounds.getX() + 12 * scale, bounds.getY() + 5, 58 * scale, bounds.getHeight() - 10);
-    stripes(g, stripeBand.translated(1.5f, 2.5f), 20 * scale, .7f);
-    stripes(g, stripeBand, 20 * scale);
-
-}
-
-namespace
-{
-AreaF stripeBand(Area area)
-{
-    const auto bounds = area.toFloat();
-    const auto scale = bounds.getWidth() / 1160.f;
-    return { bounds.getX() + 12 * scale, bounds.getY() + 5, 58 * scale, bounds.getHeight() - 10 };
-}
-
-// A stripe's bloom: a soft halo of overlapping strokes in its own colour, spilling onto the panel and neighbours.
-void stripeHalo(juce::Graphics& g, const Path& stripe, Colour colour, float glow)
-{
-    if (glow <= 0.f)
-        return;
-    const auto halo = colour.brighter(.3f);
-    for (int k = 7; k > 0; --k)
-    {
-        g.setColour(halo.withAlpha(glow * .085f));
-        g.strokePath(stripe, juce::PathStrokeType((float) k * 2.6f, juce::PathStrokeType::curved));
-    }
-}
-
-// The stripe's face, lit like a neon tube: the hue stays saturated and only the middle runs hot.
-void stripeFace(juce::Graphics& g, const Path& stripe, Colour colour, float glow)
-{
-    g.setColour(glow <= 0.f ? colour : colour.withMultipliedBrightness(1.f + .35f * glow).withMultipliedSaturation(1.f + .1f * glow));
-    g.fillPath(stripe);
-    if (glow <= 0.f)
-        return;
-    const auto box = stripe.getBounds();
-    ColourGradient hot(colour.brighter(.9f).withAlpha(glow * .75f), box.getCentreX(), box.getCentreY(),
-                       colour.withAlpha(0.f), box.getCentreX() + box.getHeight() * .6f, box.getCentreY(), true);
-    g.setGradientFill(hot);
-    g.fillPath(stripe);
-}
-
-const juce::Image& tubePicture(AreaF oval, AreaF frame, float margin)
-{
-    // The tube is painted once at four times the size and scaled down, so the phosphor grille stays smooth.
-    constexpr float detail = 4.f;
-    static juce::Image cached;
-    static AreaF cachedFor;
-    if (cached.isNull() || cachedFor != frame)
-    {
-        cachedFor = frame;
-        cached = crtLogo(oval.getWidth() * detail, oval.getHeight() * detail, margin * detail);
-    }
-    return cached;
-}
 }
 
 Area headerBadgeArea(Area area)
 {
-    const auto oval = logoOval(area);
-    return stripeBand(area).getUnion(oval.expanded(oval.getHeight() * .35f)).expanded(16.f)
+    // The device with room for its cast shadow below and to the right.
+    const auto device = flapLayout(area).device;
+    return AreaF(device.getX() - 4.f, device.getY() - 3.f, device.getWidth() + 22.f, device.getHeight() + 15.f)
         .getSmallestIntegerContainer().getIntersection(area);
 }
 
@@ -1072,82 +994,35 @@ void headerBadge(juce::Graphics& g, Area area, const BadgeState& state)
 {
     juce::Graphics::ScopedSaveState outer(g);
     g.reduceClipRegion(area);
-    const auto scale = area.toFloat().getWidth() / 1160.f;
-    const auto band = stripeBand(area);
-    for (size_t i = 0; i < 3; ++i)
-        stripeHalo(g, stripePath(band, 20 * scale, i), stripeColours()[i], juce::jlimit(0.f, 1.f, state.stripes[i]));
-    for (size_t i = 0; i < 3; ++i)
-        stripeFace(g, stripePath(band, 20 * scale, i), stripeColours()[i], juce::jlimit(0.f, 1.f, state.stripes[i]));
+    const auto layout = flapLayout(area);
+    const auto u = layout.u;
+    const auto device = layout.device;
+    const auto radius = 1.4f * u;
 
-    const auto oval = logoOval(area);
-    const auto margin = oval.getHeight() * .35f;
-    const auto frame = oval.expanded(margin);
-    const auto& picture = tubePicture(oval, frame, margin);
-    g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
-    juce::Random random(state.seed);
+    // Studio light from the top left: the bezel casts a long soft shadow down and to the right.
+    Path body;
+    body.addRoundedRectangle(device, radius);
+    juce::DropShadow(Colours::black.withAlpha(.6f), juce::roundToInt(2.2f * u), { juce::roundToInt(.8f * u), juce::roundToInt(1.2f * u) })
+        .drawForPath(g, body);
+    g.setGradientFill(ColourGradient(Colour(0xff5a5e64), 0, device.getY(), Colour(0xff121315), 0, device.getBottom(), false));
+    g.fillPath(body);
+    g.setColour(Colours::white.withAlpha(.22f));
+    g.drawHorizontalLine(juce::roundToInt(device.getY() + 1.f), device.getX() + radius, device.getRight() - radius);
+    g.setColour(Colours::black.withAlpha(.8f));
+    g.strokePath(body, juce::PathStrokeType(1.f));
 
-    g.drawImage(picture, frame);
-    Path screen;
-    screen.addEllipse(oval.reduced(oval.getHeight() * .05f));
-    if (state.glitch > 0.f)
-    {
-        // A tear: behind the glass the picture slips sideways in a few horizontal bands, as when the sync is lost.
-        constexpr int bands = 9;
-        juce::Graphics::ScopedSaveState s(g);
-        g.reduceClipRegion(screen);
-        g.setColour(Colour(0xff070302));
-        g.fillPath(screen);
-        for (int i = 0; i < bands; ++i)
-        {
-            const auto top = oval.getY() + oval.getHeight() * (float) i / bands;
-            const AreaF slice(frame.getX(), top, frame.getWidth(), oval.getHeight() / bands + .5f);
-            const auto shift = (random.nextFloat() * 2 - 1) * state.glitch * oval.getHeight() * .22f
-                               * (random.nextFloat() < .55f ? 1.f : .15f);
-            juce::Graphics::ScopedSaveState band(g);
-            g.reduceClipRegion(slice.getSmallestIntegerContainer());
-            g.drawImage(picture, frame.translated(shift, 0));
-        }
-    }
+    const auto window = layout.window;
+    recess(g, window, .7f * u, Colour(0xff070808), .05f);
+    screw(g, { device.getX() + .8f * u, device.getCentreY() }, .45f * u, .7f);
+    screw(g, { device.getRight() - .8f * u, device.getCentreY() }, .45f * u, 1.9f);
 
-    juce::Graphics::ScopedSaveState inner(g);
-    g.reduceClipRegion(screen);
+    for (size_t i = 0; i < layout.flaps.size(); ++i)
+        flapUnit(g, layout.flaps[i], state.flaps[i], i);
 
-    // The bright band of an old set rolling slowly down the screen.
-    const auto bandHeight = oval.getHeight() * .45f;
-    const auto y = oval.getY() - bandHeight + (oval.getHeight() + bandHeight) * state.roll;
-    ColourGradient roll(Colour(0xffffd9a0).withAlpha(0.f), 0, y, Colour(0xffffd9a0).withAlpha(0.f), 0, y + bandHeight, false);
-    roll.addColour(.5, Colour(0xffffd9a0).withAlpha(.13f));
-    g.setGradientFill(roll);
-    g.fillRect(oval.withY(y).withHeight(bandHeight));
-
-    // Mains hum: a darker bar drifting the other way, and the whole picture dipping now and then.
-    const auto hum = oval.getY() + oval.getHeight() * (1.f - state.roll);
-    ColourGradient bar(Colours::black.withAlpha(0.f), 0, hum - 7, Colours::black.withAlpha(0.f), 0, hum + 7, false);
-    bar.addColour(.5, Colours::black.withAlpha(.16f));
-    g.setGradientFill(bar);
-    g.fillRect(oval.withY(hum - 7).withHeight(14));
-    if (state.flicker > 0.f)
-    {
-        g.setColour(Colours::black.withAlpha(juce::jlimit(0.f, .6f, state.flicker)));
-        g.fillEllipse(oval);
-    }
-
-    if (state.glitch > 0.f)
-    {
-        // Snow and bright retrace lines while the picture is torn.
-        for (int i = 0; i < 3; ++i)
-        {
-            const auto line = oval.getY() + random.nextFloat() * oval.getHeight();
-            g.setColour(Colour(0xffffe6c0).withAlpha(state.glitch * (.2f + .3f * random.nextFloat())));
-            g.fillRect(AreaF(oval.getX(), line, oval.getWidth(), .7f + random.nextFloat()));
-        }
-        for (int i = 0; i < 60; ++i)
-        {
-            g.setColour(Colours::white.withAlpha(state.glitch * random.nextFloat() * .5f));
-            g.fillRect(AreaF(oval.getX() + random.nextFloat() * oval.getWidth(),
-                             oval.getY() + random.nextFloat() * oval.getHeight(), .8f, .8f));
-        }
-    }
+    // Glass over the window: a faint sheen across its upper part.
+    g.setGradientFill(ColourGradient(Colours::white.withAlpha(.05f), 0, window.getY(), Colours::white.withAlpha(0.f), 0,
+                                     window.getY() + window.getHeight() * .4f, false));
+    g.fillRoundedRectangle(window, .7f * u);
 }
 
 void rackFrame(juce::Graphics& g, Area area)
@@ -2667,7 +2542,7 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
     g.drawRoundedRectangle(badge, 3, .9f);
     rivet(g, { badge.getX() + 8, badge.getCentreY() }, 2.3f);
     rivet(g, { badge.getRight() - 8, badge.getCentreY() }, 2.3f);
-    const auto model = juce::String("MELTIT  ") + juce::String(effectName(e)).toUpperCase() + "  CT-0" + juce::String(e + 1);
+    const auto model = juce::String("FLIPMATIK  ") + juce::String(effectName(e)).toUpperCase() + "  CT-0" + juce::String(e + 1);
     // Centred on the letters' own outline between the rivets, not on font metrics, so it sits level in the plate.
     juce::GlyphArrangement glyphs;
     glyphs.addLineOfText(readoutFont(11.f), model, 0, 0);

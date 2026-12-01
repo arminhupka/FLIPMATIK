@@ -6821,15 +6821,19 @@ juce::Component* findById(juce::Component& root, const juce::String& id)
     return nullptr;
 }
 
-// The header's live badge: the three VHS stripes slowly glow up and fade one after another, never in a
-// fixed order, while the MELTIT tube rolls, hums and now and then loses its sync like an old television set.
+// The header's logo: FLIPMATIK on a split-flap display. Every so often, and whenever it is clicked, every flap runs
+// through a few random characters and settles back on its letter, one after another from left to right like a
+// departures board.
 class HeaderBadge final : public juce::Component
 {
 public:
     HeaderBadge()
     {
         setComponentID("header_badge");
-        setInterceptsMouseClicks(false, false);
+        setTitle("FLIPMATIK logo: click to turn the flaps");
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        for (size_t i = 0; i < frame.flaps.size(); ++i)
+            frame.flaps[i].shown = frame.flaps[i].next = retro::logoWord[i];
     }
 
     void place(Area header)
@@ -6838,17 +6842,32 @@ public:
         setBounds(retro::headerBadgeArea(header));
     }
 
-    // One stripe's glow: the colour swells slowly, holds a moment, then dies away just as gently.
-    static float flash(double t)
+    // Sets every flap turning, unless it already is.
+    void flip()
     {
-        constexpr double rise = 1.2, hold = .4, fall = 1.6;
-        if (t <= 0 || t >= rise + hold + fall)
-            return 0;
-        if (t < rise)
-            return (float) (.5 - .5 * std::cos(juce::MathConstants<double>::pi * t / rise));
-        if (t < rise + hold)
-            return 1;
-        return (float) (.5 + .5 * std::cos(juce::MathConstants<double>::pi * (t - rise - hold) / fall));
+        const auto now = juce::Time::getMillisecondCounterHiRes() * .001;
+        for (size_t i = 0; i < runs.size(); ++i)
+        {
+            auto& run = runs[i];
+            if (run.active)
+                continue;
+            run.active = true;
+            run.begin = now + static_cast<double>(i) * .055;
+            run.spins = 5 + static_cast<int>((i * 7) % 4) + random.nextInt(2);
+            run.started = -1;
+        }
+        nextFlip = now + 9.0 + random.nextDouble() * 3.0;
+    }
+
+    bool isFlipping() const
+    {
+        return std::any_of(runs.begin(), runs.end(), [](const Run& run) { return run.active; });
+    }
+
+    void mouseUp(const juce::MouseEvent& event) override
+    {
+        if (event.mouseWasClicked() && getLocalBounds().contains(event.getPosition()))
+            flip();
     }
 
     void paint(juce::Graphics& g) override
@@ -6858,54 +6877,62 @@ public:
     }
 
 private:
+    struct Run
+    {
+        bool active = false;
+        int spins = 0;        // random characters still to show before the flap's own letter
+        double begin = 0;     // when this flap starts, staggered so the wave runs left to right
+        double started = -1;  // when the current turn began
+        double length = .11;  // how long the current turn takes, in seconds
+    };
+
+    static constexpr std::string_view characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
     void tick()
     {
         const auto now = juce::Time::getMillisecondCounterHiRes() * .001;
-        if (now - lastFrame < 1.0 / 30)
-            return;
-        lastFrame = now;
-        if (started < 0)
+        if (nextFlip <= 0)
+            nextFlip = now + 4.0;
+        if (now >= nextFlip)
+            flip();
+        auto moving = false;
+        for (size_t i = 0; i < runs.size(); ++i)
         {
-            started = now;
-            nextFlash = now + .6;
-            nextGlitch = now + 2.5 + random.nextDouble() * 3;
+            auto& run = runs[i];
+            auto& flap = frame.flaps[i];
+            if (!run.active || now < run.begin)
+                continue;
+            moving = true;
+            if (run.started < 0)
+            {
+                // Start the next turn: a random character, or the flap's own letter at the end.
+                const auto last = run.spins == 0;
+                flap.next = last ? retro::logoWord[i] : characters[static_cast<size_t>(random.nextInt(static_cast<int>(characters.size())))];
+                run.length = last ? .15 : .11;
+                run.started = now;
+            }
+            flap.progress = static_cast<float>(juce::jlimit(1.0e-4, 1.0, (now - run.started) / run.length));
+            if (flap.progress >= 1.f)
+            {
+                flap.shown = flap.next;
+                flap.progress = 0;
+                run.started = -1;
+                if (run.spins-- == 0)
+                    run.active = false;
+            }
         }
-
-        // Stripes: each flash picks a stripe other than the last; sometimes a second one answers right after.
-        if (now >= nextFlash)
-        {
-            auto pick = random.nextInt(2);
-            pick = (lastStripe + 1 + pick) % 3;
-            ignite[(size_t) pick] = now;
-            if (random.nextFloat() < .3f)
-                ignite[(size_t) ((pick + 1 + random.nextInt(2)) % 3)] = now + .8 + random.nextDouble() * .5;
-            lastStripe = pick;
-            nextFlash = now + 1.6 + random.nextDouble() * 1.4;
-        }
-        for (size_t i = 0; i < 3; ++i)
-            frame.stripes[i] = flash(now - ignite[i]);
-
-        // Tube: a slow roll, a light flicker, and an occasional tear of the picture.
-        frame.roll = (float) std::fmod((now - started) / 4.5, 1.0);
-        frame.flicker = random.nextFloat() < .06f ? .12f + random.nextFloat() * .12f : random.nextFloat() * .045f;
-        if (now >= nextGlitch)
-        {
-            glitchStart = now;
-            glitchLength = .12 + random.nextDouble() * .22;
-            nextGlitch = now + 3.5 + random.nextDouble() * 5.5;
-        }
-        const auto glitchAge = now - glitchStart;
-        frame.glitch = glitchAge < glitchLength ? (float) (1 - glitchAge / glitchLength) * (.6f + .4f * random.nextFloat()) : 0.f;
-        frame.seed = random.nextInt();
-        repaint();
+        if (moving || std::exchange(wasMoving, moving))
+            repaint();
+        wasMoving = moving;
+        getProperties().set("flipping", moving); // for the editor test
     }
 
     Area headerArea;
     retro::BadgeState frame;
+    std::array<Run, retro::logoWord.size()> runs;
     juce::Random random;
-    std::array<double, 3> ignite { -10, -10, -10 };
-    int lastStripe = 2;
-    double started = -1, lastFrame = 0, nextFlash = 0, nextGlitch = 0, glitchStart = -10, glitchLength = 0;
+    double nextFlip = 0;
+    bool wasMoving = false;
     juce::VBlankAttachment frames { this, [this] { tick(); } };
 };
 
@@ -7857,7 +7884,7 @@ private:
             factory.addItem(static_cast<int>(i) + 1, presets()[i].name, true, tick(i));
             factoryChosen = factoryChosen || tick(i);
         }
-        menu.addSubMenu("4. MELTIT", factory, true, nullptr, factoryChosen);
+        menu.addSubMenu("4. FLIPMATIK", factory, true, nullptr, factoryChosen);
         menu.addSeparator();
         menu.addItem(998, "Save preset...");
         menu.addItem(999, "Import VST3 preset...");
@@ -7946,7 +7973,7 @@ private:
                                                         : libraryDirectory().getChildFile("User");
         folder.createDirectory();
         const auto name = selectedFile.existsAsFile() ? selectedFile.getFileNameWithoutExtension() : juce::String("My Rack");
-        chooser = std::make_unique<juce::FileChooser>("Save a MELTIT preset", folder.getChildFile(name + ".vstpreset"),
+        chooser = std::make_unique<juce::FileChooser>("Save a FLIPMATIK preset", folder.getChildFile(name + ".vstpreset"),
                                                       "*.vstpreset");
         chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
                                  | juce::FileBrowserComponent::warnAboutOverwriting,
@@ -8081,7 +8108,7 @@ private:
     void importPreset()
     {
         auto directory = selectedFile.existsAsFile() ? selectedFile.getParentDirectory() : libraryDirectory();
-        chooser = std::make_unique<juce::FileChooser>("Import a MELTIT preset", directory, "*.vstpreset");
+        chooser = std::make_unique<juce::FileChooser>("Import a FLIPMATIK preset", directory, "*.vstpreset");
         chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
             [safe = juce::Component::SafePointer<CartridgeSurface>(this)](const juce::FileChooser& dialog)
             {
@@ -8118,7 +8145,7 @@ private:
             preset.setButtonText(file.getFileNameWithoutExtension());
         }
         else
-            notice.show("Import failed", "Could not load this MELTIT preset.");
+            notice.show("Import failed", "Could not load this FLIPMATIK preset.");
     }
 
     void loadFactory(int index)
@@ -8281,7 +8308,7 @@ private:
     {
         if (getAudioProcessor()->wrapperType == juce::AudioProcessor::wrapperType_Standalone)
             if (auto* window = findParentComponentOfClass<juce::DocumentWindow>())
-                window->setName("MELTIT");
+                window->setName("FLIPMATIK");
     }
 };
 }

@@ -1,9 +1,10 @@
 #pragma once
 
+#include <string_view>
 #include <juce_graphics/juce_graphics.h>
 #include <array>
 
-// Procedural (vector) artwork for the MELTIT editor. Everything is drawn with juce::Graphics
+// Procedural (vector) artwork for the FLIPMATIK editor. Everything is drawn with juce::Graphics
 // so the interface stays sharp at any host scale and needs no embedded bitmaps.
 namespace rack::retro
 {
@@ -42,17 +43,24 @@ float keyAspect(Key key);
 
 void deck(juce::Graphics&, Area);
 void header(juce::Graphics&, Area);
-// Right edge of the MELTIT badge drawn by headerBadge() in the same header area.
+// Right edge of the split-flap logo drawn by headerBadge() in the same header area.
 float headerLogoRight(Area);
 
-// One frame of the header's animated badge: the three VHS stripes and the MELTIT picture tube.
+// The wordmark on the header's split-flap display; the accent letter is drawn in orange.
+inline constexpr std::string_view logoWord = "FLIPMATIK";
+inline constexpr size_t logoAccent = 4;
+
+// One flap unit of the display: the character it shows and, while it turns, the one it turns to.
+struct FlapState
+{
+    char shown = ' ', next = ' ';
+    float progress = 0; // 0 at rest; through 0..1 while turning (the top leaf falls, then the bottom one lands)
+};
+
+// One frame of the header's animated logo.
 struct BadgeState
 {
-    std::array<float, 3> stripes {}; // how brightly each stripe is lit, 0 when idle
-    float roll = 0;                  // position of the bright band rolling down the tube, 0 to 1
-    float flicker = 0;               // how far the tube's brightness dips this frame, 0 to 1
-    float glitch = 0;                // strength of a picture tear, 0 when the picture is stable
-    int seed = 0;                    // varies the tear and the snow from frame to frame
+    std::array<FlapState, logoWord.size()> flaps;
 };
 
 // The part of the header the badge (with its glow) covers, and the badge itself drawn over header().

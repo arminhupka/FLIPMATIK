@@ -1,21 +1,21 @@
-add_executable(MELTITTransportTest test_transport.cpp)
-add_executable(MELTITEditorTest test_editor.cpp)
-add_executable(MELTITSpectralTest test_spectral.cpp)
+add_executable(FLIPMATIKTransportTest test_transport.cpp)
+add_executable(FLIPMATIKEditorTest test_editor.cpp)
+add_executable(FLIPMATIKSpectralTest test_spectral.cpp)
 
-foreach(test_target IN ITEMS MELTITTransportTest MELTITEditorTest MELTITSpectralTest)
+foreach(test_target IN ITEMS FLIPMATIKTransportTest FLIPMATIKEditorTest FLIPMATIKSpectralTest)
     target_compile_features(${test_target} PRIVATE cxx_std_20)
     target_include_directories(${test_target} PRIVATE
         "${PROJECT_SOURCE_DIR}/Source"
         "${PROJECT_SOURCE_DIR}/Source/Dsp"
         "${JUCE_SOURCE_DIR}/modules")
     target_compile_definitions(${test_target} PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1)
-    target_link_libraries(${test_target} PRIVATE MELTIT)
+    target_link_libraries(${test_target} PRIVATE FLIPMATIK)
 endforeach()
 
-add_test(NAME MELTIT.Transport COMMAND MELTITTransportTest)
-add_test(NAME MELTIT.Spectral COMMAND MELTITSpectralTest
+add_test(NAME FLIPMATIK.Transport COMMAND FLIPMATIKTransportTest)
+add_test(NAME FLIPMATIK.Spectral COMMAND FLIPMATIKSpectralTest
     "${PROJECT_SOURCE_DIR}/Resources/Presets/3. BASIC FX/REVERSE/-OCTAVE 1-2.vstpreset")
-add_test(NAME MELTIT.Editor COMMAND MELTITEditorTest
+add_test(NAME FLIPMATIK.Editor COMMAND FLIPMATIKEditorTest
     "${CMAKE_CURRENT_BINARY_DIR}/editor-preview.png"
     "${PROJECT_SOURCE_DIR}/Resources/Presets/3. BASIC FX/REVERSE/-OCTAVE 1-2.vstpreset"
     "${CMAKE_CURRENT_BINARY_DIR}/editor-chorus.png"
@@ -44,4 +44,6 @@ add_test(NAME MELTIT.Editor COMMAND MELTITEditorTest
     "${CMAKE_CURRENT_BINARY_DIR}/editor-resonator.png"
     "${CMAKE_CURRENT_BINARY_DIR}/editor-vocoder.png"
     "${CMAKE_CURRENT_BINARY_DIR}/editor-full-rack.png"
-    "${CMAKE_CURRENT_BINARY_DIR}/editor-shape.png")
+    "${CMAKE_CURRENT_BINARY_DIR}/editor-shape.png"
+    "${CMAKE_CURRENT_BINARY_DIR}/editor-logo-flipping.png"
+    "${CMAKE_CURRENT_BINARY_DIR}/editor-logo.png")
