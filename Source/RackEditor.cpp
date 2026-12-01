@@ -6286,11 +6286,10 @@ private:
                     // boot in whatever direction it hangs.
                     cable.to = socketOf(*cable.knob);
                     const auto window = host.rackWindow();
+                    // Scrolled out of view the plug stays in its socket and travels with the card; the rope just
+                    // stretches to it, and paintCable hides what lies outside the rack window.
                     if (!window.contains(cable.to))
-                    {
                         cable.offscreen = true;
-                        cable.to = { juce::jlimit(window.getX() + 4.f, window.getRight() - 4.f, cable.to.x), cable.to.y };
-                    }
                 }
                 else if (const auto key = host.findControlsKey ? host.findControlsKey(targetKnobs[static_cast<size_t>(cable.target)])
                                                                : std::nullopt)
@@ -6500,9 +6499,19 @@ private:
         const auto colour = juce::Colour(colours[cable.key.source]);
         const auto alpha = (cable.lit ? 1.f : .45f) * (cable.offscreen ? .5f : 1.f);
         const auto path = ropePath(rope);
-        // Cables lie on top of everything on the cards, readouts included.
-        strokeCable(g, path, colour, alpha);
-        paintPlug(g, rope.now.back(), rope.now[rope.now.size() - 2], colour, alpha);
+        {
+            juce::Graphics::ScopedSaveState state(g);
+            if (cable.offscreen)
+            {
+                // The plug's card is scrolled out of view: the cable runs on under the rack window's edge, from the
+                // window down to the deck, and the plug stays hidden with its card.
+                const auto window = host.rackWindow();
+                g.reduceClipRegion(window.withBottom(static_cast<float>(getHeight())).toNearestInt());
+            }
+            // Cables lie on top of everything on the cards, readouts included.
+            strokeCable(g, path, colour, alpha);
+            paintPlug(g, rope.now.back(), rope.now[rope.now.size() - 2], colour, alpha);
+        }
         // Where the cable leaves the jack, its boot covers the socket.
         g.setColour(colour.darker(.35f).withAlpha(alpha));
         g.fillEllipse(juce::Rectangle<float>(11.f, 11.f).withCentre(cable.from));
