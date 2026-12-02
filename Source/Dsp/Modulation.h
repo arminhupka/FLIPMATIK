@@ -36,7 +36,23 @@ enum MotionPedal { motionTape, motionTremolo, motionSaturation, motionResampler,
 struct MotionAmount { float drift = 0, unstable = 0; };
 using MotionSettings = std::array<MotionAmount, motionPedalCount>;
 
-struct Route { int target = noTarget; float depth = 0; };
+// How a route uses its source. Bipolar swings both ways around the knob's setting; Positive only pushes up from it
+// (the source rescaled to 0..1) and Negative only pulls down (0..-1). The depth's sign flips either.
+enum class Polarity { bipolar, positive, negative };
+struct Route { int target = noTarget; float depth = 0; int polarity = 0; };
+
+// What a source contributes to a route: `value` is the source as it plays (-1..1, or 0..1 for the envelope follower
+// and SHAPE, which only ever go up), `unipolar` says which. Positive on a 0..1 source is the source itself.
+inline float polarised(float value, int polarity, bool unipolar)
+{
+    const auto centred = unipolar ? value * 2.0f - 1.0f : value;
+    switch (polarity)
+    {
+        case static_cast<int>(Polarity::positive): return (centred + 1.0f) * .5f;
+        case static_cast<int>(Polarity::negative): return -(centred + 1.0f) * .5f;
+        default: return centred;
+    }
+}
 struct LfoSettings
 {
     float rate = .5f;
@@ -162,7 +178,7 @@ public:
             layout.add(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { id, 1 }, name, range,
                 defaultValue, attributes));
         };
-        const auto addRoutes = [&](const juce::String& prefix, const juce::String& name, bool perRouteToggle)
+        const auto addRoutes = [&](const juce::String& prefix, const juce::String& name, bool perRouteToggle, int polarity = 0)
         {
             for (size_t slot = 0; slot < 4; ++slot)
             {
@@ -171,6 +187,8 @@ public:
                     toggle(prefix + "active_" + suffix, name + "Active " + suffix);
                 choice(prefix + "target_" + suffix, name + "Target " + suffix, destinations(), noTarget);
                 number(prefix + "depth_" + suffix, name + "Depth " + suffix, { -100, 100, .1f }, 0);
+                // New in a later version: sessions saved without it keep each source's old behaviour (the default).
+                choice(prefix + "polarity_" + suffix, name + "Polarity " + suffix, { "Bipolar", "Positive", "Negative" }, polarity);
             }
         };
         const auto addMotion = [&](const juce::String& id, const juce::String& name, float defaultValue)
@@ -216,7 +234,7 @@ public:
         release.setSkewForCentre(200);
         number("env_release", "ENV Release", release, 150, "ms");
         number("env_gain", "ENV Gain", { -12, 36, .1f }, 6, "dB");
-        addRoutes("env_", "ENV ", false);
+        addRoutes("env_", "ENV ", false, 1);
 
         choice("seq_division", "SEQ Division", { "1/32", "1/16", "1/8", "1/4", "1/2", "1 Bar" }, 1);
         number("seq_length", "SEQ Length", { 1, 16, 1 }, 16, "steps");
@@ -228,7 +246,7 @@ public:
 
         choice("shape_length", "SHAPE Length", { "1/16", "1/8", "1/4", "1/2", "1 Bar", "2 Bars", "4 Bars", "8 Bars" }, 4);
         choice("shape_trigger", "SHAPE Trigger", { "Loop", "Bar", "Transient" }, 0);
-        addRoutes("shape_", "SHAPE ", false);
+        addRoutes("shape_", "SHAPE ", false, 1);
     }
 
     // Where the processor publishes the SHAPE curve the user drew.
@@ -279,7 +297,7 @@ public:
 
 private:
     struct MotionValues { const Value* drift; const Value* unstable; };
-    struct RouteValues { const Value* target; const Value* depth; const Value* active; };
+    struct RouteValues { const Value* target; const Value* depth; const Value* active; const Value* polarity; };
     struct LfoValues
     {
         const Value* active;
@@ -326,7 +344,8 @@ private:
             const auto suffix = slotId(slot);
             routes[slot] = { state.getRawParameterValue(prefix + "target_" + suffix),
                              state.getRawParameterValue(prefix + "depth_" + suffix),
-                             perRouteToggle ? state.getRawParameterValue(prefix + "active_" + suffix) : nullptr };
+                             perRouteToggle ? state.getRawParameterValue(prefix + "active_" + suffix) : nullptr,
+                             state.getRawParameterValue(prefix + "polarity_" + suffix) };
         }
     }
 
@@ -337,7 +356,7 @@ private:
         {
             const auto& r = routes[i];
             if (r.active == nullptr || raw(r.active) > .5f)
-                result[i] = { bounded(r.target, modTargetCount - 1), raw(r.depth) * .005f };
+                result[i] = { bounded(r.target, modTargetCount - 1), raw(r.depth) * .005f, bounded(r.polarity, 2) };
         }
         return result;
     }
@@ -450,8 +469,10 @@ public:
         attackCoefficient = toCoefficient(config.env.attack);
         releaseCoefficient = toCoefficient(config.env.release);
         envelopeGain = juce::Decibels::decibelsToGain(config.env.gain);
-        routed = clockRoutes || (config.macro != 0 && hasValidRoute(config.macroRoutes)) || sequencer.routed || shaper.routed
-              || (config.x != 0 && hasValidRoute(config.xRoutes)) || (config.y != 0 && hasValidRoute(config.yRoutes))
+        routed = clockRoutes || (restless(config.macro, config.macroRoutes) && hasValidRoute(config.macroRoutes))
+              || sequencer.routed || shaper.routed
+              || (restless(config.x, config.xRoutes) && hasValidRoute(config.xRoutes))
+              || (restless(config.y, config.yRoutes) && hasValidRoute(config.yRoutes))
               || hasValidRoute(config.env.routes);
         if (!routed)
         {
@@ -530,9 +551,9 @@ public:
         for (size_t i = 0; i < clocks.size(); ++i)
             if (clocks[i].routed && std::any_of(controls.lfos[i].routes.begin(), controls.lfos[i].routes.end(), matches))
                 return true;
-        return (controls.macro != 0 && std::any_of(controls.macroRoutes.begin(), controls.macroRoutes.end(), matches))
-            || (controls.x != 0 && std::any_of(controls.xRoutes.begin(), controls.xRoutes.end(), matches))
-            || (controls.y != 0 && std::any_of(controls.yRoutes.begin(), controls.yRoutes.end(), matches))
+        return (restless(controls.macro, controls.macroRoutes) && std::any_of(controls.macroRoutes.begin(), controls.macroRoutes.end(), matches))
+            || (restless(controls.x, controls.xRoutes) && std::any_of(controls.xRoutes.begin(), controls.xRoutes.end(), matches))
+            || (restless(controls.y, controls.yRoutes) && std::any_of(controls.yRoutes.begin(), controls.yRoutes.end(), matches))
             || std::any_of(controls.env.routes.begin(), controls.env.routes.end(), matches)
             || std::any_of(controls.seq.routes.begin(), controls.seq.routes.end(), matches)
             || std::any_of(controls.shape.routes.begin(), controls.shape.routes.end(), matches);
@@ -541,6 +562,13 @@ public:
 private:
     struct Clock { double cycles = 0, step = 0; bool routed = false; };
     static constexpr int controlInterval = 32;
+
+    // A manual source at its centre adds nothing to a bipolar route, but a Positive or Negative one still sits at
+    // half of its range there.
+    static bool restless(float source, const std::array<Route, 4>& routes)
+    {
+        return source != 0 || std::any_of(routes.begin(), routes.end(), [](const Route& r) { return r.polarity != 0; });
+    }
 
     static bool hasValidRoute(const std::array<Route, 4>& routes)
     {
@@ -578,11 +606,11 @@ private:
     ModOffsets evaluate(int offset) const
     {
         ModOffsets result {};
-        const auto add = [&result](const std::array<Route, 4>& routes, float source)
+        const auto add = [&result](const std::array<Route, 4>& routes, float source, bool unipolar = false)
         {
             for (const auto& route : routes)
                 if (route.target != noTarget)
-                    result[static_cast<size_t>(route.target)] += route.depth * source;
+                    result[static_cast<size_t>(route.target)] += route.depth * polarised(source, route.polarity, unipolar);
         };
         for (size_t i = 0; i < clocks.size(); ++i)
             if (clocks[i].routed)
@@ -590,11 +618,11 @@ private:
         add(controls.macroRoutes, controls.macro);
         add(controls.xRoutes, controls.x);
         add(controls.yRoutes, controls.y);
-        add(controls.env.routes, envelope);
+        add(controls.env.routes, envelope, true);
         if (sequencer.routed)
             add(controls.seq.routes, sequence(sequencer.cycles + sequencer.step * offset).second);
         if (shaper.routed)
-            add(controls.shape.routes, shapeValue(shaper.cycles + shaper.step * offset));
+            add(controls.shape.routes, shapeValue(shaper.cycles + shaper.step * offset), true);
         return result;
     }
 

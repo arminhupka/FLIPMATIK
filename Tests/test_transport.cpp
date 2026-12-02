@@ -565,7 +565,7 @@ void verifyShape(PlayHead& playHead)
     rack::ModulationSettings settings;
     settings.shape.table = rack::bake(rack::ShapeCurve::preset(2));
     settings.shape.length = 4;
-    settings.shape.routes[0] = { rack::tapeDepthTarget, 1.f };
+    settings.shape.routes[0] = { rack::tapeDepthTarget, 1.f, static_cast<int>(rack::Polarity::positive) };
     const auto at = [&](int trigger, double ppq, double bar)
     {
         settings.shape.trigger = trigger;

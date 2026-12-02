@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.22)
+project(MutationSpike CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_executable(mutation_spike main.cpp)
+# Throwaway listening spike: Signalsmith Stretch for the formant candidate, everything else is plain C++.
+target_include_directories(mutation_spike PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../ThirdParty/Signalsmith)
+if (MSVC)
+  target_compile_options(mutation_spike PRIVATE /O2 /arch:AVX2 /EHsc /wd4244 /wd4267)
+endif()
