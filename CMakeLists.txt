@@ -107,6 +107,13 @@ target_compile_definitions(FLIPMATIK PUBLIC
 target_link_libraries(FLIPMATIK PRIVATE FLIPMATIKArt FLIPMATIKPresets FLIPMATIKImpulses juce::juce_audio_processors juce::juce_audio_utils juce::juce_dsp
     juce::juce_cryptography)   # REQUIRED by the licence client: RSAKey, SHA256, BlowFish
 
+# Declared HERE, above the licence block, because that block reads BUILD_TESTING to
+# decide whether to compile the test bypass. CMake evaluates top to bottom: if the
+# option() were declared further down (as it was originally), the licence block would
+# read an undefined value, skip the bypass, and the tests would still be built and
+# then fail on a silent processBlock.
+option(BUILD_TESTING "Build JUCE editor and transport tests" ON)
+
 # ---- Producersources licence (auth2) ----------------------------------------
 # A -D on the cmake line only sets a CMake cache variable; it is NOT handed to
 # the compiler. Without this block the plug-in silently builds legacy-only and
@@ -158,7 +165,6 @@ if(APPLE AND CMAKE_BUILD_TYPE STREQUAL "Release")
         VERBATIM)
 endif()
 
-option(BUILD_TESTING "Build JUCE editor and transport tests" ON)
 if(BUILD_TESTING)
     enable_testing()
     add_subdirectory(Tests)
