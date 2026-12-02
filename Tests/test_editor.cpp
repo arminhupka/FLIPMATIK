@@ -1,4 +1,5 @@
 ﻿#include "PresetFile.h"
+#include "EffectNames.h"
 #include "RackEditor.h"
 #include "RackPresets.h"
 #include "RetroArt.h"
@@ -1034,6 +1035,35 @@ void checkEveryKnobPatches()
     }
 }
 
+// Every cartridge's host parameters carry the cartridge's own name ("Halo Decay"), so the knob captions, which
+// drop that name, and the host's parameter list agree, and every modulation target names a real parameter. The IDs
+// keep the old effect names, so sessions and presets saved before the rename still load.
+void checkEffectNames()
+{
+    const std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    std::set<juce::String> names;
+    for (auto* item : processor->getParameters())
+    {
+        auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(item);
+        check(ranged != nullptr, "A parameter is not ranged");
+        const auto name = ranged->getName(100);
+        names.insert(name.toLowerCase());
+        const auto id = ranged->paramID;
+        const auto local = id.startsWith("cart2_") ? id.substring(6) : id;
+        for (const auto& effect : rack::effectNames)
+            if (local.startsWith(juce::String(effect.prefix) + "_"))
+                check(name.startsWith(juce::String(effect.name) + " "),
+                      ("Parameter " + id + " is called " + name + " instead of after " + effect.name).toRawUTF8());
+    }
+    for (const auto* id : { "tape_depth", "reverb_decay", "convolution_mix", "cart2_vocoder_mix", "delay_drift" })
+        (void) parameter(*processor, id); // throws when an ID has gone
+    auto* targets = dynamic_cast<juce::AudioParameterChoice*>(&parameter(*processor, "lfo_1_target_1"));
+    check(targets != nullptr, "LFO 1 has no target list");
+    for (int i = 1; i < targets->choices.size(); ++i)
+        check(names.count(targets->choices[i].toLowerCase()) != 0,
+              ("Modulation target " + targets->choices[i] + " names no parameter").toRawUTF8());
+}
+
 // The envelope follower and the sequencer really move what they are patched to. Both drive Saturation's Drive,
 // which leaves the sound untouched at zero: with a loud tone the envelope pushes it up and the sound changes; the
 // sequencer alternates full and empty steps, so some blocks come out driven and some clean.
@@ -1778,6 +1808,7 @@ int main(int argc, char** argv)
         checkPatchCables(argc, argv);
         checkCablesWhileScrolling(argc, argv);
         checkCablesSway();
+        checkEffectNames();
         checkEveryKnobPatches();
         checkMixedRackPatching(false);
         checkMixedRackPatching(true);
@@ -2018,7 +2049,7 @@ int main(int argc, char** argv)
         click(*editor, "chorus_controls");
         auto& chorusInspector = control<juce::Component>(*editor, "effects_inspector");
         auto& chorusClose = control<juce::TextButton>(chorusInspector, "close_controls");
-        check(chorusInspector.getTitle() == "Chorus"
+        check(chorusInspector.getTitle() == "Mirage"
                   && chorusInspector.getLocalBounds().contains(
                       chorusInspector.getLocalArea(&chorusClose, chorusClose.getLocalBounds())),
               "The Chorus inspector title or close button is missing");

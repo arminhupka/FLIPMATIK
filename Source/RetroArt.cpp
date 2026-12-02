@@ -1,6 +1,7 @@
 #include <optional>
 #include "RetroArt.h"
 #include "CartridgeArt.h"
+#include "EffectNames.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
@@ -703,13 +704,7 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
     }
 }
 
-const char* effectName(size_t effect)
-{
-    static constexpr std::array<const char*, 15> names {
-        "Tape", "Tremolo", "Saturation", "Resampler", "Chorus", "Delay", "Reverse", "Reverb", "Stretch", "VHS", "Grain",
-        "Spectral", "Convolution", "Resonator", "Vocoder" };
-    return names[safeEffect(effect)];
-}
+const char* effectName(size_t effect) { return effectNames[safeEffect(effect)].name; }
 
 // Grey injection-moulded shell shared by seated and shelf cartridges.
 void shell(juce::Graphics& g, AreaF area, float topFraction)

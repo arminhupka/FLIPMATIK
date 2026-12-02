@@ -69,6 +69,7 @@ set(plugin_sources
     Source/RackEditor.h
     Source/RetroArt.cpp
     Source/RetroArt.h
+    Source/EffectNames.h
     Source/RackPresets.h
     Source/ImpulsePack.cpp
     Source/ImpulsePack.h

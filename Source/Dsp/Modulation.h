@@ -112,7 +112,7 @@ class ModulationParameters
 {
     using Value = std::atomic<float>;
     static constexpr std::array<const char*, motionPedalCount> motionNames
-        { "Tape", "Tremolo", "Saturation", "Resampler", "Delay", "Reverb" };
+        { "Warbler", "Shiver", "Ember", "Bitrot", "Echolot", "Halo" };
     static constexpr std::array<const char*, motionPedalCount> motionIds
         { "tape", "tremolo", "saturation", "resampler", "delay", "reverb" };
 
@@ -312,21 +312,21 @@ private:
     static juce::String lfoId(size_t index) { return "lfo_" + slotId(index) + "_"; }
     static juce::StringArray destinations()
     {
-        return { "None", "Tape Depth", "Tape Wow Rate", "Tremolo Depth", "Tremolo Rate", "Saturation Drive",
-                 "Saturation Mix", "Resampler Drive", "Resampler Rate", "Chorus Depth", "Chorus Saturation", "Chorus Mix",
-                 "Delay Feedback", "Delay Saturation", "Delay Mix", "Reverse Forward", "Reverse Pitch", "Reverse Mix",
-                 "Reverb Decay", "Reverb Mix", "Stretch Ratio", "Stretch Cycle", "Stretch Mix",
-                 "VHS Wear", "VHS Tracking", "VHS Wobble", "VHS Mix",
-                 "Tape Flutter Rate", "Tape Flutter Amount", "Tremolo Shape", "Saturation Frequency",
-                 "Saturation Tone", "Resampler Jitter", "Chorus Rate", "Chorus Width", "Delay Analog",
-                 "Reverse HPF", "Reverb Size", "Reverb Pre Delay",
-                 "Grain Size", "Grain Density", "Grain Pitch", "Grain Mix",
-                 "Grain Position", "Grain Feedback", "Grain Window", "Grain Pitch Random", "Grain Size Random",
-                 "Grain Density Random", "Grain Width", "Grain Offset", "Grain Voices", "Grain Stretch Speed",
-                 "Grain Tone LPF", "Grain Tone HPF",
-                 "Spectral Amount", "Spectral Tone", "Spectral Mix",
-                 "Convolution Width", "Convolution Mix",
-                 "Resonator Decay", "Resonator Tone", "Resonator Mix", "Vocoder Formant", "Vocoder Mix" };
+        return { "None", "Warbler Depth", "Warbler Wow Rate", "Shiver Depth", "Shiver Rate", "Ember Drive",
+                 "Ember Mix", "Bitrot Drive", "Bitrot Rate", "Mirage Depth", "Mirage Saturation", "Mirage Mix",
+                 "Echolot Feedback", "Echolot Saturation", "Echolot Mix", "Rewind Forward", "Rewind Pitch", "Rewind Mix",
+                 "Halo Decay", "Halo Mix", "Taffy Ratio", "Taffy Cycle", "Taffy Mix",
+                 "Camcorder Wear", "Camcorder Tracking", "Camcorder Wobble", "Camcorder Mix",
+                 "Warbler Flutter Rate", "Warbler Flutter Amount", "Shiver Shape", "Ember Frequency",
+                 "Ember Tone", "Bitrot Jitter", "Mirage Rate", "Mirage Width", "Echolot Analog",
+                 "Rewind HPF", "Halo Size", "Halo Pre Delay",
+                 "Swarm Size", "Swarm Density", "Swarm Pitch", "Swarm Mix",
+                 "Swarm Position", "Swarm Feedback", "Swarm Window", "Swarm Pitch Random", "Swarm Size Random",
+                 "Swarm Density Random", "Swarm Width", "Swarm Offset", "Swarm Voices", "Swarm Stretch Speed",
+                 "Swarm Tone LPF", "Swarm Tone HPF",
+                 "Prism Amount", "Prism Tone", "Prism Mix",
+                 "Postcard Width", "Postcard Mix",
+                 "Windharp Decay", "Windharp Tone", "Windharp Mix", "Choirbot Formant", "Choirbot Mix" };
     }
 
     static float raw(const Value* p) { return p->load(std::memory_order_relaxed); }

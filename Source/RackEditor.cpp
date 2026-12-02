@@ -1,4 +1,5 @@
 #include "RackEditor.h"
+#include "EffectNames.h"
 #include "RackPresets.h"
 #include "PresetLibrary.h"
 #include "RetroArt.h"
@@ -79,19 +80,8 @@ void styleButton(juce::TextButton& control, ButtonFace face)
     control.setMouseClickGrabsKeyboardFocus(false);
 }
 
-struct ModuleInfo
-{
-    const char* name;
-    const char* prefix;
-};
-
-constexpr std::array<ModuleInfo, editorModuleCount> modules {{
-    { "Tape", "tape" }, { "Tremolo", "tremolo" }, { "Saturation", "saturation" },
-    { "Resampler", "resampler" }, { "Chorus", "chorus" }, { "Delay", "delay" },
-    { "Reverse", "reverse" }, { "Reverb", "reverb" }, { "Stretch", "stretch" }, { "VHS", "vhs" },
-    { "Grain", "grain" }, { "Spectral", "spectral" }, { "Convolution", "convolution" },
-    { "Resonator", "resonator" }, { "Vocoder", "vocoder" }
-}};
+constexpr const auto& modules = rack::effectNames;
+static_assert(modules.size() == editorModuleCount);
 
 // Overshoots its end a little and settles back, like a part landing against a spring stop.
 float easeOutBack(float u)
