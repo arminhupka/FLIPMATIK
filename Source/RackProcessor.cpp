@@ -16,6 +16,8 @@
 #include "Convolver.h"
 #include "Resonator.h"
 #include "Vocoder.h"
+#include "PitchShifter.h"
+#include "Destructor.h"
 #include "TapeTransport.h"
 #include "GenerationLoss.h"
 
@@ -55,11 +57,14 @@ enum Parameter
     spectralActive, spectralMode, spectralAmount, spectralSize, spectralTone, spectralMix, spectralRate,
     resamplerBits, resamplerMachine, resamplerStarve, resamplerSkew, resamplerStutter,
     convolutionActive, convolutionImpulse, convolutionSize, convolutionDecay, convolutionPreDelay,
-    convolutionLowCut, convolutionHighCut, convolutionWidth, convolutionMix,
+    convolutionLowCut, convolutionHighCut, convolutionWidth, convolutionMix, convolutionDry,
     resonatorActive, resonatorChord, resonatorKey, resonatorOctave, resonatorBody, resonatorDecay, resonatorTone,
     resonatorSpread, resonatorWidth, resonatorMix,
     vocoderActive, vocoderCarrier, vocoderChord, vocoderKey, vocoderOctave, vocoderBands, vocoderFormant,
     vocoderResponse, vocoderSibilance, vocoderMix,
+    pitchActive, pitchSemitones, pitchFine, pitchFormant, pitchFormantMode, pitchGlide, pitchMix,
+    distortionActive, distortionMode, distortionDrive, distortionTone, distortionLevel, distortionMix, distortionBias,
+    distortionTight, distortionGate,
     parameterCount
 };
 
@@ -97,32 +102,35 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "spectral_active", "spectral_mode", "spectral_amount", "spectral_size", "spectral_tone", "spectral_mix",
     "spectral_rate", "resampler_bits", "resampler_machine", "resampler_starve", "resampler_skew", "resampler_stutter",
     "convolution_active", "convolution_ir", "convolution_size", "convolution_decay", "convolution_pre_delay",
-    "convolution_low_cut", "convolution_high_cut", "convolution_width", "convolution_mix",
+    "convolution_low_cut", "convolution_high_cut", "convolution_width", "convolution_mix", "convolution_dry",
     "resonator_active", "resonator_chord", "resonator_key", "resonator_octave", "resonator_body", "resonator_decay",
     "resonator_tone", "resonator_spread", "resonator_width", "resonator_mix",
     "vocoder_active", "vocoder_carrier", "vocoder_chord", "vocoder_key", "vocoder_octave", "vocoder_bands",
-    "vocoder_formant", "vocoder_response", "vocoder_sibilance", "vocoder_mix"
+    "vocoder_formant", "vocoder_response", "vocoder_sibilance", "vocoder_mix",
+    "pitch_active", "pitch_semitones", "pitch_fine", "pitch_formant", "pitch_formant_mode", "pitch_glide", "pitch_mix",
+    "distortion_active", "distortion_mode", "distortion_drive", "distortion_tone", "distortion_level", "distortion_mix",
+    "distortion_bias", "distortion_tight", "distortion_gate"
 };
 
 enum Module
 {
     tapeModule, tremoloModule, saturationModule, resamplerModule, chorusModule, delayModule,
     reverseModule, reverbModule, stretchModule, vhsModule, grainModule, spectralModule, convolutionModule, resonatorModule,
-    vocoderModule, moduleCount
+    vocoderModule, pitchModule, destructorModule, moduleCount
 };
 using ChainOrder = std::array<Module, moduleCount>;
 // The chain as it runs. A custom rack holds at most cartridgeSlots cards, but a preset's fixed rack runs every effect
 // type, which can be more than there are slots.
 using ProcessingOrder = std::array<int, std::max(static_cast<size_t>(rack::cartridgeSlots), static_cast<size_t>(moduleCount))>;
 static_assert(moduleCount == rack::editorModuleCount);
-static_assert(moduleCount * rack::cartridgeCopies <= 32, "leavingCartridges keeps one bit per instance");
+static_assert(moduleCount * rack::cartridgeCopies <= 64, "leavingCartridges keeps one bit per instance");
 constexpr std::array cartridgePrefixes { "tape_", "tremolo_", "saturation_", "resampler_", "chorus_",
                                          "delay_", "reverse_", "reverb_", "stretch_", "vhs_", "grain_", "spectral_",
-                                         "convolution_", "resonator_", "vocoder_" };
+                                         "convolution_", "resonator_", "vocoder_", "pitch_", "distortion_" };
 constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationActive, resamplerActive,
                                         chorusActive, delayActive, reverseActive, reverbActive, stretchActive,
                                         vhsActive, grainActive, spectralActive, convolutionActive,
-                                        resonatorActive, vocoderActive };
+                                        resonatorActive, vocoderActive, pitchActive, distortionActive };
 // Sessions saved before version 11 packed a custom rack of up to 12 cards into one 64-bit word: 5 bits per slot
 // (instance + 2; 0 ends the list, 1 is an empty slot), with the top bit marking the rack as custom.
 constexpr uint64_t legacyCustomRack = uint64_t{1} << 63;
@@ -212,6 +220,8 @@ struct EffectBank
     rack::Convolver convolutionEffect;
     rack::ResonatorBank resonatorEffect;
     rack::VocoderBank vocoderEffect;
+    rack::PitchShifter pitchEffect;
+    rack::Destructor destructorEffect;
     rack::AnalogMotion analogMotion;
     std::array<juce::SmoothedValue<float>, moduleCount> moduleWet;
     // A cartridge just put into the rack swells in from silence while its card drops out of the dock, instead of
@@ -458,7 +468,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(convolutionLowCut, "Postcard Low Cut", "Hz", 20, 1000, 1, 20, 150);
     number(convolutionHighCut, "Postcard High Cut", "Hz", 1000, 20000, 1, 20000, 6000);
     number(convolutionWidth, "Postcard Width", "%", 0, 150, .1f, 100);
-    number(convolutionMix, "Postcard Mix", "%", 0, 100, .1f, 35);
+    // The Wet knob keeps the old Mix parameter's ID, so automation and saved sessions still find it.
+    number(convolutionMix, "Postcard Wet", "%", 0, 100, .1f, 35);
+    number(convolutionDry, "Postcard Dry", "%", 0, 100, .1f, 100);
     toggle(resonatorActive, "Windharp Active", false);
     choice(resonatorChord, "Windharp Chord", rack::Harmony::chordNames(), 0);
     choice(resonatorKey, "Windharp Key", rack::Harmony::keyNames(), 9);
@@ -479,6 +491,22 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(vocoderResponse, "Choirbot Response", "ms", 2, 200, .1f, 20, 30);
     number(vocoderSibilance, "Choirbot Sibilance", "%", 0, 100, .1f, 30);
     number(vocoderMix, "Choirbot Mix", "%", 0, 100, .1f, 80);
+    toggle(pitchActive, "Shifty Active", false);
+    number(pitchSemitones, "Shifty Pitch", "st", -24, 24, 1, 0);
+    number(pitchFine, "Shifty Fine", "ct", -100, 100, 1, 0);
+    number(pitchFormant, "Shifty Formant", "st", -12, 12, .01f, 0);
+    choice(pitchFormantMode, "Shifty Formant Mode", rack::PitchShifter::formantModeNames(), 0);
+    number(pitchGlide, "Shifty Glide", "ms", 0, 2000, 1, 0, 150);
+    number(pitchMix, "Shifty Mix", "%", 0, 100, .1f, 100);
+    toggle(distortionActive, "Destructor Active", false);
+    choice(distortionMode, "Destructor Mode", { "Hard", "Diode", "Fuzz", "Fold", "Rectify" }, 0);
+    number(distortionDrive, "Destructor Drive", "%", 0, 100, .1f, 50);
+    number(distortionTone, "Destructor Tone", "%", 0, 100, .1f, 50);
+    number(distortionLevel, "Destructor Level", "dB", -24, 12, .1f, 0);
+    number(distortionMix, "Destructor Mix", "%", 0, 100, .1f, 100);
+    number(distortionBias, "Destructor Bias", "%", -100, 100, .1f, 0);
+    number(distortionTight, "Destructor Tight", "Hz", 20, 500, 1, 60, 120);
+    number(distortionGate, "Destructor Gate", "dB", -80, -20, .1f, -80);
     for (auto& parameter : secondary)
         layout.add(std::move(parameter));
     return layout;
@@ -501,7 +529,8 @@ public:
             values[1][i] = state.getRawParameterValue(secondaryId(parameterIds[i]));
         }
         defaultState = state.copyState();
-        modulationParameters.setShapeSource(&shapeExchange);
+        for (size_t i = 0; i < shapeExchange.size(); ++i)
+            modulationParameters.setShapeSource(i, &shapeExchange[i]);
         for (const auto& id : machineIds())
             state.addParameterListener(id, this);
         // Convolution cards rebuild their impulse here, off the audio thread, when IR, Size or Decay change.
@@ -552,6 +581,8 @@ public:
             bank.convolutionEffect.prepare(sampleRate, convolutionControls(routed, layer));
             bank.resonatorEffect.prepare(sampleRate, resonatorControls(routed, layer));
             bank.vocoderEffect.prepare(sampleRate, vocoderControls(routed, layer));
+            bank.pitchEffect.prepare(sampleRate, pitchControls(routed, layer));
+            bank.destructorEffect.prepare(sampleRate, destructorControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 rack::initialise(bank.moduleWet[i], sampleRate, value(enabledParameters[i], layer), powerSeconds);
@@ -568,7 +599,8 @@ public:
 
         // The dry path of Global Mix waits as long as the Spectral and Convolution cards in the chain do. Their latency is fixed,
         // so it is known here; a card present when playback starts is accounted for at once.
-        const auto latency = banks[0].spectralEffect.latencySamples() + banks[0].convolutionEffect.latencySamples();
+        const auto latency = banks[0].spectralEffect.latencySamples() + banks[0].convolutionEffect.latencySamples()
+                           + banks[0].pitchEffect.latencySamples();
         size_t ringSize = 1;
         while (ringSize < static_cast<size_t>(4 * latency + 8))
             ringSize <<= 1;
@@ -649,6 +681,8 @@ public:
             bank.convolutionEffect.setTargets(convolutionControls(routed, layer));
             bank.resonatorEffect.setTargets(resonatorControls(routed, layer));
             bank.vocoderEffect.setTargets(vocoderControls(routed, layer));
+            bank.pitchEffect.setTargets(pitchControls(routed, layer));
+            bank.destructorEffect.setTargets(destructorControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
                 bank.moduleWet[i].setTargetValue(value(enabledParameters[i], layer));
         }
@@ -669,7 +703,7 @@ public:
                 break;
             auto& entry = banks[instance / moduleCount].moduleEntry[instance % moduleCount];
             const auto stays = std::find(newOrder.begin(), newOrder.end(), instance) != newOrder.end();
-            const auto fadingOut = !stays || (leaving & (1u << static_cast<unsigned>(instance))) != 0;
+            const auto fadingOut = !stays || (leaving & (uint64_t{1} << static_cast<unsigned>(instance))) != 0;
             if (fadingOut && entry.getTargetValue() > 0.0f)
                 rampEntry(entry, 0.0f, exitSeconds);
             else if (!fadingOut && entry.getTargetValue() < 1.0f)
@@ -679,12 +713,12 @@ public:
         }
         orderFade.setTargetValue(newOrder == activeOrder || departingSounds ? 1.0f : 0.0f);
         // A mark for a cartridge no longer in the rack has done its job; dropping it lets the same effect come back.
-        auto present = 0u;
+        auto present = uint64_t{0};
         for (const auto instance : newOrder)
         {
             if (instance < 0)
                 break;
-            present |= 1u << static_cast<unsigned>(instance);
+            present |= uint64_t{1} << static_cast<unsigned>(instance);
         }
         if ((leaving & ~present) != 0)
             leavingCartridges.fetch_and(present, std::memory_order_acq_rel);
@@ -828,6 +862,8 @@ public:
                 tail = std::max(tail, banks[layer].resonatorEffect.tailSeconds());
             if (type == vocoderModule)
                 tail = std::max(tail, banks[layer].vocoderEffect.tailSeconds());
+            if (type == pitchModule)
+                tail = std::max(tail, banks[layer].pitchEffect.tailSeconds());
         }
         return tail + (globalPitchAmount() == 0 ? 0.0 : globals.pitchTailSeconds());
     }
@@ -840,10 +876,11 @@ public:
     void getStateInformation(juce::MemoryBlock& output) override
     {
         auto updated = state.copyState();
-        updated.setProperty("stateVersion", 11, nullptr);
+        updated.setProperty("stateVersion", 13, nullptr);
         if (const auto [order, custom] = layout.load(); custom)
             updated.setProperty("cartridges", cartridgeList(order), nullptr);
-        updated.setProperty("shapeCurve", shapeCurve().toText(), nullptr);
+        updated.setProperty("shapeCurve", shapeCurve(0).toText(), nullptr);
+        updated.setProperty("shapeCurve2", shapeCurve(1).toText(), nullptr);
         const auto identity = presetIdentity();
         if (identity.origin >= 0)
             updated.setProperty("presetOrigin", identity.origin, nullptr);
@@ -912,7 +949,7 @@ private:
         {
             const auto restored = juce::ValueTree::fromXml(*xml);
             const auto version = static_cast<int>(restored.getProperty("stateVersion", 1));
-            if (version < 1 || version > 11)
+            if (version < 1 || version > 13)
                 return false;
 
             rackGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -923,6 +960,14 @@ private:
                 auto target = migrated.getChildWithProperty("id", parameter.getProperty("id"));
                 if (target.isValid() && parameter.hasProperty("value"))
                     target.setProperty("value", parameter.getProperty("value"), nullptr);
+            }
+            // Racks saved before Convolution had a Dry knob mixed the reverb in against the dry signal: Dry is what Mix left.
+            for (const auto& mixId : { juce::String(parameterIds[convolutionMix]), secondaryId(parameterIds[convolutionMix]) })
+            {
+                const auto dryId = mixId.replace("convolution_mix", "convolution_dry");
+                const auto old = restored.getChildWithProperty("id", mixId);
+                if (old.isValid() && !restored.getChildWithProperty("id", dryId).isValid())
+                    migrated.getChildWithProperty("id", dryId).setProperty("value", 100.0f - static_cast<float>(old.getProperty("value", 35.0f)), nullptr);
             }
             // Racks saved before the Resampler had Bits ran it at full depth; keep them sounding the same.
             for (const auto& id : { juce::String(parameterIds[resamplerBits]), secondaryId(parameterIds[resamplerBits]) })
@@ -936,15 +981,19 @@ private:
                 custom = restored.hasProperty("cartridges");
                 if (custom)
                     order = parseCartridges(restored.getProperty("cartridges").toString());
+                // Racks saved before the Pitch cartridge numbered second copies from 15; they now start at moduleCount.
+                if (version <= 12)
+                    for (auto& item : order)
+                        if (item >= (version == 11 ? pitchModule : destructorModule))
+                            item += moduleCount - (version == 11 ? pitchModule : destructorModule);
             }
             else
             {
                 auto packed = static_cast<uint64_t>(restored.getProperty("cartridgeOrder").toString().getHexValue64());
                 // Racks saved with fewer effects numbered second copies from that count; they now start later.
-                if (version < 10)
-                    packed = withNewNumbering(packed, version < 6 ? vhsModule : version < 7 ? grainModule
-                                                     : version < 8 ? spectralModule : version < 9 ? convolutionModule
-                                                     : resonatorModule);
+                packed = withNewNumbering(packed, version < 6 ? vhsModule : version < 7 ? grainModule
+                                                 : version < 8 ? spectralModule : version < 9 ? convolutionModule
+                                                 : version < 10 ? resonatorModule : pitchModule);
                 custom = (packed & legacyCustomRack) != 0;
                 if (custom)
                     order = decodeLegacyCartridges(packed);
@@ -954,8 +1003,11 @@ private:
             state.replaceState(migrated);
             layout.store(order, custom);
             // Sessions from before the SHAPE source get its default curve.
-            setShapeCurve(restored.hasProperty("shapeCurve") ? rack::ShapeCurve::fromText(restored.getProperty("shapeCurve").toString())
-                                                             : rack::ShapeCurve {});
+            // Sessions from before the second SHAPE get its default curve too.
+            setShapeCurve(0, restored.hasProperty("shapeCurve") ? rack::ShapeCurve::fromText(restored.getProperty("shapeCurve").toString())
+                                                                : rack::ShapeCurve {});
+            setShapeCurve(1, restored.hasProperty("shapeCurve2") ? rack::ShapeCurve::fromText(restored.getProperty("shapeCurve2").toString())
+                                                                 : rack::ShapeCurve {});
             const auto origin = static_cast<int>(restored.getProperty("presetOrigin", -1));
             const auto isPreset = origin >= 0 && origin < static_cast<int>(rack::presets().size());
             const auto isGenerated = origin >= rack::generatedOriginBase
@@ -1090,7 +1142,7 @@ private:
     // still fading out), since there the power switch is what takes it out of the chain.
     int updateLatentPresence(bool immediately = false)
     {
-        return updateSpectralPresence(immediately) + updateConvolutionPresence(immediately);
+        return updateSpectralPresence(immediately) + updateConvolutionPresence(immediately) + updatePitchPresence(immediately);
     }
 
     int updateConvolutionPresence(bool immediately = false)
@@ -1107,6 +1159,22 @@ private:
             count += present ? 1 : 0;
         }
         return count * banks[0].convolutionEffect.latencySamples();
+    }
+
+    int updatePitchPresence(bool immediately = false)
+    {
+        const auto custom = layout.isCustom();
+        auto count = 0;
+        for (int layer = 0; layer < rack::cartridgeCopies; ++layer)
+        {
+            const auto instance = layer * moduleCount + pitchModule;
+            const auto inOrder = std::find(activeOrder.begin(), activeOrder.end(), instance) != activeOrder.end();
+            const auto present = inOrder && (custom || value(pitchActive, layer) > .5f
+                                             || banks[layer].moduleWet[pitchModule].getCurrentValue() > .001f);
+            banks[layer].pitchEffect.setPresent(present, immediately);
+            count += present ? 1 : 0;
+        }
+        return count * banks[0].pitchEffect.latencySamples();
     }
 
     int updateSpectralPresence(bool immediately = false)
@@ -1173,7 +1241,7 @@ private:
     {
         if (instance < 0 || instance >= moduleCount * rack::cartridgeCopies)
             return;
-        const auto bit = 1u << static_cast<unsigned>(instance);
+        const auto bit = uint64_t{1} << static_cast<unsigned>(instance);
         if (leaving)
             leavingCartridges.fetch_or(bit, std::memory_order_release);
         else
@@ -1255,6 +1323,11 @@ private:
         return banks[instance / moduleCount].vocoderEffect.picture();
     }
 
+    rack::PitchPicture pitchPicture(int instance) const override
+    {
+        return banks[instance / moduleCount].pitchEffect.picture();
+    }
+
     rack::ImpulsePicture convolutionPicture(int instance) const override
     {
         return banks[instance / moduleCount].convolutionEffect.picture();
@@ -1301,7 +1374,8 @@ private:
         rack::CartridgeOrder blank;
         blank.fill(rack::noCartridge);
         layout.store(blank, false);
-        setShapeCurve({});
+        setShapeCurve(0, {});
+        setShapeCurve(1, {});
         currentPreset.store(identity, std::memory_order_relaxed);
         orderEdit.fetch_add(1, std::memory_order_release);
         updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
@@ -1364,17 +1438,18 @@ private:
 
     rack::ModulationActivity modulationActivity() const override { return modulation.activity(); }
 
-    rack::ShapeCurve shapeCurve() const override
+    rack::ShapeCurve shapeCurve(int index) const override
     {
         const juce::ScopedLock lock(shapeLock);
-        return shapeModel;
+        return shapeModel[static_cast<size_t>(juce::jlimit(0, 1, index))];
     }
 
-    void setShapeCurve(const rack::ShapeCurve& curve) override
+    void setShapeCurve(int index, const rack::ShapeCurve& curve) override
     {
+        const auto slot = static_cast<size_t>(juce::jlimit(0, 1, index));
         const juce::ScopedLock lock(shapeLock);
-        shapeModel = curve;
-        shapeExchange.store(rack::bake(curve));
+        shapeModel[slot] = curve;
+        shapeExchange[slot].store(rack::bake(curve));
     }
 
     void renderChainFrame(std::array<float, 2>& frame, int channelCount, const std::array<rack::MotionFrames, rack::cartridgeCopies>& motions)
@@ -1429,6 +1504,8 @@ private:
                 case convolutionModule: bank.convolutionEffect.process(frame, channelCount, wet); break;
                 case resonatorModule: bank.resonatorEffect.process(frame, channelCount, wet); break;
                 case vocoderModule: bank.vocoderEffect.process(frame, channelCount, wet); break;
+                case pitchModule: bank.pitchEffect.process(frame, channelCount, wet); break;
+                case destructorModule: bank.destructorEffect.process(frame, channelCount, wet); break;
                 case moduleCount: jassertfalse; break;
             }
         }
@@ -1468,6 +1545,8 @@ private:
         bank.convolutionEffect.setTargets(convolutionControls(routed, layer));
         bank.resonatorEffect.setTargets(resonatorControls(routed, layer));
         bank.vocoderEffect.setTargets(vocoderControls(routed, layer));
+        bank.pitchEffect.setTargets(pitchControls(routed, layer));
+        bank.destructorEffect.setTargets(destructorControls(routed, layer));
     }
     float globalPitchAmount() const { return value(globalPitch) + .01f * value(globalDetune); }
 
@@ -1503,6 +1582,8 @@ private:
         result[convolutionModule] = convolutionModule;
         result[resonatorModule] = resonatorModule;
         result[vocoderModule] = vocoderModule;
+        result[pitchModule] = pitchModule;
+        result[destructorModule] = destructorModule;
         return result;
     }
 
@@ -1640,6 +1721,7 @@ private:
         c.highCut = value(convolutionHighCut, layer);
         c.width = route(percent(convolutionWidth, layer), m, rack::convolutionWidthTarget, 0, 1.5f);
         c.mix = route(percent(convolutionMix, layer), m, rack::convolutionMixTarget, 0, 1);
+        c.dry = route(percent(convolutionDry, layer), m, rack::convolutionDryTarget, 0, 1);
         return c;
     }
 
@@ -1655,6 +1737,32 @@ private:
         c.spread = value(resonatorSpread, layer);
         c.width = percent(resonatorWidth, layer);
         c.mix = route(percent(resonatorMix, layer), m, rack::resonatorMixTarget, 0, 1);
+        return c;
+    }
+
+    rack::DestructorControls destructorControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::DestructorControls c;
+        c.mode = juce::jlimit(0, 4, option(distortionMode, layer));
+        c.drive = route(percent(distortionDrive, layer), m, rack::destructorDriveTarget, 0, 1);
+        c.tone = route(percent(distortionTone, layer), m, rack::destructorToneTarget, 0, 1);
+        c.levelDb = value(distortionLevel, layer);
+        c.mix = route(percent(distortionMix, layer), m, rack::destructorMixTarget, 0, 1);
+        c.bias = percent(distortionBias, layer);
+        c.tightHz = value(distortionTight, layer);
+        c.gateDb = value(distortionGate, layer);
+        return c;
+    }
+
+    rack::PitchControls pitchControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::PitchControls c;
+        c.semitones = route(value(pitchSemitones, layer), m, rack::pitchSemitonesTarget, -24, 24);
+        c.fine = value(pitchFine, layer);
+        c.formant = route(value(pitchFormant, layer), m, rack::pitchFormantTarget, -12, 12);
+        c.formantMode = juce::jlimit(0, 1, option(pitchFormantMode, layer));
+        c.glideMs = value(pitchGlide, layer);
+        c.mix = route(percent(pitchMix, layer), m, rack::pitchMixTarget, 0, 1);
         return c;
     }
 
@@ -1704,8 +1812,8 @@ private:
     juce::ValueTree defaultState;
     std::atomic<int> machinesQuiet { 0 };
     // The SHAPE curve: edited on the message thread (and by state loading), published to the audio thread baked.
-    rack::ShapeTableExchange shapeExchange;
-    rack::ShapeCurve shapeModel;
+    std::array<rack::ShapeTableExchange, 2> shapeExchange;
+    std::array<rack::ShapeCurve, 2> shapeModel;
     juce::CriticalSection shapeLock;
     std::array<std::atomic<bool>, 2> pendingMachine {};
     std::atomic<unsigned> orderEdit { 0 };
@@ -1728,7 +1836,7 @@ private:
     RackLayout layout;
     juce::SmoothedValue<float> mix, orderFade;
     // Instances whose cartridge is being pulled out of the rack, one bit each.
-    std::atomic<uint32_t> leavingCartridges { 0 };
+    std::atomic<uint64_t> leavingCartridges { 0 };
 
     // Starts `entry` towards `target` from wherever it is now, taking `seconds` for the whole way.
     void rampEntry(juce::SmoothedValue<float>& entry, float target, double seconds)

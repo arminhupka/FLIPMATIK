@@ -7,14 +7,19 @@
 #include "Convolver.h"
 #include "Resonator.h"
 #include "Vocoder.h"
+#include "PitchShifter.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 
 namespace rack
 {
-inline constexpr size_t editorModuleCount = 15;
+inline constexpr size_t editorModuleCount = 17;
 inline constexpr int cartridgeSlots = 30;
+
+// Whether the plug-in opens with its sign-in window. Once it has been dismissed in a process it stays away until the
+// host is restarted. Tests that are not about the window switch it off.
+inline bool showLoginWindow = true;
 inline constexpr int cartridgeCopies = 2;
 inline constexpr int noCartridge = -2;
 inline constexpr int emptyCartridge = -1;
@@ -57,10 +62,13 @@ public:
     // The band levels of a Vocoder card's voice, for its screen.
     virtual VocoderPicture vocoderPicture(int instance) const = 0;
 
-    // The SHAPE modulation source's hand-drawn curve. Setting it takes effect on the next audio block and is saved
-    // with the session.
-    virtual ShapeCurve shapeCurve() const = 0;
-    virtual void setShapeCurve(const ShapeCurve& curve) = 0;
+    // The input's spectrum and the formant curves of a Shifty card, for its screen.
+    virtual PitchPicture pitchPicture(int instance) const = 0;
+
+    // A SHAPE modulation source's hand-drawn curve (index 0 is SHAPE, 1 is SHAPE 2). Setting it takes effect on the
+    // next audio block and is saved with the session.
+    virtual ShapeCurve shapeCurve(int index) const = 0;
+    virtual void setShapeCurve(int index, const ShapeCurve& curve) = 0;
     virtual std::array<float, 2> takeOutputPeaks() = 0;
     virtual void loadPreset(int index) = 0;
     virtual bool loadPresetFile(const juce::File& file) = 0;

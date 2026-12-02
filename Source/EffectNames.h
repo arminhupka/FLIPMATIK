@@ -11,23 +11,26 @@ struct EffectName
 {
     const char* name;
     const char* prefix;
+    const char* about; // a sentence or two for the tooltip on the cartridge's shelf
 };
 
-inline constexpr std::array<EffectName, 15> effectNames {{
-    { "Warbler", "tape" },
-    { "Shiver", "tremolo" },
-    { "Ember", "saturation" },
-    { "Bitrot", "resampler" },
-    { "Mirage", "chorus" },
-    { "Echolot", "delay" },
-    { "Rewind", "reverse" },
-    { "Halo", "reverb" },
-    { "Taffy", "stretch" },
-    { "Camcorder", "vhs" },
-    { "Swarm", "grain" },
-    { "Prism", "spectral" },
-    { "Postcard", "convolution" },
-    { "Windharp", "resonator" },
-    { "Choirbot", "vocoder" }
+inline constexpr std::array<EffectName, 17> effectNames {{
+    { "Warbler", "tape", "Tape wow and flutter: slow pitch drift and fast wobble, with dropouts, noise and aged colour." },
+    { "Shiver", "tremolo", "Tremolo: pulses the volume in time with the tempo or at a free rate, with its own shape and stereo mode." },
+    { "Ember", "saturation", "Saturation: warms and thickens the sound, from soft tape-like curves to a gritty pedal-style drive." },
+    { "Bitrot", "resampler", "Lo-fi resampler: crushes the sample rate and bit depth, with machine models, jitter and stutter." },
+    { "Mirage", "chorus", "Chorus: layers a slowly swaying copy of the sound for width and shimmer." },
+    { "Echolot", "delay", "Delay: repeating echoes with feedback, tempo sync, ping-pong, analogue grit and freeze." },
+    { "Rewind", "reverse", "Reverse delay: plays slices of the sound backwards, in time with the beat." },
+    { "Halo", "reverb", "Reverb: room, plate or hall space, with pre-delay, damping and modulation." },
+    { "Taffy", "stretch", "Time stretch: slows and warps the audio as it plays, pulling it like taffy." },
+    { "Camcorder", "vhs", "VHS wear: worn-tape wobble, tracking errors and soft, smeared colour." },
+    { "Swarm", "grain", "Granular cloud: chops the input into tiny grains you can scatter, pitch and stretch." },
+    { "Prism", "spectral", "Spectral mutator: freezes, smears, drifts or warps the spectrum for glassy textures." },
+    { "Postcard", "convolution", "Convolution reverb: puts the sound in a real room, plate or spring tank from a recorded impulse." },
+    { "Windharp", "resonator", "Resonator: rings the input through tuned strings, so any sound plays a chord." },
+    { "Choirbot", "vocoder", "Vocoder: your input sings through a synthesized choir, robot or organ on the chord you pick." },
+    { "Shifty", "pitch", "Pitch shifter: moves the pitch up or down and shifts the formants on their own, from natural to chipmunk." },
+    { "Destructor", "distortion", "Distortion: five harsh characters, hard clip, diode, fuzz, folder and rectifier, for when saturation is not enough." }
 }};
 }

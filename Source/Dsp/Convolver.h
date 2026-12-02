@@ -20,7 +20,8 @@ struct ConvolverControls
     float lowCut = 20.0f;     // Hz, on the reverb only
     float highCut = 20000.0f; // Hz, on the reverb only
     float width = 1.0f;       // 0..1.5, stereo width of the reverb
-    float mix = .35f;         // 0..1
+    float dry = 1.0f;         // 0..1, level of the untouched signal
+    float mix = .35f;         // 0..1, level of the reverb (the Wet knob)
 };
 
 // The impulse responses the Convolution card offers: the recorded library bundled with the plug-in (ImpulsePack),
@@ -130,6 +131,7 @@ public:
         initialise(preDelay, sampleRate, controls.preDelayMs * .001f * static_cast<float>(sampleRate), .05);
         initialise(width, sampleRate, controls.width, .02);
         initialise(mix, sampleRate, controls.mix, .02);
+        initialise(dryLevel, sampleRate, controls.dry, .02);
         initialise(presence, sampleRate, wasPresent ? 1.0f : 0.0f, .025);
         idle = 0;
         setTargets(controls);
@@ -142,6 +144,7 @@ public:
         preDelay.setTargetValue(juce::jlimit(0.0f, .25f, controls.preDelayMs * .001f) * static_cast<float>(sampleRate));
         width.setTargetValue(controls.width);
         mix.setTargetValue(controls.mix);
+        dryLevel.setTargetValue(controls.dry);
         if (controls.lowCut != lowCut || controls.highCut != highCut)
         {
             lowCut = controls.lowCut;
@@ -225,12 +228,14 @@ public:
         reverb = { mid + side, mid - side };
 
         const auto amount = mix.getNextValue();
+        const auto dryAmount = dryLevel.getNextValue();
         for (int channel = 0; channel < channelCount; ++channel)
         {
             const auto index = static_cast<size_t>(channel);
             const auto dry = dryRing[index][position];
             dryRing[index][position] = frame[index];
-            const auto effect = std::lerp(dry, channelCount > 1 ? reverb[index] : mid, amount);
+            // Dry and wet are two levels of their own: the untouched signal and the reverb.
+            const auto effect = dry * dryAmount + (channelCount > 1 ? reverb[index] : mid) * amount;
             frame[index] = std::lerp(untouched[index], std::lerp(dry, effect, wet), inPath);
         }
 
@@ -380,7 +385,7 @@ private:
     std::array<Filters, 2> filters;
     BiquadCoefficients lowCoefficients, highCoefficients;
     float lowCut = -1, highCut = -1;
-    juce::SmoothedValue<float> preDelay, width, mix, presence;
+    juce::SmoothedValue<float> preDelay, width, mix, dryLevel, presence;
     mutable juce::SpinLock pictureLock;
     ImpulsePicture shown;
     juce::int64 idle = 0;

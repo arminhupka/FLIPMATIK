@@ -84,12 +84,13 @@ struct CartridgeIds
     const char* active;
 };
 
-inline constexpr std::array<CartridgeIds, 15> cartridgeIds {{
+inline constexpr std::array<CartridgeIds, 17> cartridgeIds {{
     { "tape", "tape_active" }, { "tremolo", "tremolo_active" }, { "saturation", "saturation_active" },
     { "resampler", "resampler_active" }, { "chorus", "chorus_active" }, { "delay", "delay_active" },
     { "reverse", "reverse_active" }, { "reverb", "reverb_active" }, { "stretch", "stretch_active" },
     { "vhs", "vhs_active" }, { "grain", "grain_active" }, { "spectral", "spectral_active" },
-    { "convolution", "convolution_active" }, { "resonator", "resonator_active" }, { "vocoder", "vocoder_active" } }};
+    { "convolution", "convolution_active" }, { "resonator", "resonator_active" }, { "vocoder", "vocoder_active" },
+    { "pitch", "pitch_active" }, { "distortion", "distortion_active" } }};
 
 inline std::string cartridgeOf(const char* id)
 {
@@ -133,9 +134,9 @@ inline float impulseIndex(const char* name)
 
 // Settings for the cartridges no factory preset uses, so Generate can reach every effect in the rack. They are not
 // listed in the preset menu.
-inline const std::array<Preset, 10>& generatorExtras()
+inline const std::array<Preset, 16>& generatorExtras()
 {
-    static const std::array<Preset, 10> extras {{
+    static const std::array<Preset, 16> extras {{
         { "Stretch Swell", 2, {{ "stretch_active", 1 }, { "stretch_engine", 0 }, { "stretch_length", 2 },
             { "stretch_shape", 3 }, { "stretch_ratio", 3, 1 }, { "stretch_start", 0 }, { "stretch_land", 70, 15 },
             { "stretch_mix", 55, 10 }} },
@@ -152,14 +153,26 @@ inline const std::array<Preset, 10>& generatorExtras()
             { "spectral_size", 2 }, { "spectral_tone", 50, 10 }, { "spectral_mix", 80, 10 }} },
         { "Convolution Hall", 2, {{ "convolution_active", 1 }, { "convolution_ir", impulseIndex("Hall Grand") }, { "convolution_size", 100, 15 },
             { "convolution_decay", 85, 10 }, { "convolution_pre_delay", 20, 10 }, { "convolution_low_cut", 120, 40 },
-            { "convolution_mix", 35, 10 }} },
+            { "convolution_mix", 35, 10 }, { "convolution_dry", 65 }} },
         { "Convolution Plate", 1, {{ "convolution_active", 1 }, { "convolution_ir", impulseIndex("Plate Classic") }, { "convolution_size", 90, 10 },
-            { "convolution_decay", 70, 15 }, { "convolution_high_cut", 9000, 2000 }, { "convolution_mix", 30, 8 }} },
+            { "convolution_decay", 70, 15 }, { "convolution_high_cut", 9000, 2000 }, { "convolution_mix", 30, 8 }, { "convolution_dry", 70 }} },
         { "Resonator Strings", 4, {{ "resonator_active", 1 }, { "resonator_chord", 0 }, { "resonator_body", 0 },
             { "resonator_decay", 1.6f, .5f }, { "resonator_tone", 50, 12 }, { "resonator_width", 70, 15 },
             { "resonator_mix", 45, 10 }} },
         { "Vocoder Choir", 4, {{ "vocoder_active", 1 }, { "vocoder_carrier", 0 }, { "vocoder_chord", 1 },
-            { "vocoder_formant", 0, 3 }, { "vocoder_response", 25, 10 }, { "vocoder_mix", 75, 10 }} }
+            { "vocoder_formant", 0, 3 }, { "vocoder_response", 25, 10 }, { "vocoder_mix", 75, 10 }} },
+        { "Shifty Octave Down", 2, {{ "pitch_active", 1 }, { "pitch_semitones", -12 }, { "pitch_formant", 0 },
+            { "pitch_formant_mode", 0 }, { "pitch_mix", 70, 10 }} },
+        { "Shifty Chipmunk", 4, {{ "pitch_active", 1 }, { "pitch_semitones", 7 }, { "pitch_formant_mode", 1 },
+            { "pitch_formant", 0 }, { "pitch_mix", 100 }} },
+        { "Shifty Fifth Up Blend", 4, {{ "pitch_active", 1 }, { "pitch_semitones", 7 }, { "pitch_formant_mode", 0 },
+            { "pitch_mix", 45, 10 }} },
+        { "Destructor Wall", 2, {{ "distortion_active", 1 }, { "distortion_mode", 0 }, { "distortion_drive", 70, 10 },
+            { "distortion_tone", 45, 8 }, { "distortion_tight", 110, 20 }, { "distortion_mix", 100 }} },
+        { "Destructor Fuzz Face", 2, {{ "distortion_active", 1 }, { "distortion_mode", 2 }, { "distortion_drive", 65, 10 },
+            { "distortion_tone", 55, 8 }, { "distortion_gate", -52, 5 }, { "distortion_mix", 85, 8 }} },
+        { "Destructor Folded Bell", 2, {{ "distortion_active", 1 }, { "distortion_mode", 3 }, { "distortion_drive", 55, 12 },
+            { "distortion_tone", 60, 10 }, { "distortion_mix", 60, 10 }} }
     }};
     return extras;
 }

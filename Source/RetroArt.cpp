@@ -34,12 +34,12 @@ struct Theme
 };
 
 // Panel colours follow the original hand-painted finishes.
-constexpr std::array<juce::uint32, 15> faceColours {
+constexpr std::array<juce::uint32, 17> faceColours {
     0xffc8b38c, 0xff8a3a2c, 0xff9c7040, 0xff44515b, 0xffc2581c, 0xff4e3444, 0xff5a613d, 0xff3c5a5f, 0xff2d2b52,
-    0xff2b2e33, 0xff1f4a3b, 0xff2b2a5c, 0xff5b2e1c, 0xffd8c8a2, 0xff1f3d4a };
-constexpr std::array<juce::uint32, 15> inspectorColours {
+    0xff2b2e33, 0xff1f4a3b, 0xff2b2a5c, 0xff5b2e1c, 0xffd8c8a2, 0xff1f3d4a, 0xff4b1d3f, 0xff1b1b1f };
+constexpr std::array<juce::uint32, 17> inspectorColours {
     0xff4c443f, 0xff4d393a, 0xff4a3c31, 0xff384044, 0xff4f3e30, 0xff403742, 0xff3e4238, 0xff2f4044, 0xff2c2a42,
-    0xff2a2d31, 0xff233a32, 0xff29284a, 0xff3e2a22, 0xff4a4237, 0xff22343c };
+    0xff2a2d31, 0xff233a32, 0xff29284a, 0xff3e2a22, 0xff4a4237, 0xff22343c, 0xff3a2233, 0xff2a2224 };
 // The VHS sleeve's rainbow, red through blue.
 constexpr std::array<juce::uint32, 5> vhsRainbow { 0xffe8362f, 0xfff28c1c, 0xfff5cf1d, 0xff3fb24c, 0xff2c7fd6 };
 const Colour stretchAmber { 0xffffb347 };
@@ -57,12 +57,18 @@ const Colour resonatorBrass { 0xffc99a3e };
 const Colour resonatorWalnut { 0xff3a281c };
 const Colour vocoderOrange { 0xffff8a3d };
 const Colour vocoderAmber { 0xffffc36b };
+// The Pitch card's hot pink and blush on plum.
+const Colour pitchPink { 0xffff4fa3 };
+const Colour pitchBlush { 0xffffb3d9 };
+// The Distortion card's blood red and hot orange on black.
+const Colour destructorRed { 0xffe0283c };
+const Colour destructorFire { 0xffff6a3d };
 
 // Cards with a quick selector keep a header strip for it; the others give the whole face to their controls.
 bool hasHeader(size_t effect)
 {
     return effect == 0 || effect == 4 || effect == 5 || effect == 7 || effect == 8 || effect == 9 || effect == 10 || effect == 11
-        || effect == 12 || effect == 13 || effect == 14;
+        || effect == 12 || effect == 13 || effect == 14 || effect == 15 || effect == 16;
 }
 
 // Card layouts are written for controls between y = 44 and 226. Cards without a header stretch that range
@@ -683,6 +689,50 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
                                 a.getWidth() * .04f, height);
                 g.setGradientFill(ColourGradient(vocoderAmber, 0, bar.getCentreY(), vocoderOrange.withAlpha(.7f), 0, bar.getY(), true));
                 g.fillRect(bar);
+            }
+            break;
+        }
+        case 16: // Distortion: a sine driven into a hard-clipped square, red on black, with the flat tops glowing.
+        {
+            verticalFill(g, a, Colour(0xff1a1a1d), Colour(0xff050506));
+            g.fillRect(a);
+            juce::Path wave, clipped;
+            constexpr int samples = 80;
+            for (int i = 0; i <= samples; ++i)
+            {
+                const auto u = static_cast<float>(i) / samples;
+                const auto x = a.getX() + a.getWidth() * (.06f + .88f * u);
+                const auto raw = std::sin(juce::MathConstants<float>::twoPi * 2.f * u);
+                const Point p(x, a.getCentreY() - a.getHeight() * .34f * raw);
+                const Point q(x, a.getCentreY() - a.getHeight() * .34f * juce::jlimit(-.62f, .62f, raw * 2.4f));
+                i == 0 ? wave.startNewSubPath(p) : wave.lineTo(p);
+                i == 0 ? clipped.startNewSubPath(q) : clipped.lineTo(q);
+            }
+            g.setColour(destructorRed.withAlpha(.28f));
+            g.strokePath(wave, juce::PathStrokeType(h * .018f));
+            g.setColour(destructorFire.withAlpha(.35f));
+            g.strokePath(clipped, juce::PathStrokeType(h * .06f));
+            g.setColour(destructorRed);
+            g.strokePath(clipped, juce::PathStrokeType(h * .028f));
+            break;
+        }
+        case 15: // Pitch: a staircase of pink bars and the same staircase lifted a step, on plum.
+        {
+            verticalFill(g, a, Colour(0xff2f1228), Colour(0xff12060f));
+            g.fillRect(a);
+            constexpr int count = 8;
+            for (int i = 0; i < count; ++i)
+            {
+                const auto u = static_cast<float>(i) / (count - 1);
+                const auto x = a.getX() + a.getWidth() * (.09f + .8f * u);
+                const auto width = a.getWidth() * .07f;
+                const auto base = a.getBottom() - a.getHeight() * .1f;
+                const auto low = a.getHeight() * (.12f + .3f * u);
+                g.setColour(pitchBlush.withAlpha(.35f));
+                g.fillRect(AreaF(x, base - low, width, low));
+                const auto lifted = a.getHeight() * (.2f + .32f * u);
+                g.setGradientFill(ColourGradient(pitchBlush, 0, base - low - lifted, pitchPink, 0, base - low, false));
+                g.fillRect(AreaF(x, base - low - lifted - a.getHeight() * .04f, width, lifted));
             }
             break;
         }
@@ -1431,6 +1481,58 @@ void vocoderBars(juce::Graphics& g, AreaF band, juce::Random& random)
     }
 }
 
+// A staircase of bars climbing along a band, the Pitch card's ornament.
+void pitchSteps(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto count = juce::jmax(6, static_cast<int>(band.getWidth() / 7.f));
+    const auto slot = band.getWidth() / static_cast<float>(count);
+    for (int i = 0; i < count; ++i)
+    {
+        const auto climb = static_cast<float>(i) / static_cast<float>(count - 1);
+        const auto height = band.getHeight() * juce::jlimit(.2f, 1.f, .2f + .8f * climb + .15f * (random.nextFloat() - .5f));
+        const AreaF bar(band.getX() + slot * static_cast<float>(i) + 1.f, band.getBottom() - height, slot - 2.f, height);
+        g.setGradientFill(ColourGradient(pitchBlush.withAlpha(.95f), 0, bar.getY(), pitchPink.withAlpha(.75f), 0, bar.getBottom(), false));
+        g.fillRect(bar);
+    }
+}
+
+// A pink rule, the Pitch card's divider under its header.
+void pinkRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.55f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    g.setGradientFill(ColourGradient(pitchPink.darker(.4f), x0, y, pitchBlush, (x0 + x1) * .5f, y, false));
+    g.drawLine(x0, y, x1, y, 1.6f);
+}
+
+// A row of saw teeth along a band, the Distortion card's ornament.
+void sawTeeth(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto count = juce::jmax(6, static_cast<int>(band.getWidth() / 9.f));
+    const auto slot = band.getWidth() / static_cast<float>(count);
+    for (int i = 0; i < count; ++i)
+    {
+        const auto height = band.getHeight() * (.65f + .35f * random.nextFloat());
+        juce::Path tooth;
+        const auto x = band.getX() + slot * static_cast<float>(i);
+        tooth.startNewSubPath(x, band.getBottom());
+        tooth.lineTo(x + slot * .9f, band.getBottom() - height);
+        tooth.lineTo(x + slot, band.getBottom());
+        tooth.closeSubPath();
+        g.setGradientFill(ColourGradient(destructorFire, 0, band.getBottom() - height, destructorRed.darker(.3f), 0, band.getBottom(), false));
+        g.fillPath(tooth);
+    }
+}
+
+// A red rule, the Distortion card's divider under its header.
+void redRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.6f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    g.setGradientFill(ColourGradient(destructorRed.darker(.5f), x0, y, destructorFire, (x0 + x1) * .5f, y, false));
+    g.drawLine(x0, y, x1, y, 1.8f);
+}
+
 // An orange rule, the Vocoder card's divider under its header.
 void orangeRule(juce::Graphics& g, float x0, float x1, float y)
 {
@@ -1509,7 +1611,7 @@ void tapeWindow(juce::Graphics& g, Area card, float leftTurn, float rightTurn)
 
 void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
 {
-    static constexpr std::array<float, 15> corners { 8.f, 14.f, 12.f, 5.f, 24.f, 10.f, 6.f, 16.f, 11.f, 7.f, 13.f, 9.f, 15.f, 10.f, 12.f };
+    static constexpr std::array<float, 17> corners { 8.f, 14.f, 12.f, 5.f, 24.f, 10.f, 6.f, 16.f, 11.f, 7.f, 13.f, 9.f, 15.f, 10.f, 12.f, 9.f, 6.f };
     const auto e = safeEffect(effect);
     const auto whole = area.toFloat().reduced(.5f);
     const auto sx = whole.getWidth() / 240.f, sy = whole.getHeight() / 242.f;
@@ -1791,6 +1893,30 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
                 vocoderBars(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
                 break;
             }
+            case 16: // Distortion: black metal-flake paint under a smoked header, a red rule and a row of saw teeth.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff0b0b0d), Colour(0xff020203));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.07f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                redRule(g, face.getX(), face.getRight(), split);
+                sawTeeth(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
+                break;
+            }
+            case 15: // Pitch: plum metal-flake paint under a smoked header, a pink rule and a staircase of bars.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff2a0f23), Colour(0xff12060f));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.08f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                pinkRule(g, face.getX(), face.getRight(), split);
+                pitchSteps(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
+                break;
+            }
             case 12: // Convolution: copper metal-flake paint under a smoked header, a copper rule and an impulse trace.
             {
                 metalFlake(g, body, colour, random, 900);
@@ -2012,16 +2138,17 @@ void title(juce::Graphics& g, Area area, const juce::String& text, size_t effect
             }
             break;
         }
-        case 13: // Dark letters followed by three brass strings of falling length.
+        case 13: // Cream letters on the dark walnut header, followed by brass strings of falling length.
         {
-            print(Colours::white.withAlpha(.65f), 0, 1);
-            print(Colour(0xff2a1d12));
+            print(Colours::black.withAlpha(.65f), 0, 1.2f);
+            print(palette::cream);
             for (int i = 0; i < 4; ++i)
             {
-                const auto height = ink.getHeight() * (.9f - .18f * static_cast<float>(i));
+                // Centred on the header's middle line with the lamp and the capitals, not hung from the descender.
+                const auto height = capHeight * (1.25f - .22f * static_cast<float>(i));
                 const auto x = ink.getRight() + 4.f + static_cast<float>(i) * 3.f;
                 g.setColour(resonatorBrass);
-                g.fillRect(AreaF(x, ink.getBottom() - height, 1.2f, height));
+                g.fillRect(AreaF(x, room.getCentreY() - height * .5f, 1.2f, height));
             }
             break;
         }
@@ -2035,6 +2162,37 @@ void title(juce::Graphics& g, Area area, const juce::String& text, size_t effect
                 const auto x = ink.getRight() + 4.f + static_cast<float>(i) * 3.2f;
                 g.setColour((i % 2 == 0 ? vocoderAmber : vocoderOrange).withAlpha(.9f));
                 g.fillRect(AreaF(x, ink.getCentreY() - height * .5f, 2.f, height));
+            }
+            break;
+        }
+        case 16: // Cream letters followed by a few red saw teeth.
+        {
+            print(Colours::black.withAlpha(.7f), 0, 1.2f);
+            print(palette::cream);
+            for (int i = 0; i < 4; ++i)
+            {
+                const auto height = ink.getHeight() * (.55f + .1f * static_cast<float>(i % 2));
+                const auto x = ink.getRight() + 4.f + static_cast<float>(i) * 5.f;
+                juce::Path tooth;
+                tooth.startNewSubPath(x, ink.getBottom());
+                tooth.lineTo(x + 4.6f, ink.getBottom() - height);
+                tooth.lineTo(x + 5.f, ink.getBottom());
+                tooth.closeSubPath();
+                g.setColour((i % 2 == 0 ? destructorRed : destructorFire).withAlpha(.95f));
+                g.fillPath(tooth);
+            }
+            break;
+        }
+        case 15: // Cream letters followed by a short staircase of pink bars.
+        {
+            print(Colours::black.withAlpha(.65f), 0, 1.2f);
+            print(palette::cream);
+            for (int i = 0; i < 5; ++i)
+            {
+                const auto height = ink.getHeight() * (.3f + .17f * static_cast<float>(i));
+                const auto x = ink.getRight() + 4.f + static_cast<float>(i) * 3.4f;
+                g.setColour((i % 2 == 0 ? pitchPink : pitchBlush).withAlpha(.9f));
+                g.fillRect(AreaF(x, ink.getBottom() - height, 2.2f, height));
             }
             break;
         }
@@ -2105,7 +2263,8 @@ std::array<CardTile, 4> cardLayout(size_t effect)
         case 2: return { hero(6, 46, 122, 98), small(136, 48, 98, 86), small(136, 138, 98, 86), small(18, 144, 98, 82) };
         case 3: return { hero(60, 128, 120, 98), small(6, 46, 76, 82), small(158, 46, 76, 82), small(82, 46, 76, 82) };
         case 4: return { small(82, 44, 76, 82), small(8, 94, 74, 84), small(158, 94, 74, 84), small(82, 144, 76, 82) };
-        case 5: return { small(7, 44, 113, 90), small(120, 44, 113, 90), small(7, 136, 113, 90), small(120, 136, 113, 90) };
+        case 5:
+        case 16: return { small(7, 44, 113, 90), small(120, 44, 113, 90), small(7, 136, 113, 90), small(120, 136, 113, 90) };
         case 6: return { hero(60, 46, 120, 98), small(6, 144, 76, 82), small(82, 144, 76, 82), small(158, 144, 76, 82) };
         // Stretch: the map screen fills the top (see cardScreen); three knobs share the row below and the
         // fourth tile is left empty.
@@ -2117,7 +2276,8 @@ std::array<CardTile, 4> cardLayout(size_t effect)
         case 11:
         case 12:
         case 13:
-        case 14: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
+        case 14:
+        case 15: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
         default: return { small(6, 46, 84, 84), hero(96, 46, 138, 98), small(6, 138, 84, 86), small(118, 144, 100, 82) };
     }
 }
@@ -2125,7 +2285,7 @@ std::array<CardTile, 4> cardLayout(size_t effect)
 Area cardScreen(size_t effect)
 {
     const auto e = safeEffect(effect);
-    return e >= 8 && e <= 14 ? Area(8, 50, 224, 80) : Area();
+    return e >= 8 && e <= 15 ? Area(8, 50, 224, 80) : Area();
 }
 
 void electricFrame(juce::Graphics& g, AreaF frame, float reach, float intensity, juce::uint32 seed)
@@ -2274,7 +2434,7 @@ void electricBloom(juce::Graphics& g, AreaF frame, float intensity)
 void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
 {
     // The expanded panel of a card: the same finish, header and trim as the card, spread over a larger plate.
-    static constexpr std::array<float, 15> corners { 10.f, 16.f, 14.f, 7.f, 26.f, 12.f, 8.f, 18.f, 13.f, 9.f, 15.f, 11.f, 17.f, 12.f, 14.f };
+    static constexpr std::array<float, 17> corners { 10.f, 16.f, 14.f, 7.f, 26.f, 12.f, 8.f, 18.f, 13.f, 9.f, 15.f, 11.f, 17.f, 12.f, 14.f, 11.f, 8.f };
     const auto e = safeEffect(effect);
     const auto whole = area.toFloat().reduced(1);
     const auto radius = corners[e];
@@ -2495,6 +2655,20 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
                 g.fillRect(header);
                 orangeRule(g, face.getX(), face.getRight(), split);
                 vocoderBars(g, bottomBand.reduced(14, 1), random);
+                break;
+            case 16: // Distortion: black flake under a smoked header, a red rule and a row of saw teeth.
+                metalFlake(g, body, colour, random, 2600);
+                verticalFill(g, header, Colour(0xff0b0b0d), Colour(0xff020203));
+                g.fillRect(header);
+                redRule(g, face.getX(), face.getRight(), split);
+                sawTeeth(g, bottomBand.reduced(14, 1), random);
+                break;
+            case 15: // Pitch: plum flake under a smoked header, a pink rule and a staircase of bars.
+                metalFlake(g, body, colour, random, 2600);
+                verticalFill(g, header, Colour(0xff2a0f23), Colour(0xff12060f));
+                g.fillRect(header);
+                pinkRule(g, face.getX(), face.getRight(), split);
+                pitchSteps(g, bottomBand.reduced(14, 1), random);
                 break;
             case 12: // Convolution: copper flake under a smoked header, a copper rule and an impulse trace.
                 metalFlake(g, body, colour, random, 2600);
@@ -2809,6 +2983,30 @@ void knob(juce::Graphics& g, Point c, float diameter, float angle, size_t effect
             indexLine(g, c, angle, r * .6f, r * .92f, line, vocoderOrange);
             capShadow(g, c, r * .52f);
             turned(g, c, r * .52f, Colour(0xff2c3e44), Colour(0xff9fb8bf), 1.1f);
+            break;
+        }
+
+        case 16: // Distortion: a black skirt with a red index under a scorched steel cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xff2a2a2e));
+            matte(g, c, r - 1.5f, Colour(0xff0e0e10));
+            edgeLight(g, c, r);
+            indexLine(g, c, angle, r * .6f, r * .92f, line, destructorRed);
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff3b3b40), Colour(0xffb9b9c0), 1.1f);
+            break;
+        }
+
+        case 15: // Pitch: a dark plum skirt with a pink index under a polished silver cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xff3a1a31));
+            matte(g, c, r - 1.5f, Colour(0xff1d0c19));
+            edgeLight(g, c, r);
+            indexLine(g, c, angle, r * .6f, r * .92f, line, pitchPink);
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff4a3a47), Colour(0xffd9c7d4), 1.1f);
             break;
         }
 

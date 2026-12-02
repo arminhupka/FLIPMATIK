@@ -28,6 +28,8 @@ enum ModTarget
     spectralAmountTarget, spectralToneTarget, spectralMixTarget,
     convolutionWidthTarget, convolutionMixTarget,
     resonatorDecayTarget, resonatorToneTarget, resonatorMixTarget, vocoderFormantTarget, vocoderMixTarget,
+    convolutionDryTarget, pitchSemitonesTarget, pitchFormantTarget, pitchMixTarget,
+    destructorDriveTarget, destructorToneTarget, destructorMixTarget,
     modTargetCount
 };
 using ModOffsets = std::array<float, modTargetCount>;
@@ -97,7 +99,8 @@ struct ModulationSettings
     float x = 0, y = 0;
     EnvSettings env;
     SeqSettings seq;
-    ShapeSettings shape;
+    // Two independent SHAPE sources; the first keeps the original `shape_` parameter ids.
+    std::array<ShapeSettings, 2> shapes;
 };
 
 // What the sources are doing now, for the lamps and screens in the editor.
@@ -106,6 +109,7 @@ struct ModulationActivity
     float lfo1 = 0, lfo2 = 0, macro = 0, envelope = 0, sequence = 0, x = 0, y = 0;
     int step = 0;
     float shape = 0, shapePhase = 0;
+    float shape2 = 0, shape2Phase = 0;
 };
 
 class ModulationParameters
@@ -146,8 +150,11 @@ public:
         for (size_t i = 0; i < seq.steps.size(); ++i)
             seq.steps[i] = state.getRawParameterValue("seq_step_" + slotId(i));
         bindRoutes(state, "seq_", seqRoutes, false);
-        shape = { state.getRawParameterValue("shape_length"), state.getRawParameterValue("shape_trigger") };
-        bindRoutes(state, "shape_", shapeRoutes, false);
+        for (size_t i = 0; i < shape.size(); ++i)
+        {
+            shape[i] = { state.getRawParameterValue(shapeId(i) + "length"), state.getRawParameterValue(shapeId(i) + "trigger") };
+            bindRoutes(state, shapeId(i), shapeRoutes[i], false);
+        }
         globalMotion = bindMotion(state, "global");
         for (size_t i = 0; i < localMotion.size(); ++i)
         {
@@ -244,13 +251,17 @@ public:
             number("seq_step_" + slotId(i), "SEQ Step " + slotId(i), { -100, 100, .1f }, 0);
         addRoutes("seq_", "SEQ ", false);
 
-        choice("shape_length", "SHAPE Length", { "1/16", "1/8", "1/4", "1/2", "1 Bar", "2 Bars", "4 Bars", "8 Bars" }, 4);
-        choice("shape_trigger", "SHAPE Trigger", { "Loop", "Bar", "Transient" }, 0);
-        addRoutes("shape_", "SHAPE ", false, 1);
+        for (size_t i = 0; i < 2; ++i)
+        {
+            const auto name = i == 0 ? juce::String("SHAPE ") : juce::String("SHAPE 2 ");
+            choice(shapeId(i) + "length", name + "Length", { "1/16", "1/8", "1/4", "1/2", "1 Bar", "2 Bars", "4 Bars", "8 Bars" }, 4);
+            choice(shapeId(i) + "trigger", name + "Trigger", { "Loop", "Bar", "Transient" }, 0);
+            addRoutes(shapeId(i), name, false, 1);
+        }
     }
 
-    // Where the processor publishes the SHAPE curve the user drew.
-    void setShapeSource(const ShapeTableExchange* source) { shapeSource = source; }
+    // Where the processor publishes each SHAPE curve the user drew.
+    void setShapeSource(size_t index, const ShapeTableExchange* source) { shapeSource[index] = source; }
 
     ModulationSettings settings() const
     {
@@ -275,12 +286,15 @@ public:
         for (size_t i = 0; i < seq.steps.size(); ++i)
             output.seq.steps[i] = raw(seq.steps[i]) * .01f;
         output.seq.routes = readRoutes(seqRoutes);
-        output.shape.length = bounded(shape.length, 7);
-        output.shape.trigger = bounded(shape.trigger, 2);
-        output.shape.routes = readRoutes(shapeRoutes);
-        if (shapeSource != nullptr)
-            shapeSource->tryLoad(shapeTable);
-        output.shape.table = shapeTable;
+        for (size_t i = 0; i < shape.size(); ++i)
+        {
+            output.shapes[i].length = bounded(shape[i].length, 7);
+            output.shapes[i].trigger = bounded(shape[i].trigger, 2);
+            output.shapes[i].routes = readRoutes(shapeRoutes[i]);
+            if (shapeSource[i] != nullptr)
+                shapeSource[i]->tryLoad(shapeTable[i]);
+            output.shapes[i].table = shapeTable[i];
+        }
         return output;
     }
 
@@ -310,6 +324,8 @@ private:
 
     static juce::String slotId(size_t index) { return juce::String(static_cast<int>(index + 1)); }
     static juce::String lfoId(size_t index) { return "lfo_" + slotId(index) + "_"; }
+    // The first SHAPE keeps its original ids so earlier sessions and automation still find it.
+    static juce::String shapeId(size_t index) { return index == 0 ? "shape_" : "shape2_"; }
     static juce::StringArray destinations()
     {
         return { "None", "Warbler Depth", "Warbler Wow Rate", "Shiver Depth", "Shiver Rate", "Ember Drive",
@@ -325,8 +341,10 @@ private:
                  "Swarm Density Random", "Swarm Width", "Swarm Offset", "Swarm Voices", "Swarm Stretch Speed",
                  "Swarm Tone LPF", "Swarm Tone HPF",
                  "Prism Amount", "Prism Tone", "Prism Mix",
-                 "Postcard Width", "Postcard Mix",
-                 "Windharp Decay", "Windharp Tone", "Windharp Mix", "Choirbot Formant", "Choirbot Mix" };
+                 "Postcard Width", "Postcard Wet",
+                 "Windharp Decay", "Windharp Tone", "Windharp Mix", "Choirbot Formant", "Choirbot Mix",
+                 "Postcard Dry", "Shifty Pitch", "Shifty Formant", "Shifty Mix",
+                 "Destructor Drive", "Destructor Tone", "Destructor Mix" };
     }
 
     static float raw(const Value* p) { return p->load(std::memory_order_relaxed); }
@@ -372,12 +390,13 @@ private:
     };
 
     std::array<LfoValues, 2> lfoParameters {};
-    std::array<RouteValues, 4> macroRoutes {}, envRoutes {}, seqRoutes {}, xRoutes {}, yRoutes {}, shapeRoutes {};
+    std::array<RouteValues, 4> macroRoutes {}, envRoutes {}, seqRoutes {}, xRoutes {}, yRoutes {};
+    std::array<std::array<RouteValues, 4>, 2> shapeRoutes {};
     struct ShapeValues { const Value* length = nullptr; const Value* trigger = nullptr; };
-    ShapeValues shape {};
-    const ShapeTableExchange* shapeSource = nullptr;
-    // The last table read whole; kept when a read catches the editor mid-write.
-    mutable ShapeTable shapeTable = bake(ShapeCurve {});
+    std::array<ShapeValues, 2> shape {};
+    std::array<const ShapeTableExchange*, 2> shapeSource {};
+    // The last tables read whole; kept when a read catches the editor mid-write.
+    mutable std::array<ShapeTable, 2> shapeTable { bake(ShapeCurve {}), bake(ShapeCurve {}) };
     const Value* macro = nullptr;
     const Value* padX = nullptr;
     const Value* padY = nullptr;
@@ -397,9 +416,10 @@ public:
         tempo = 120;
         clocks = {};
         sequencer = {};
-        shaper = {};
-        shaper.cycles = 1;
-        shaperArmed = true;
+        shapers = {};
+        for (auto& shaper : shapers)
+            shaper.cycles = 1;
+        shaperArmed = { true, true };
         envelope = 0;
         remaining = 0;
         beginBlock(controls, nullptr);
@@ -452,15 +472,20 @@ public:
         {
             constexpr std::array lengthBeats { .25, .5, 1.0, 2.0 };
             constexpr std::array lengthBars { 1.0, 2.0, 4.0, 8.0 };
-            const auto length = juce::jlimit(0, 7, config.shape.length);
-            const auto beats = length < 4 ? lengthBeats[static_cast<size_t>(length)]
-                                          : beatsPerBar * lengthBars[static_cast<size_t>(length - 4)];
-            shaper.step = tempo / (60.0 * beats * sampleRate);
-            shaper.routed = hasValidRoute(config.shape.routes);
-            if (config.shape.trigger == 0 && ppq)
-                shaper.cycles = *ppq / beats;
-            else if (config.shape.trigger == 1 && ppq)
-                shaper.cycles = (*ppq - barStart.value_or(0.0)) / beats;
+            for (size_t i = 0; i < shapers.size(); ++i)
+            {
+                auto& shaper = shapers[i];
+                const auto& shape = config.shapes[i];
+                const auto length = juce::jlimit(0, 7, shape.length);
+                const auto beats = length < 4 ? lengthBeats[static_cast<size_t>(length)]
+                                              : beatsPerBar * lengthBars[static_cast<size_t>(length - 4)];
+                shaper.step = tempo / (60.0 * beats * sampleRate);
+                shaper.routed = hasValidRoute(shape.routes);
+                if (shape.trigger == 0 && ppq)
+                    shaper.cycles = *ppq / beats;
+                else if (shape.trigger == 1 && ppq)
+                    shaper.cycles = (*ppq - barStart.value_or(0.0)) / beats;
+            }
         }
         const auto toCoefficient = [this](float milliseconds)
         {
@@ -470,7 +495,7 @@ public:
         releaseCoefficient = toCoefficient(config.env.release);
         envelopeGain = juce::Decibels::decibelsToGain(config.env.gain);
         routed = clockRoutes || (restless(config.macro, config.macroRoutes) && hasValidRoute(config.macroRoutes))
-              || sequencer.routed || shaper.routed
+              || sequencer.routed || shapers[0].routed || shapers[1].routed
               || (restless(config.x, config.xRoutes) && hasValidRoute(config.xRoutes))
               || (restless(config.y, config.yRoutes) && hasValidRoute(config.yRoutes))
               || hasValidRoute(config.env.routes);
@@ -487,16 +512,17 @@ public:
             return false;
         // Transient trigger: the ENV follower jumping over half way starts the curve again; it re-arms once the
         // level has fallen back under a fifth.
-        if (controls.shape.trigger == 2)
-        {
-            if (shaperArmed && envelope > .5f)
+        for (size_t i = 0; i < shapers.size(); ++i)
+            if (controls.shapes[i].trigger == 2)
             {
-                shaper.cycles = -shaper.step * offset;
-                shaperArmed = false;
+                if (shaperArmed[i] && envelope > .5f)
+                {
+                    shapers[i].cycles = -shapers[i].step * offset;
+                    shaperArmed[i] = false;
+                }
+                else if (envelope < .2f)
+                    shaperArmed[i] = true;
             }
-            else if (envelope < .2f)
-                shaperArmed = true;
-        }
         remaining = controlInterval - 1;
         const auto values = evaluate(offset);
         if (values == current)
@@ -526,9 +552,12 @@ public:
         const auto [step, value] = sequence(sequencer.cycles);
         published[4].store(value, std::memory_order_relaxed);
         publishedStep.store(step, std::memory_order_relaxed);
-        publishedShapePhase.store(static_cast<float>(shapePhase(shaper.cycles)), std::memory_order_relaxed);
-        published[7].store(shapeValue(shaper.cycles), std::memory_order_relaxed);
-        shaper.cycles += shaper.step * samples;
+        for (size_t i = 0; i < shapers.size(); ++i)
+        {
+            publishedShapePhase[i].store(static_cast<float>(shapePhase(i, shapers[i].cycles)), std::memory_order_relaxed);
+            published[i == 0 ? 7 : 8].store(shapeValue(i, shapers[i].cycles), std::memory_order_relaxed);
+            shapers[i].cycles += shapers[i].step * samples;
+        }
         for (auto& clock : clocks)
             clock.cycles += clock.step * samples;
         sequencer.cycles += sequencer.step * samples;
@@ -540,7 +569,8 @@ public:
                  published[2].load(std::memory_order_relaxed), published[3].load(std::memory_order_relaxed),
                  published[4].load(std::memory_order_relaxed), published[5].load(std::memory_order_relaxed),
                  published[6].load(std::memory_order_relaxed), publishedStep.load(std::memory_order_relaxed),
-                 published[7].load(std::memory_order_relaxed), publishedShapePhase.load(std::memory_order_relaxed) };
+                 published[7].load(std::memory_order_relaxed), publishedShapePhase[0].load(std::memory_order_relaxed),
+                 published[8].load(std::memory_order_relaxed), publishedShapePhase[1].load(std::memory_order_relaxed) };
     }
 
     const ModOffsets& offsets() const { return current; }
@@ -556,7 +586,8 @@ public:
             || (restless(controls.y, controls.yRoutes) && std::any_of(controls.yRoutes.begin(), controls.yRoutes.end(), matches))
             || std::any_of(controls.env.routes.begin(), controls.env.routes.end(), matches)
             || std::any_of(controls.seq.routes.begin(), controls.seq.routes.end(), matches)
-            || std::any_of(controls.shape.routes.begin(), controls.shape.routes.end(), matches);
+            || std::any_of(controls.shapes[0].routes.begin(), controls.shapes[0].routes.end(), matches)
+            || std::any_of(controls.shapes[1].routes.begin(), controls.shapes[1].routes.end(), matches);
     }
 
 private:
@@ -621,8 +652,9 @@ private:
         add(controls.env.routes, envelope, true);
         if (sequencer.routed)
             add(controls.seq.routes, sequence(sequencer.cycles + sequencer.step * offset).second);
-        if (shaper.routed)
-            add(controls.shape.routes, shapeValue(shaper.cycles + shaper.step * offset), true);
+        for (size_t i = 0; i < shapers.size(); ++i)
+            if (shapers[i].routed)
+                add(controls.shapes[i].routes, shapeValue(i, shapers[i].cycles + shapers[i].step * offset), true);
         return result;
     }
 
@@ -648,22 +680,23 @@ private:
     }
 
     // Where in the curve the SHAPE source is: looping goes round, Bar and Transient stop at the end and hold it.
-    double shapePhase(double cycles) const
+    double shapePhase(size_t index, double cycles) const
     {
-        if (controls.shape.trigger == 0)
+        if (controls.shapes[index].trigger == 0)
             return cycles - std::floor(cycles);
         return juce::jlimit(0.0, 1.0, cycles);
     }
 
-    float shapeValue(double cycles) const { return lookUp(controls.shape.table, shapePhase(cycles)); }
+    float shapeValue(size_t index, double cycles) const { return lookUp(controls.shapes[index].table, shapePhase(index, cycles)); }
 
     ModulationSettings controls;
     std::array<Clock, 2> clocks;
-    Clock sequencer, shaper;
-    bool shaperArmed = true;
-    std::atomic<float> publishedShapePhase { 0 };
+    Clock sequencer;
+    std::array<Clock, 2> shapers;
+    std::array<bool, 2> shaperArmed { true, true };
+    std::array<std::atomic<float>, 2> publishedShapePhase {};
     float envelope = 0, attackCoefficient = 0, releaseCoefficient = 0, envelopeGain = 1;
-    std::array<std::atomic<float>, 8> published {};
+    std::array<std::atomic<float>, 9> published {};
     std::atomic<int> publishedStep { 0 };
     ModOffsets current {};
     double sampleRate = 48000, tempo = 120;

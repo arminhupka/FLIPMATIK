@@ -444,9 +444,9 @@ void v7SessionLoads()
     processor->getStateInformation(saved);
     auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
     check(xml != nullptr, "The saved state should be XML");
-    check(xml->getIntAttribute("stateVersion") == 11, "New sessions should be saved as state version 11");
+    check(xml->getIntAttribute("stateVersion") == 13, "New sessions should be saved as state version 13");
 
-    // A version 7 rack: tape, grain, then a second copy of tape (numbered from 11 then, from 15 now).
+    // A version 7 rack: tape, grain, then a second copy of tape (numbered from 11 then, from 17 now).
     constexpr uint64_t customRack = uint64_t { 1 } << 63;
     xml->setAttribute("stateVersion", 7);
     xml->setAttribute("cartridgeOrder", juce::String::toHexString(static_cast<juce::int64>(customRack | 2u | (12u << 5) | (13u << 10))));
@@ -459,11 +459,49 @@ void v7SessionLoads()
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     check(restored != nullptr, "The restored state should be XML");
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,10,15", "A version 7 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,10,17", "A version 7 rack lost its cartridge numbering: " + order.toStdString());
+}
+
+// Version 11 racks (saved before the Pitch cartridge) numbered second copies from 15; they now start at 17.
+void v11SessionLoads()
+{
+    std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    juce::MemoryBlock saved;
+    processor->getStateInformation(saved);
+    auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
+    xml->setAttribute("stateVersion", 11);
+    xml->setAttribute("cartridges", "0,11,15,26");
+    juce::MemoryBlock old;
+    juce::AudioProcessor::copyXmlToBinary(*xml, old);
+    processor->setStateInformation(old.getData(), static_cast<int>(old.getSize()));
+    juce::MemoryBlock again;
+    processor->getStateInformation(again);
+    const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
+    const auto order = restored->getStringAttribute("cartridges");
+    check(order == "0,11,17,28", "A version 11 rack lost its cartridge numbering: " + order.toStdString());
+}
+
+// Version 12 racks (saved before the Destructor cartridge) numbered second copies from 16; they now start at 17.
+void v12SessionLoads()
+{
+    std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    juce::MemoryBlock saved;
+    processor->getStateInformation(saved);
+    auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
+    xml->setAttribute("stateVersion", 12);
+    xml->setAttribute("cartridges", "0,15,16,27");
+    juce::MemoryBlock old;
+    juce::AudioProcessor::copyXmlToBinary(*xml, old);
+    processor->setStateInformation(old.getData(), static_cast<int>(old.getSize()));
+    juce::MemoryBlock again;
+    processor->getStateInformation(again);
+    const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
+    const auto order = restored->getStringAttribute("cartridges");
+    check(order == "0,15,17,28", "A version 12 rack lost its cartridge numbering: " + order.toStdString());
 }
 
 // Version 8 and 9 racks (saved before the Convolution card, and before Resonator and Vocoder) numbered second copies
-// from 12 and 13; they now start at 15.
+// from 12 and 13; they now start at 17.
 void v8SessionLoads()
 {
     for (const auto [version, copy] : { std::pair { 8, 12u }, std::pair { 9, 13u } })
@@ -483,7 +521,7 @@ void v8SessionLoads()
         processor->getStateInformation(again);
         const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
         const auto order = restored->getStringAttribute("cartridges");
-        check(order == "0,11,15", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
+        check(order == "0,11,17", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
                                       + order.toStdString());
     }
 }
@@ -551,6 +589,28 @@ void shapeCurveSaved()
     processor->getStateInformation(reset);
     check(juce::AudioProcessor::getXmlFromBinary(reset.getData(), static_cast<int>(reset.getSize()))->getStringAttribute("shapeCurve")
               == rack::ShapeCurve {}.toText(), "A session from before SHAPE did not get the default curve");
+
+    // SHAPE 2 has its own curve: saved apart, and a session from before it gets the default.
+    const auto second = rack::ShapeCurve::preset(2).toText();
+    xml->setAttribute("shapeCurve", drawn);
+    xml->setAttribute("shapeCurve2", second);
+    juce::MemoryBlock withBoth;
+    juce::AudioProcessor::copyXmlToBinary(*xml, withBoth);
+    processor->setStateInformation(withBoth.getData(), static_cast<int>(withBoth.getSize()));
+    juce::MemoryBlock both;
+    processor->getStateInformation(both);
+    auto restored = juce::AudioProcessor::getXmlFromBinary(both.getData(), static_cast<int>(both.getSize()));
+    check(restored->getStringAttribute("shapeCurve") == drawn && restored->getStringAttribute("shapeCurve2") == second,
+          "The two SHAPE curves did not come back separately");
+    xml->removeAttribute("shapeCurve2");
+    juce::MemoryBlock single;
+    juce::AudioProcessor::copyXmlToBinary(*xml, single);
+    processor->setStateInformation(single.getData(), static_cast<int>(single.getSize()));
+    juce::MemoryBlock third;
+    processor->getStateInformation(third);
+    restored = juce::AudioProcessor::getXmlFromBinary(third.getData(), static_cast<int>(third.getSize()));
+    check(restored->getStringAttribute("shapeCurve") == drawn && restored->getStringAttribute("shapeCurve2") == rack::ShapeCurve {}.toText(),
+          "A session from before SHAPE 2 did not get its default curve");
 }
 
 void oldPresetLeavesSpectralOff(const char* presetPath)
@@ -682,6 +742,8 @@ int main(int argc, char** argv)
         activeToggleNoPop();
         v7SessionLoads();
         v8SessionLoads();
+        v11SessionLoads();
+        v12SessionLoads();
         thirtyCardRack();
         shapeCurveSaved();
         factoryPresetsLoad();

@@ -151,13 +151,14 @@ constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "grain_density_random", "grain_width", "grain_offset", "grain_voices", "grain_stretch_speed",
     "grain_tone_lowpass", "grain_tone_highpass", "spectral_amount", "spectral_tone", "spectral_mix",
     "convolution_width", "convolution_mix", "resonator_decay", "resonator_tone", "resonator_mix", "vocoder_formant",
-    "vocoder_mix" };
+    "vocoder_mix", "convolution_dry", "pitch_semitones", "pitch_formant", "pitch_mix",
+    "distortion_drive", "distortion_tone", "distortion_mix" };
 
 // The modulation sources in the order of their jacks: parameter prefix and cable colour.
-constexpr std::array<const char*, 8> sourcePrefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_",
-                                                     "shape_" };
-constexpr std::array<juce::uint32, 8> sourceColours { 0xffe0473c, 0xfff0b030, 0xff3c98e6, 0xff4fd18b, 0xffb07cf0,
-                                                      0xffe6c15a, 0xff8ff5c4, 0xffff6fae };
+constexpr std::array<const char*, 9> sourcePrefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_",
+                                                     "shape_", "shape2_" };
+constexpr std::array<juce::uint32, 9> sourceColours { 0xffe0473c, 0xfff0b030, 0xff3c98e6, 0xff4fd18b, 0xffb07cf0,
+                                                      0xffe6c15a, 0xff8ff5c4, 0xffff6fae, 0xff5ad0e6 };
 
 // A patch socket set into a panel: a chrome nut round a dark hole, larger than a knob's input.
 void paintPanelSocket(juce::Graphics& g, juce::Point<float> centre, float size, float opacity, bool hot)
@@ -954,6 +955,8 @@ public:
             case 11: // Spectral
             case 12: // Convolution
             case 14: // Vocoder
+            case 15: // Pitch
+            case 16: // Destructor
                 return cream;
             default:
                 return metalInk;
@@ -1159,10 +1162,61 @@ public:
         return layout;
     }
 
+    // Tooltips are small dark metal plates like the drawer's tray: a bold name over a wrapped description, with a gold
+    // edge. The first line of the text is the title.
+    static juce::TextLayout tooltipLayout(const juce::String& text, float width)
+    {
+        const auto title = text.upToFirstOccurrenceOf("\n", false, false);
+        const auto body = text.fromFirstOccurrenceOf("\n", false, false);
+        juce::AttributedString string;
+        string.setJustification(juce::Justification::topLeft);
+        string.append(title, font(14.5f, true), cream);
+        if (body.isNotEmpty())
+            string.append("\n" + body, font(12.5f), cream.withAlpha(.78f));
+        juce::TextLayout layout;
+        layout.createLayout(string, width);
+        return layout;
+    }
+
+    juce::Rectangle<int> getTooltipBounds(const juce::String& tipText, juce::Point<int> screenPos,
+                                          juce::Rectangle<int> parentArea) override
+    {
+        constexpr float maxWidth = 250.f;
+        const auto layout = tooltipLayout(tipText, maxWidth);
+        const auto width = juce::roundToInt(layout.getWidth()) + 28, height = juce::roundToInt(layout.getHeight()) + 20;
+        // Shelf cartridges sit low in the window, so the plate opens above the pointer; near the top it drops below.
+        auto bounds = juce::Rectangle<int>(width, height).withCentre({ screenPos.x, screenPos.y - height / 2 - 20 });
+        if (bounds.getY() < parentArea.getY() + 4)
+            bounds.setY(screenPos.y + 24);
+        return bounds.constrainedWithin(parentArea.reduced(4));
+    }
+
+    void drawTooltip(juce::Graphics& g, const juce::String& text, int width, int height) override
+    {
+        const auto area = juce::Rectangle<float>(static_cast<float>(width), static_cast<float>(height)).reduced(.5f);
+        g.setColour(juce::Colours::black.withAlpha(.45f));
+        g.fillRoundedRectangle(area.translated(0, 1.5f), 8);
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff2f353b), 0, area.getY(), juce::Colour(0xff171a1e), 0, area.getBottom(), false));
+        g.fillRoundedRectangle(area, 8);
+        g.setColour(juce::Colours::white.withAlpha(.07f));
+        g.drawRoundedRectangle(area.reduced(1.f), 7, 1.f);
+        g.setColour(juce::Colours::black.withAlpha(.85f));
+        g.drawRoundedRectangle(area, 8, 1.f);
+        // A gold edge down the left, the way the cards carry a rule under their headers.
+        juce::Path edge;
+        edge.addRoundedRectangle(area.getX() + 5.f, area.getY() + 8.f, 2.5f, area.getHeight() - 16.f, 1.2f);
+        g.setColour(juce::Colour(0xffe6c15a).withAlpha(.85f));
+        g.fillPath(edge);
+        tooltipLayout(text, static_cast<float>(width) - 28.f).draw(g, area.reduced(14.f, 10.f).withTrimmedLeft(4.f));
+    }
+
     void positionComboBoxText(juce::ComboBox& combo, juce::Label& text) override
     {
         text.setBounds(CartridgeImages::selectorTextArea(combo.getLocalBounds()));
-        text.setJustificationType(juce::Justification::centred);
+        // A selector that only ever shows a prompt (it applies a choice and goes back) is dimmed and set to the left.
+        const auto prompt = static_cast<bool>(combo.getProperties()["prompt"]);
+        text.setJustificationType(prompt ? juce::Justification::centredLeft : juce::Justification::centred);
+        text.setColour(juce::Label::textColourId, prompt ? cream.withAlpha(.5f) : combo.findColour(juce::ComboBox::textColourId));
         text.setBorderSize({});
         text.setFont(getComboBoxFont(combo));
         text.setMinimumHorizontalScale(.72f);
@@ -1521,9 +1575,11 @@ constexpr std::array<FeatureKnobs, editorModuleCount> featured {{
     {{ "wear", "tracking", "wobble", nullptr }},
     {{ "size", "density", "pitch", "mix" }},
     {{ "amount", "size", "tone", "mix" }},
-    {{ "size", "decay", "pre_delay", "mix" }},
+    {{ "size", "decay", "dry", "mix" }},
     {{ "decay", "tone", "width", "mix" }},
-    {{ "formant", "response", "sibilance", "mix" }}
+    {{ "formant", "response", "sibilance", "mix" }},
+    {{ "semitones", "formant", "fine", "mix" }},
+    {{ "drive", "tone", "level", "mix" }}
 }};
 
 juce::String controlName(juce::RangedAudioParameter& parameter, const juce::String& prefix)
@@ -1784,7 +1840,7 @@ private:
         // A knob takes one cable: an axis whose knob already has another source patched in is left alone.
         const auto taken = [this](int target)
         {
-            for (const auto* prefix : { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_", "shape_" })
+            for (const auto* prefix : { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_", "shape_", "shape2_" })
                 for (int slot = 1; slot <= 4; ++slot)
                     if (const auto* value = state.getRawParameterValue(juce::String(prefix) + "target_" + juce::String(slot)))
                         if (juce::roundToInt(value->load()) == target)
@@ -2289,6 +2345,88 @@ private:
     juce::VBlankAttachment frames { this, [this] { tick(); } };
 };
 
+// The Pitch card's screen: the input's spectrum as dim bars, its formant curve as a thin line, and the formant curve
+// after the card has moved it as a bright pink one. The pitch and formant settings sit along the top.
+class PitchScreen final : public juce::Component
+{
+public:
+    PitchScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : active(state.getRawParameterValue(prefix + "active")), semitones(state.getParameter(prefix + "semitones")),
+          fine(state.getParameter(prefix + "fine")), formant(state.getParameter(prefix + "formant")),
+          mode(state.getParameter(prefix + "formant_mode"))
+    {
+        setComponentID(prefix + "screen");
+        setTitle("Spectrum and formants of the Pitch card");
+        setInterceptsMouseClicks(false, false);
+    }
+
+    std::function<PitchPicture()> source;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        const auto graph = tunedScreenWell(g, area, juce::Colour(0xff160812));
+        const auto alpha = on ? 1.f : .35f;
+        const auto picture = on && source ? source() : PitchPicture {};
+        const auto count = static_cast<float>(PitchPicture::barCount);
+        const auto slot = graph.getWidth() / count;
+        for (size_t b = 0; b < PitchPicture::barCount; ++b)
+        {
+            const auto height = juce::jmax(1.f, graph.getHeight() * picture.input[b]);
+            g.setColour(blush.withAlpha(.22f * alpha));
+            g.fillRect(juce::Rectangle<float>(graph.getX() + slot * static_cast<float>(b) + 1, graph.getBottom() - height, slot - 2, height));
+        }
+        const auto curve = [&](const std::array<float, PitchPicture::barCount>& values)
+        {
+            juce::Path line;
+            for (size_t b = 0; b < PitchPicture::barCount; ++b)
+            {
+                const juce::Point<float> p(graph.getX() + slot * (static_cast<float>(b) + .5f), graph.getBottom() - graph.getHeight() * values[b]);
+                b == 0 ? line.startNewSubPath(p) : line.lineTo(p);
+            }
+            return line;
+        };
+        g.setColour(blush.withAlpha(.55f * alpha));
+        g.strokePath(curve(picture.formantIn), juce::PathStrokeType(1.f));
+        g.setColour(pink.withAlpha(.95f * alpha));
+        g.strokePath(curve(picture.formantOut), juce::PathStrokeType(1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        const auto plain = [](juce::RangedAudioParameter* p) { return p->convertFrom0to1(p->getValue()); };
+        const auto signedText = [](float value, const char* unit)
+        {
+            const auto rounded = juce::roundToInt(value);
+            return juce::String(rounded > 0 ? "+" : "") + juce::String(rounded) + unit;
+        };
+        const auto status = area.reduced(7, 3).removeFromTop(12);
+        g.setFont(readoutFont(10.5f));
+        g.setColour(pink.withAlpha(.9f * alpha));
+        g.drawText("PITCH " + signedText(plain(semitones) + plain(fine) * .01f, " ST"), status, juce::Justification::centredLeft);
+        g.setColour(blush.withAlpha(.85f * alpha));
+        g.drawText("FORMANT " + signedText(plain(formant), " ST") + (mode->getValue() > .5f ? "  FOLLOW" : "  KEEP"), status,
+                   juce::Justification::centredRight);
+        retro::crtGlass(g, area, 5);
+    }
+
+private:
+    void tick()
+    {
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        if (on || wasOn)
+            repaint();
+        wasOn = on;
+    }
+
+    const juce::Colour pink { 0xffff4fa3 }, blush { 0xffffb3d9 };
+    const std::atomic<float>* active;
+    juce::RangedAudioParameter* semitones;
+    juce::RangedAudioParameter* fine;
+    juce::RangedAudioParameter* formant;
+    juce::RangedAudioParameter* mode;
+    bool wasOn = true;
+    juce::VBlankAttachment frames { this, [this] { tick(); } };
+};
+
 // The cassette in the Tape card's window. Its spools turn while audio plays, swaying with the wow, slowing with a
 // Stretch further down the chain and spinning up or down like a motor; a hard-worked tape shows tracking trouble.
 // It can be handled: pressing on it holds the tape still, dragging sideways winds it on or pulls it back, and
@@ -2457,6 +2595,11 @@ public:
             vocoderScreen = std::make_unique<VocoderScreen>(state, prefix);
             addAndMakeVisible(*vocoderScreen);
         }
+        if (prefix.endsWith("pitch_"))
+        {
+            pitchScreen = std::make_unique<PitchScreen>(state, prefix);
+            addAndMakeVisible(*pitchScreen);
+        }
         if (prefix.endsWith("tape_"))
         {
             for (const auto* id : { "depth", "wow_rate", "flutter_amount", "dropout_depth" })
@@ -2484,7 +2627,8 @@ public:
             const auto* quickParameter = prefix.endsWith("reverb_") ? "type" : prefix.endsWith("stretch_") ? "engine"
                 : prefix.endsWith("vhs_") ? "speed" : prefix.endsWith("grain_") ? "scale" : prefix.endsWith("spectral_") ? "mode"
                 : prefix.endsWith("convolution_") ? "ir" : prefix.endsWith("resonator_") ? "chord"
-                : prefix.endsWith("vocoder_") ? "carrier"
+                : prefix.endsWith("vocoder_") ? "carrier" : prefix.endsWith("pitch_") ? "formant_mode"
+                : prefix.endsWith("distortion_") ? "mode"
                 : prefix.endsWith("chorus_") ? "stereo" : prefix.endsWith("tape_") ? "noise_type" : nullptr;
             if (quickParameter != nullptr)
             {
@@ -2589,6 +2733,13 @@ public:
             resonatorScreen->source = std::move(source);
     }
 
+    // Supplies the spectrum and formant curves for the screen on a Pitch card.
+    void setPitchSource(std::function<PitchPicture()> source)
+    {
+        if (pitchScreen)
+            pitchScreen->source = std::move(source);
+    }
+
     // Supplies the voice's bands for the screen on a Vocoder card.
     void setVocoderSource(std::function<VocoderPicture()> source)
     {
@@ -2669,6 +2820,8 @@ public:
             resonatorScreen->setBounds(retro::cardScreen(type));
         if (vocoderScreen)
             vocoderScreen->setBounds(retro::cardScreen(type));
+        if (pitchScreen)
+            pitchScreen->setBounds(retro::cardScreen(type));
         if (!tapeValues.empty())
             reels.setBounds(retro::tapeWindowBounds(getLocalBounds()).getSmallestIntegerContainer());
     }
@@ -2803,6 +2956,7 @@ private:
     std::unique_ptr<ImpulseScreen> impulseScreen;
     std::unique_ptr<ResonatorScreen> resonatorScreen;
     std::unique_ptr<VocoderScreen> vocoderScreen;
+    std::unique_ptr<PitchScreen> pitchScreen;
     std::vector<const std::atomic<float>*> tapeValues;
     std::array<PaintCache, 2> panel;
 };
@@ -4397,10 +4551,10 @@ public:
 class MasterStrip final : public juce::Component
 {
 public:
-    static constexpr size_t jackCount = 8;
-    static constexpr std::array<const char*, jackCount> jackNames { "LFO 1", "LFO 2", "MACRO", "ENV", "SEQ", "X", "Y", "SHAPE" };
+    static constexpr size_t jackCount = 9;
+    static constexpr std::array<const char*, jackCount> jackNames { "LFO 1", "LFO 2", "MACRO", "ENV", "SEQ", "X", "Y", "SHAPE", "SHAPE 2" };
     static constexpr std::array<const char*, jackCount> jackIds { "lfo_1_jack", "lfo_2_jack", "macro_jack", "env_jack",
-                                                                  "seq_jack", "xy_x_jack", "xy_y_jack", "shape_jack" };
+                                                                  "seq_jack", "xy_x_jack", "xy_y_jack", "shape_jack", "shape2_jack" };
 
     explicit MasterStrip(juce::AudioProcessorValueTreeState& state)
     {
@@ -4537,7 +4691,7 @@ private:
     void paintIndicator(juce::Graphics& g, size_t source, juce::Rectangle<float> area) const
     {
         static constexpr std::array<juce::uint32, jackCount> colours { 0xffe0473c, 0xfff0b030, 0xff3c98e6, 0xff4fd18b,
-                                                                       0xffb07cf0, 0xffe6c15a, 0xff8ff5c4, 0xffff6fae };
+                                                                       0xffb07cf0, 0xffe6c15a, 0xff8ff5c4, 0xffff6fae, 0xff5ad0e6 };
         const juce::Colour colour(colours[source]);
         switch (source)
         {
@@ -4591,13 +4745,14 @@ private:
                 break;
             }
             case 7:
+            case 8:
             {
                 // A dot running along a rail, as bright as the curve is high where it is.
                 const auto rail = area.withSizeKeepingCentre(area.getWidth(), 2);
                 g.setColour(colour.withAlpha(.2f));
                 g.fillRoundedRectangle(rail, 1);
-                const auto x = rail.getX() + rail.getWidth() * juce::jlimit(0.f, 1.f, activity.shapePhase);
-                const auto level = .25f + .75f * juce::jlimit(0.f, 1.f, activity.shape);
+                const auto x = rail.getX() + rail.getWidth() * juce::jlimit(0.f, 1.f, source == 7 ? activity.shapePhase : activity.shape2Phase);
+                const auto level = .25f + .75f * juce::jlimit(0.f, 1.f, source == 7 ? activity.shape : activity.shape2);
                 g.setColour(colour.withAlpha(.3f * level));
                 g.fillEllipse(juce::Rectangle<float>(8, 8).withCentre({ x, rail.getCentreY() }));
                 g.setColour(colour.withAlpha(level));
@@ -4936,7 +5091,7 @@ private:
 class PanelKey final : public juce::Button
 {
 public:
-    explicit PanelKey(const juce::String& caption) : juce::Button(caption)
+    explicit PanelKey(const juce::String& caption, float size = 12.f) : juce::Button(caption), captionSize(size)
     {
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
         setMouseClickGrabsKeyboardFocus(false);
@@ -4955,10 +5110,209 @@ public:
         g.drawHorizontalLine(juce::roundToInt(area.getY() + 1), area.getX() + 4, area.getRight() - 4);
         g.setColour(juce::Colours::black.withAlpha(.8f));
         g.drawRoundedRectangle(area, 5, 1);
-        g.setFont(font(12.f, true));
+        g.setFont(font(captionSize, true));
         g.setColour(cream);
         g.drawText(getButtonText(), area, juce::Justification::centred);
     }
+
+private:
+    float captionSize;
+};
+
+// Keeps a serial number to capitals, digits and dashes, at most nineteen characters (XXXX-XXXX-XXXX-XXXX).
+class SerialFilter final : public juce::TextEditor::InputFilter
+{
+public:
+    juce::String filterNewText(juce::TextEditor& editor, const juce::String& incoming) override
+    {
+        juce::String kept;
+        for (const auto character : incoming.toUpperCase())
+            if (juce::CharacterFunctions::isLetterOrDigit(character) || character == '-')
+                kept += juce::String::charToString(character);
+        const auto room = juce::jmax(0, 19 - (editor.getText().length() - editor.getHighlightedRegion().getLength()));
+        return kept.substring(0, room);
+    }
+};
+
+// The sign-in window shown when the plug-in opens: a CRT terminal in a metal frame over a darkened rack, asking for a
+// serial number. For now it only looks the part: Sign in closes it and nothing is checked.
+class LoginOverlay final : public juce::Component
+{
+public:
+    static inline bool dismissedThisSession = false;
+
+    LoginOverlay()
+    {
+        setComponentID("login_window");
+        setTitle("Sign in");
+        setInterceptsMouseClicks(true, true);
+        setFocusContainerType(juce::Component::FocusContainerType::keyboardFocusContainer);
+
+        const auto mint = juce::Colour(0xff8ff5c4);
+        serial.setFont(readoutFont(16.f));
+        serial.setMultiLine(false);
+        serial.setReturnKeyStartsNewLine(false);
+        serial.setSelectAllWhenFocused(true);
+        serial.setIndents(0, 3);
+        serial.setBorder({});
+        serial.setInputFilter(new SerialFilter, true);
+        serial.setColour(juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
+        serial.setColour(juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
+        serial.setColour(juce::TextEditor::focusedOutlineColourId, juce::Colours::transparentBlack);
+        serial.setColour(juce::TextEditor::textColourId, mint);
+        serial.setColour(juce::TextEditor::highlightColourId, mint.withAlpha(.3f));
+        serial.setColour(juce::TextEditor::highlightedTextColourId, mint);
+        serial.setColour(juce::CaretComponent::caretColourId, mint);
+        serial.setComponentID("login_serial");
+        serial.setTitle("Serial number");
+        serial.setTextToShowWhenEmpty("XXXX-XXXX-XXXX-XXXX", juce::Colour(0xff3d7a66));
+        serial.setExplicitFocusOrder(1);
+        serial.onReturnKey = [this] { dismiss(); };
+        addAndMakeVisible(serial);
+
+        signIn.setComponentID("login_signin");
+        signIn.setExplicitFocusOrder(2);
+        signIn.onClick = [this] { dismiss(); };
+        addAndMakeVisible(signIn);
+    }
+
+    std::function<void()> onDismiss;
+
+    void dismiss()
+    {
+        dismissedThisSession = true;
+        setVisible(false);
+        if (onDismiss)
+            onDismiss();
+    }
+
+    void visibilityChanged() override
+    {
+        if (isVisible())
+            juce::MessageManager::callAsync([safe = juce::Component::SafePointer<LoginOverlay>(this)]
+            {
+                if (safe != nullptr && safe->isShowing())
+                    safe->serial.grabKeyboardFocus();
+            });
+    }
+
+    void mouseDown(const juce::MouseEvent&) override {}
+
+    void paint(juce::Graphics& g) override
+    {
+        g.fillAll(juce::Colours::black.withAlpha(.74f));
+        const auto panel = panelArea();
+        panelPicture.draw(g, panel.toNearestInt(), [this, panel](juce::Graphics& art) { paintPanel(art, panel); });
+
+        // The live parts of the screen: labels, the underline and the blinking block.
+        const auto glass = screenArea();
+        const auto amber = juce::Colour(0xffffc36b), mint = juce::Colour(0xff8ff5c4), dim = juce::Colour(0xff4fa88a);
+        const auto line = [&](int index, const juce::String& text, juce::Colour colour, float size = 16.f)
+        {
+            const auto row = glass.reduced(24, 0).withTop(glass.getY() + 22 + index * 30).withHeight(26);
+            g.setFont(readoutFont(size));
+            g.setColour(colour.withAlpha(.28f));
+            g.drawText(text, row.translated(1, 0), juce::Justification::centredLeft);
+            g.drawText(text, row.translated(-1, 0), juce::Justification::centredLeft);
+            g.setColour(colour);
+            g.drawText(text, row, juce::Justification::centredLeft);
+        };
+        line(0, "FLIPMATIK  OS  1.0", amber);
+        line(1, "ENTER YOUR SERIAL NUMBER", dim, 14.f);
+        line(3, "SERIAL>", amber);
+        g.setColour(mint.withAlpha(serial.hasKeyboardFocus(true) ? .95f : .35f));
+        const auto y = static_cast<float>(serial.getBottom());
+        for (auto x = static_cast<float>(serial.getX()); x < static_cast<float>(serial.getRight()); x += 6.f)
+            g.fillRect(x, y, 3.f, 1.f);
+        line(5, "PRESS [SIGN IN] TO CONNECT", dim, 14.f);
+        if (blinkOn)
+        {
+            g.setColour(mint);
+            const auto width = juce::GlyphArrangement::getStringWidth(readoutFont(14.f), "PRESS [SIGN IN] TO CONNECT");
+            g.fillRect(juce::Rectangle<float>(static_cast<float>(glass.getX() + 24) + width + 6.f,
+                                              static_cast<float>(glass.getY() + 22 + 5 * 30 + 6), 9.f, 15.f));
+        }
+        g.setFont(readoutFont(12.f));
+        g.setColour(dim);
+        g.drawText("LINK: OFFLINE  -  SECURE", glass.reduced(24, 12).removeFromBottom(16), juce::Justification::centredLeft);
+    }
+
+    void resized() override
+    {
+        const auto glass = screenArea();
+        const auto labelWidth = 96;
+        const auto inputX = glass.getX() + 24 + labelWidth;
+        serial.setBounds(inputX, glass.getY() + 22 + 3 * 30, glass.getRight() - 24 - inputX, 26);
+        signIn.setBounds(glass.getX(), glass.getBottom() + 22, glass.getWidth(), 44);
+    }
+
+private:
+    juce::Rectangle<float> panelArea() const { return juce::Rectangle<float>(440.f, 428.f).withCentre(getLocalBounds().toFloat().getCentre()); }
+    juce::Rectangle<int> screenArea() const { return panelArea().toNearestInt().reduced(30, 30).withHeight(300); }
+
+    void paintPanel(juce::Graphics& g, juce::Rectangle<float> area) const
+    {
+        juce::Path body;
+        body.addRoundedRectangle(area, 16.f);
+        g.setColour(juce::Colours::black.withAlpha(.6f));
+        g.fillRoundedRectangle(area.translated(0, 8.f).expanded(2.f), 18.f);
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff30363c), 0, area.getY(), juce::Colour(0xff14171a), 0, area.getBottom(), false));
+        g.fillPath(body);
+        g.setColour(juce::Colours::white.withAlpha(.08f));
+        g.drawRoundedRectangle(area.reduced(1.f), 15.f, 1.f);
+        g.setColour(juce::Colours::black);
+        g.drawRoundedRectangle(area, 16.f, 1.5f);
+        for (const auto corner : { area.getTopLeft().translated(14, 14), area.getTopRight().translated(-14, 14),
+                                   area.getBottomLeft().translated(14, -14), area.getBottomRight().translated(-14, -14) })
+        {
+            g.setGradientFill(juce::ColourGradient(juce::Colour(0xffcfd3d6), corner.x - 2, corner.y - 2, juce::Colour(0xff5a5f64), corner.x + 4, corner.y + 4, true));
+            g.fillEllipse(juce::Rectangle<float>(11.f, 11.f).withCentre(corner));
+            g.setColour(juce::Colours::black.withAlpha(.55f));
+            g.drawLine(corner.x - 3.5f, corner.y + 2.f, corner.x + 3.5f, corner.y - 2.f, 1.4f);
+        }
+
+        // The glass: a deep green well, a bezel round it, scan lines, a vignette and a sheen.
+        const auto glass = screenArea().toFloat();
+        g.setColour(juce::Colour(0xff0a0b0c));
+        g.fillRoundedRectangle(glass.expanded(5.f), 26.f);
+        g.setColour(juce::Colour(0xff3a4046));
+        g.drawRoundedRectangle(glass.expanded(5.5f), 26.f, 1.f);
+        juce::Path screen;
+        screen.addRoundedRectangle(glass, 22.f);
+        g.saveState();
+        g.reduceClipRegion(screen);
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff0d2a20), glass.getCentreX(), glass.getCentreY() - 30.f,
+                                               juce::Colour(0xff02070a), glass.getX(), glass.getY(), true));
+        g.fillRect(glass);
+        g.setColour(juce::Colours::black.withAlpha(.28f));
+        for (auto y = glass.getY(); y < glass.getBottom(); y += 3.f)
+            g.fillRect(glass.getX(), y, glass.getWidth(), 1.f);
+        g.setGradientFill(juce::ColourGradient(juce::Colours::white.withAlpha(.10f), glass.getX(), glass.getY(),
+                                               juce::Colours::transparentWhite, glass.getX() + glass.getWidth() * .5f, glass.getY() + glass.getHeight() * .35f, false));
+        g.fillRect(glass);
+        g.restoreState();
+        g.setColour(juce::Colours::black.withAlpha(.85f));
+        g.drawRoundedRectangle(glass, 22.f, 2.f);
+    }
+
+    void tick()
+    {
+        const auto phase = static_cast<int>(juce::Time::getMillisecondCounterHiRes() / 550.0) % 2 == 0;
+        const auto focus = serial.hasKeyboardFocus(true) ? 1 : 0;
+        if (phase != blinkOn || focus != focusState)
+        {
+            blinkOn = phase;
+            focusState = focus;
+            repaint();
+        }
+    }
+
+    juce::TextEditor serial;
+    PanelKey signIn { "Sign in", 15.f };
+    PaintCache panelPicture;
+    bool blinkOn = true;
+    int focusState = 0;
+    juce::VBlankAttachment frames { this, [this] { tick(); } };
 };
 
 // The MOD drawer: slides up out of the master section over the cartridge shelf and holds the settings of the
@@ -5168,10 +5522,10 @@ private:
 class ShapeEditor final : public juce::Component
 {
 public:
-    ShapeEditor()
+    ShapeEditor(const juce::String& id, const juce::String& source, juce::Colour ink) : pink(ink)
     {
-        setComponentID("shape_editor");
-        setTitle("SHAPE curve: drag handles, double-click to add or remove, drag a ring to bend");
+        setComponentID(id);
+        setTitle(source + " curve: drag handles, double-click to add or remove, drag a ring to bend");
         setMouseCursor(juce::MouseCursor::CrosshairCursor);
     }
 
@@ -5283,7 +5637,7 @@ public:
                 apply(next);
             }
             else
-                showShapes();
+                showShapes(event.getScreenPosition());
             return;
         }
         if ((draggedPoint = handleAt(event.position)) >= 0)
@@ -5343,7 +5697,8 @@ public:
         apply(next);
     }
 
-    void showShapes()
+    // The ready-made shapes as a menu opened at the pointer.
+    void showShapes(juce::Point<int> at)
     {
         juce::PopupMenu menu;
         const auto names = ShapeCurve::presetNames();
@@ -5351,7 +5706,7 @@ public:
             menu.addItem(i + 1, names[i]);
         menu.addSeparator();
         menu.addItem(100, "Clear");
-        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(juce::Rectangle<int>(at.x, at.y, 1, 1)),
             [safe = juce::Component::SafePointer<ShapeEditor>(this)](int chosen)
             {
                 if (safe == nullptr || chosen == 0)
@@ -5417,7 +5772,7 @@ private:
         return -1;
     }
 
-    const juce::Colour pink { 0xffff6fae };
+    const juce::Colour pink;
     ShapeCurve curve;
     ShapePoint grabbed;
     float bendAnchor = 0, playhead = 0, level = 0;
@@ -5425,14 +5780,108 @@ private:
     juce::VBlankAttachment frames { this, [this] { tick(); } };
 };
 
+// One ready-made SHAPE curve, drawn on a small key: press it to give the open curve that shape.
+class ShapeButton final : public juce::Button, private juce::Timer
+{
+public:
+    // A key that is "rolling" shows a different random curve every second, and pressing it gives the open curve the
+    // one it shows.
+    ShapeButton(const juce::String& name, ShapeCurve shown, bool rolling = false)
+        : juce::Button(name), curve(std::move(shown))
+    {
+        if (rolling)
+        {
+            roll();
+            startTimer(1000);
+        }
+        setTitle(name);
+        setTooltip(name);
+        setMouseClickGrabsKeyboardFocus(false);
+    }
+
+    void setAccent(juce::Colour colour)
+    {
+        accent = colour;
+        repaint();
+    }
+
+    void paintButton(juce::Graphics& g, bool over, bool down) override
+    {
+        const auto face = getLocalBounds().toFloat().reduced(1.f);
+        g.setGradientFill(juce::ColourGradient(juce::Colour(down ? 0xff1d2125 : 0xff343a40), 0, face.getY(),
+                                               juce::Colour(down ? 0xff262b30 : 0xff1c1f23), 0, face.getBottom(), false));
+        g.fillRoundedRectangle(face, 5);
+        g.setColour(juce::Colours::black.withAlpha(.8f));
+        g.drawRoundedRectangle(face, 5, 1.f);
+        if (over)
+        {
+            g.setColour(accent.withAlpha(.55f));
+            g.drawRoundedRectangle(face.reduced(.5f), 5, 1.2f);
+        }
+        const auto graph = face.reduced(8.f, 9.f).withTrimmedBottom(4.f);
+        juce::Path line, fill;
+        constexpr int samples = 40;
+        for (int i = 0; i <= samples; ++i)
+        {
+            const auto t = static_cast<float>(i) / samples;
+            const juce::Point<float> p(graph.getX() + graph.getWidth() * t, graph.getBottom() - graph.getHeight() * curve.valueAt(t));
+            if (i == 0)
+            {
+                line.startNewSubPath(p);
+                fill.startNewSubPath(graph.getX(), graph.getBottom());
+            }
+            else
+                line.lineTo(p);
+            fill.lineTo(p);
+        }
+        fill.lineTo(graph.getRight(), graph.getBottom());
+        fill.closeSubPath();
+        g.setColour(accent.withAlpha(.18f));
+        g.fillPath(fill);
+        g.setColour(accent.withAlpha(down || over ? 1.f : .85f));
+        g.strokePath(line, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    const ShapeCurve& shown() const { return curve; }
+
+    // A new random curve: a few handles on the grid, each segment bent a little.
+    void roll()
+    {
+        juce::Random random;
+        std::vector<int> columns;
+        for (int count = 1 + random.nextInt(4); count > 0; --count)
+            if (const auto column = 1 + random.nextInt(15); std::find(columns.begin(), columns.end(), column) == columns.end())
+                columns.push_back(column);
+        std::sort(columns.begin(), columns.end());
+        const auto point = [&random](float t) { return juce::String(t) + "," + juce::String(static_cast<float>(random.nextInt(9)) / 8.f)
+                                                       + "," + juce::String(random.nextFloat() * 1.2f - .6f); };
+        juce::StringArray points { point(0.f) };
+        for (const auto column : columns)
+            points.add(point(static_cast<float>(column) / 16.f));
+        points.add(point(1.f));
+        curve = ShapeCurve::fromText(points.joinIntoString(";"));
+        repaint();
+    }
+
+private:
+    void timerCallback() override
+    {
+        if (isShowing())
+            roll();
+    }
+
+    ShapeCurve curve;
+    juce::Colour accent { 0xffff6fae };
+};
+
 class ModDrawer final : public juce::Component
 {
 public:
     static constexpr int height = 252;
-    static constexpr int pages = 8;
-    static constexpr std::array<const char*, pages> names { "LFO 1", "LFO 2", "MACRO", "ENV", "SEQ", "X", "Y", "SHAPE" };
+    static constexpr int pages = 9;
+    static constexpr std::array<const char*, pages> names { "LFO 1", "LFO 2", "MACRO", "ENV", "SEQ", "X", "Y", "SHAPE", "SHAPE 2" };
     static constexpr std::array<juce::uint32, pages> colours { 0xffe0473c, 0xfff0b030, 0xff3c98e6, 0xff4fd18b, 0xffb07cf0,
-                                                               0xffe6c15a, 0xff8ff5c4, 0xffff6fae };
+                                                               0xffe6c15a, 0xff8ff5c4, 0xffff6fae, 0xff5ad0e6 };
 
     explicit ModDrawer(juce::AudioProcessorValueTreeState& state)
         : steps(state), pad(state), syncs { state.getRawParameterValue("lfo_1_sync"), state.getRawParameterValue("lfo_2_sync") }
@@ -5447,6 +5896,7 @@ public:
         addChildComponent(steps);
         addChildComponent(pad);
         addChildComponent(shape);
+        addChildComponent(shape2);
         const std::array<std::vector<const char*>, pages> controls {{
             { "lfo_1_active", "lfo_1_shape", "lfo_1_rate", "lfo_1_sync", "lfo_1_division" },
             { "lfo_2_active", "lfo_2_shape", "lfo_2_rate", "lfo_2_sync", "lfo_2_division" },
@@ -5455,7 +5905,8 @@ public:
             { "seq_division", "seq_length", "seq_glide", "seq_swing" },
             { "xy_x_amount", "xy_y_amount" },
             { "xy_x_amount", "xy_y_amount" },
-            { "shape_length", "shape_trigger" }
+            { "shape_length", "shape_trigger" },
+            { "shape2_length", "shape2_trigger" }
         }};
         for (size_t page = 0; page < controls.size(); ++page)
             for (const auto* id : controls[page])
@@ -5465,7 +5916,8 @@ public:
                     if (byId.count(id) != 0)
                         continue;
                     auto name = parameter->getName(100).fromFirstOccurrenceOf(" ", false, false);
-                    if (juce::String(id).startsWith("lfo_"))
+                    // "LFO 1 Rate" and "SHAPE 2 Length" are captioned by what follows the source's name.
+                    if (juce::String(id).startsWith("lfo_") || juce::String(id).startsWith("shape2_"))
                         name = name.fromFirstOccurrenceOf(" ", false, false);
                     // Full-size controls in the Tape card's finish: black skirted knobs with aluminium caps,
                     // slide switches and wide selectors.
@@ -5484,12 +5936,29 @@ public:
             steps.fill([&dice](int) { return dice.nextFloat() * 2.f - 1.f; });
         };
         clear.onClick = [this] { steps.fill([](int) { return 0.f; }); };
-        for (auto* button : { &shapes, &flatten })
-            addChildComponent(*button);
-        shapes.setComponentID("shape_presets");
+        // The ready-made shapes are keys drawn with their curves; pressing one gives the open curve that shape.
+        addChildComponent(flatten);
+        const auto names = ShapeCurve::presetNames();
+        for (int i = 0; i < names.size(); ++i)
+        {
+            auto key = std::make_unique<ShapeButton>(names[i], ShapeCurve::preset(i));
+            key->setComponentID("shape_preset_" + juce::String(i));
+            key->onClick = [this, i] { shownShape().apply(ShapeCurve::preset(i)); };
+            addChildComponent(*key);
+            presetKeys.push_back(std::move(key));
+        }
+        // The last key rolls a random curve every second; pressing it keeps the one shown and rolls the next.
+        auto dice = std::make_unique<ShapeButton>("Random shape", ShapeCurve {}, true);
+        dice->setComponentID("shape_random");
+        dice->onClick = [this]
+        {
+            shownShape().apply(randomKey->shown());
+            randomKey->roll();
+        };
+        addChildComponent(*dice);
+        randomKey = std::move(dice);
         flatten.setComponentID("shape_clear");
-        shapes.onClick = [this] { shape.showShapes(); };
-        flatten.onClick = [this] { shape.apply(ShapeCurve::fromText("0,0,0;1,0,0")); };
+        flatten.onClick = [this] { shownShape().apply(ShapeCurve::fromText("0,0,0;1,0,0")); };
         setPaintingIsUnclipped(true);
         select(0);
     }
@@ -5508,9 +5977,15 @@ public:
             screens[i]->setVisible(static_cast<int>(i) == current);
         steps.setVisible(current == 4);
         pad.setVisible(xy);
+        const auto onShape = current == 7 || current == 8;
         shape.setVisible(current == 7);
-        shapes.setVisible(current == 7);
-        flatten.setVisible(current == 7);
+        shape2.setVisible(current == 8);
+        for (auto* key : shapeKeys())
+        {
+            key->setAccent(juce::Colour(colours[static_cast<size_t>(current)]));
+            key->setVisible(onShape);
+        }
+        flatten.setVisible(onShape);
         random.setVisible(current == 4);
         clear.setVisible(current == 4);
         for (size_t p = 0; p < tiles.size(); ++p)
@@ -5541,6 +6016,7 @@ public:
         screens[3]->push(now.envelope);
         steps.setPlaying(now.step);
         shape.setPlayhead(now.shapePhase, now.shape);
+        shape2.setPlayhead(now.shape2Phase, now.shape2);
     }
 
     void paint(juce::Graphics& g) override
@@ -5606,13 +6082,15 @@ public:
             g.drawFittedText("Turn the Macro, or automate it, to move every knob patched from the MACRO jack at once.",
                              plate.withTrimmedLeft(170).reduced(14, 30).toNearestInt(), juce::Justification::centredLeft, 4);
         }
-        if (current == 7)
+        if (current == 7 || current == 8)
         {
-            g.setFont(font(12.5f));
+            g.setFont(font(11.5f));
             g.setColour(cream.withAlpha(.65f));
-            g.drawFittedText("Draw an envelope and patch knobs from the SHAPE jack. Loop follows the transport, Bar "
-                             "starts it on every bar, Transient on every hit.",
-                             plate.withTrimmedLeft(300).reduced(12, 26).toNearestInt(), juce::Justification::centredLeft, 5);
+            const auto grid = shapeGridArea();
+            g.drawFittedText("Draw an envelope and patch knobs from the " + juce::String(current == 7 ? "SHAPE" : "SHAPE 2")
+                                 + " jack. Loop follows the transport, Bar starts it on every bar, Transient on every hit.",
+                             juce::Rectangle<int>(grid.getX(), grid.getBottom() + 10, grid.getWidth(), 42),
+                             juce::Justification::topLeft, 3);
         }
         if (current == 5 || current == 6)
         {
@@ -5654,6 +6132,7 @@ public:
         steps.setBounds(screen);
         pad.setBounds(screen);
         shape.setBounds(screen);
+        shape2.setBounds(screen);
         // Each source's controls are laid out on the plate by hand: the main knob large on the left, switches and
         // selectors stacked beside it.
         const auto plate = controls.reduced(10, 6);
@@ -5702,16 +6181,25 @@ public:
                 set("xy_y_amount", knob(left.withX(left.getX() + 140).withWidth(140)));
                 break;
             case 7:
+            case 8:
             {
+                const juce::String prefix = current == 7 ? "shape_" : "shape2_";
                 auto column = left;
-                set("shape_length", column.removeFromTop(70).withTrimmedTop(10));
-                column.removeFromTop(6);
-                set("shape_trigger", column.removeFromTop(70).withTrimmedTop(10));
-                auto buttons = right.withWidth(126);
-                buttons = buttons.withSizeKeepingCentre(buttons.getWidth(), 68);
-                shapes.setBounds(buttons.removeFromTop(30).reduced(6, 0));
-                buttons.removeFromTop(8);
-                flatten.setBounds(buttons.removeFromTop(30).reduced(6, 0));
+                set((prefix + "length").toRawUTF8(), column.removeFromTop(70).withTrimmedTop(10));
+                column.removeFromTop(2);
+                set((prefix + "trigger").toRawUTF8(), column.removeFromTop(70).withTrimmedTop(10));
+                column.removeFromTop(2);
+                flatten.setBounds(column.removeFromTop(26).reduced(6, 0));
+                // The ready-made shapes: a grid of keys, five across, the random one last, and a hint beneath.
+                const auto grid = shapeGridArea();
+                constexpr int gap = 6, columns = 5, rows = 2;
+                const auto keyWidth = (grid.getWidth() - gap * (columns - 1)) / columns;
+                const auto keyHeight = 48;
+                const auto keys = shapeKeys();
+                for (size_t i = 0; i < keys.size(); ++i)
+                    keys[i]->setBounds(juce::Rectangle<int>(grid.getX() + static_cast<int>(i % columns) * (keyWidth + gap),
+                                                            grid.getY() + static_cast<int>(i / columns) * (keyHeight + gap), keyWidth, keyHeight));
+                (void) rows;
                 break;
             }
             case 3:
@@ -5753,6 +6241,11 @@ public:
 private:
     juce::Rectangle<int> tabArea(int i) const { return { 14 + i * 84, 12, 78, 24 }; }
     juce::Rectangle<int> hideArea() const { return { getWidth() - 110, 12, 96, 24 }; }
+    // Where the ready-made shape keys sit on the plate: the part right of the Length and Trigger column.
+    juce::Rectangle<int> shapeGridArea() const
+    {
+        return controlArea().reduced(10, 6).withTrimmedLeft(162).withTrimmedTop(6).withHeight(48 * 2 + 6);
+    }
     juce::Rectangle<int> contentArea() const { return getLocalBounds().withTrimmedTop(46).reduced(14, 0).withTrimmedBottom(20); }
     juce::Rectangle<int> controlArea() const { return contentArea().removeFromRight(470); }
 
@@ -5761,13 +6254,29 @@ private:
     XyPad pad;
 
 public:
-    ShapeEditor shape;
+    ShapeEditor shape { "shape_editor", "SHAPE", juce::Colour(colours[7]) },
+        shape2 { "shape2_editor", "SHAPE 2", juce::Colour(colours[8]) };
 
 private:
+    ShapeEditor& shownShape() { return current == 8 ? shape2 : shape; }
+
     std::array<std::vector<std::unique_ptr<ParameterTile>>, pages> tiles;
     std::map<juce::String, ParameterTile*> byId;
     std::array<const std::atomic<float>*, 2> syncs;
-    PanelKey random { "Random" }, clear { "Clear" }, shapes { "Shapes" }, flatten { "Clear" };
+    PanelKey random { "Random" }, clear { "Clear" }, flatten { "Clear" };
+    std::vector<std::unique_ptr<ShapeButton>> presetKeys;
+    std::unique_ptr<ShapeButton> randomKey;
+
+    // Every key of the grid in order: the ready-made shapes, then the random one.
+    std::vector<ShapeButton*> shapeKeys() const
+    {
+        std::vector<ShapeButton*> keys;
+        for (const auto& key : presetKeys)
+            keys.push_back(key.get());
+        if (randomKey != nullptr)
+            keys.push_back(randomKey.get());
+        return keys;
+    }
     int current = 0;
 };
 
@@ -5881,7 +6390,7 @@ public:
         setPaintingIsUnclipped(true);
     }
 
-    static constexpr size_t sourceCount = 8, routesPerSource = 4;
+    static constexpr size_t sourceCount = 9, routesPerSource = 4;
 
     // The Macro and the XY pad's two macros have a switch on every route.
     static bool isMacro(size_t source) { return source == 2 || source >= 5; }
@@ -6146,9 +6655,10 @@ private:
     };
 
     static constexpr std::array<juce::uint32, sourceCount> colours { 0xffe0473c, 0xfff0b030, 0xff3c98e6, 0xff4fd18b,
-                                                                      0xffb07cf0, 0xffe6c15a, 0xff8ff5c4, 0xffff6fae };
+                                                                      0xffb07cf0, 0xffe6c15a, 0xff8ff5c4, 0xffff6fae,
+                                                                      0xff5ad0e6 };
     static constexpr std::array<const char*, sourceCount> prefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_",
-                                                                      "xy_x_", "xy_y_", "shape_" };
+                                                                      "xy_x_", "xy_y_", "shape_", "shape2_" };
 
     static constexpr const auto& targetKnobs = modulationKnobs;
 
@@ -6184,7 +6694,7 @@ private:
     }
 
     // The envelope follower and SHAPE only ever go up (0..1); the other sources swing from -1 to 1.
-    static bool isUnipolar(size_t source) { return source == 3 || source == 7; }
+    static bool isUnipolar(size_t source) { return source == 3 || source == 7 || source == 8; }
 
     float sourceValue(size_t source) const
     {
@@ -7118,6 +7628,8 @@ public:
             auto& card = shelf[i];
             card.setButtonText(modules[i].name);
             card.setTitle(juce::String("Drag ") + modules[i].name + " into the rack");
+            // Held over for three seconds, the cartridge says what it does.
+            card.setTooltip(juce::String(modules[i].name) + "\n" + modules[i].about);
             card.setComponentID(juce::String(modules[i].prefix) + "_cartridge");
             card.setMouseCursor(juce::MouseCursor::PointingHandCursor);
             card.artwork = [this, i](auto& g, auto area, bool over)
@@ -7141,13 +7653,18 @@ public:
         addAndMakeVisible(shelfView);
         addAndMakeVisible(master);
         addAndMakeVisible(modWindow);
+        // The sign-in window covers the whole plug-in until it is dismissed.
+        addChildComponent(login);
+        login.setVisible(rack::showLoginWindow && !LoginOverlay::dismissedThisSession);
         // The drawer's knobs were built before this surface had its look, so their value boxes were made by the
         // default one; telling them about the look now rebuilds those boxes as the skinned readouts.
         modWindow.sendLookAndFeelChange();
         modWindow.drawer.onChoose = [this](int source) { master.setOpenSource(source); };
         modWindow.drawer.onHide = [this] { toggleDrawer(-1); };
-        modWindow.drawer.shape.source = [this] { return model.shapeCurve(); };
-        modWindow.drawer.shape.sink = [this](const ShapeCurve& curve) { model.setShapeCurve(curve); };
+        modWindow.drawer.shape.source = [this] { return model.shapeCurve(0); };
+        modWindow.drawer.shape.sink = [this](const ShapeCurve& curve) { model.setShapeCurve(0, curve); };
+        modWindow.drawer.shape2.source = [this] { return model.shapeCurve(1); };
+        modWindow.drawer.shape2.sink = [this](const ShapeCurve& curve) { model.setShapeCurve(1, curve); };
         modWindow.onShown = [this](float shown) { setDrawerSpace(juce::roundToInt(static_cast<float>(drawerSpace) * shown)); };
         PatchCables::Host host;
         host.findKnobs = [this](const juce::String& id)
@@ -7321,6 +7838,9 @@ public:
         modWindow.setBounds(masterHousing.getX() + 6, masterHousing.getBottom(), masterHousing.getWidth() - 12, ModDrawer::height);
         if (cables)
             cables->setBounds(getLocalBounds());
+        login.setBounds(getLocalBounds());
+        if (login.isVisible())
+            login.toFront(false);
     }
 
 private:
@@ -7775,6 +8295,8 @@ private:
                         slot->drawer->setResonatorSource([this, instance] { return model.resonatorPicture(instance); });
                     if (juce::String(modules[type].prefix) == "vocoder")
                         slot->drawer->setVocoderSource([this, instance] { return model.vocoderPicture(instance); });
+                    if (juce::String(modules[type].prefix) == "pitch")
+                        slot->drawer->setPitchSource([this, instance] { return model.pitchPicture(instance); });
                 }
                 // A cartridge landing in its dock knocks the rack: the cards beside it jump and ring out, the
                 // nearest first and hardest.
@@ -8294,6 +8816,7 @@ private:
     EditorModel& model;
     CartridgeImages art;
     CartridgeLook look;
+    juce::TooltipWindow tooltips { this, 3000 };
     juce::TextButton previous { juce::String::charToString(0x2039) };
     juce::TextButton next { juce::String::charToString(0x203a) };
     juce::TextButton preset, generate { "Generate" }, options { juce::String::fromUTF8("•••") };
@@ -8345,6 +8868,7 @@ private:
     Area tray, presetHousing, masterHousing;
     MasterStrip master { state };
     ModDrawerWindow modWindow { state };
+    LoginOverlay login;
     std::unique_ptr<PatchCables> cables;
     PresetIdentity displayed;
     uint64_t displayedRevision = 0;

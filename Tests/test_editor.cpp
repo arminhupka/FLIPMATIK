@@ -608,7 +608,7 @@ void checkConvolutionCard(int argc, char** argv)
     check(presetName(editor) == "Initialize", "Could not reset the rack before testing Convolution");
     drag(editor, "convolution_cartridge", centre(editor, "add_slot"));
     dispatch();
-    for (const auto* id : { "convolution_size", "convolution_decay", "convolution_pre_delay", "convolution_mix",
+    for (const auto* id : { "convolution_size", "convolution_decay", "convolution_dry", "convolution_mix",
                             "convolution_quick_mode", "convolution_screen" })
         check(find(editor, id) != nullptr, (juce::String("The Convolution card is missing ") + id).toRawUTF8());
     check(value(processor, "convolution_active") == 1, "Inserting the Convolution cartridge did not power it");
@@ -1499,7 +1499,8 @@ void checkFullRack(int argc, char** argv)
     restore(*processor, full);
     const auto editor = openEditor(*processor);
     dispatch();
-    check(find(*editor, "tape_power") != nullptr && find(*editor, "cart2_vocoder_power") != nullptr,
+    // Thirty slots: every effect once, then the first thirteen again (the last four effects have no second copy here).
+    check(find(*editor, "tape_power") != nullptr && find(*editor, "cart2_convolution_power") != nullptr,
           "A 30-card rack did not show its first and last cards");
     check(!control<juce::Component>(*editor, "add_slot").isVisible(), "A full rack still offered to add a card");
     if (argc >= 29)
@@ -1540,6 +1541,33 @@ void checkShapePage(int argc, char** argv)
     shape.mouseDoubleClick(juce::MouseEvent(mouse, spot, {}, 0.f, 0.f, 0.f, 0.f, 0.f, &shape, &shape,
                                             juce::Time::getCurrentTime(), spot, juce::Time::getCurrentTime(), 2, false));
     check(handles() == before + 1, "Double-clicking the SHAPE curve did not add a handle");
+    dispatch();
+
+    // SHAPE 2 has its own jack and page, and the ready-made shapes are a selector that applies to the open curve.
+    const auto at2 = cables.getLocalPoint(&editor, centre(editor, "shape2_jack")).toFloat();
+    dragWithin(cables, at2, at2);
+    auto& shape2 = control<juce::Component>(editor, "shape2_editor");
+    check(shape2.isVisible() && !shape.isVisible() && control<juce::Component>(editor, "shape2_length").isVisible()
+              && control<juce::Component>(editor, "shape2_trigger").isVisible(),
+          "The SHAPE 2 jack did not open its own page with the curve, Length and Trigger");
+    auto& preset = control<juce::Button>(editor, "shape_preset_1");
+    check(preset.isVisible(), "The ready-made shapes are not keys on the SHAPE page");
+    const auto curveOf = [&](const char* attribute)
+    {
+        const auto state = save(processor);
+        return juce::AudioProcessor::getXmlFromBinary(state.getData(), static_cast<int>(state.getSize()))->getStringAttribute(attribute);
+    };
+    const auto firstCurve = curveOf("shapeCurve");
+    preset.triggerClick();
+    dispatch();
+    check(curveOf("shapeCurve2") == rack::ShapeCurve::preset(1).toText() && curveOf("shapeCurve") == firstCurve,
+          "Pressing a shape key did not change only SHAPE 2's curve");
+    control<juce::Button>(editor, "shape_random").triggerClick();
+    dispatch();
+    const auto rolled = curveOf("shapeCurve2");
+    check(rolled != rack::ShapeCurve::preset(1).toText() && curveOf("shapeCurve") == firstCurve
+              && rack::ShapeCurve::fromText(rolled).size() >= 2,
+          "The random key did not give SHAPE 2 a new curve");
     dispatch();
     if (argc >= 30)
         snapshot(editor, argv[29]);
@@ -1790,11 +1818,41 @@ void checkStretchCard(int argc, char** argv)
     processor->releaseResources();
 }
 
+// The plug-in opens with the sign-in window over the rack; Sign in closes it, and it stays closed for the rest of the
+// session.
+void checkLoginWindow(int argc, char** argv)
+{
+    rack::showLoginWindow = true;
+    const std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    {
+        const auto editor = openEditor(*processor);
+        dispatch();
+        auto& login = control<juce::Component>(*editor, "login_window");
+        check(login.isVisible(), "The sign-in window did not open with the plug-in");
+        check(login.getBounds().contains(editor->getLocalBounds().getCentre()), "The sign-in window does not cover the rack");
+        auto& serial = control<juce::TextEditor>(*editor, "login_serial");
+        serial.insertTextAtCaret("abcd-1234-efgh-5678-extra");
+        check(serial.getText() == "ABCD-1234-EFGH-5678", "The serial field did not keep capitals, digits and dashes to 19 characters");
+        dispatch();
+        if (argc >= 33)
+            snapshot(*editor, argv[32]);
+        control<juce::Button>(*editor, "login_signin").triggerClick();
+        dispatch();
+        check(!login.isVisible(), "Sign in did not close the sign-in window");
+    }
+    const auto again = openEditor(*processor);
+    dispatch();
+    check(!control<juce::Component>(*again, "login_window").isVisible(), "The sign-in window came back in the same session");
+    rack::showLoginWindow = false;
+}
+
 int main(int argc, char** argv)
 {
     try
     {
         juce::ScopedJuceInitialiser_GUI gui;
+        rack::showLoginWindow = false;
+        checkLoginWindow(argc, argv);
         checkPendingEjects();
         if (argc == 2 && std::string(argv[1]) == "--pending-ejects")
         {

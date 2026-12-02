@@ -5,6 +5,8 @@
 #include "Convolver.h"
 #include "Resonator.h"
 #include "Vocoder.h"
+#include "PitchShifter.h"
+#include "Destructor.h"
 #include "TimeStretch.h"
 
 #include <cmath>
@@ -563,12 +565,12 @@ void verifyShape(PlayHead& playHead)
 
     // A rising ramp over one bar of 4/4, patched to Tape Depth at full depth.
     rack::ModulationSettings settings;
-    settings.shape.table = rack::bake(rack::ShapeCurve::preset(2));
-    settings.shape.length = 4;
-    settings.shape.routes[0] = { rack::tapeDepthTarget, 1.f, static_cast<int>(rack::Polarity::positive) };
+    settings.shapes[0].table = rack::bake(rack::ShapeCurve::preset(2));
+    settings.shapes[0].length = 4;
+    settings.shapes[0].routes[0] = { rack::tapeDepthTarget, 1.f, static_cast<int>(rack::Polarity::positive) };
     const auto at = [&](int trigger, double ppq, double bar)
     {
-        settings.shape.trigger = trigger;
+        settings.shapes[0].trigger = trigger;
         rack::Modulation modulation;
         modulation.prepare(sampleRate, settings);
         playHead.setMeter(4, 4);
@@ -584,8 +586,8 @@ void verifyShape(PlayHead& playHead)
         throw std::runtime_error("SHAPE Bar did not restart at the bar");
 
     // Transient: holds its end until the input hits, then starts over.
-    settings.shape.trigger = 2;
-    settings.shape.table = rack::bake(rack::ShapeCurve::preset(3)); // falls from 1 to 0
+    settings.shapes[0].trigger = 2;
+    settings.shapes[0].table = rack::bake(rack::ShapeCurve::preset(3)); // falls from 1 to 0
     rack::Modulation modulation;
     modulation.prepare(sampleRate, settings);
     modulation.beginBlock(settings, nullptr);
@@ -600,6 +602,31 @@ void verifyShape(PlayHead& playHead)
     }
     if (modulation.offsets()[rack::tapeDepthTarget] < .9f)
         throw std::runtime_error("SHAPE Transient did not start over on a hit");
+
+    // The second SHAPE plays its own curve over its own length, and only the first one's routes follow the first.
+    rack::ModulationSettings both;
+    both.shapes[0].table = rack::bake(rack::ShapeCurve::preset(2));
+    both.shapes[0].length = 4;
+    both.shapes[0].routes[0] = { rack::tapeDepthTarget, 1.f, static_cast<int>(rack::Polarity::positive) };
+    both.shapes[1].table = rack::bake(rack::ShapeCurve::preset(3)); // falls from 1 to 0
+    both.shapes[1].length = 4;
+    both.shapes[1].routes[0] = { rack::tremoloDepthTarget, 1.f, static_cast<int>(rack::Polarity::positive) };
+    rack::Modulation pair;
+    pair.prepare(sampleRate, both);
+    playHead.setMeter(4, 4);
+    playHead.set(120, 6.0);
+    playHead.setBar(4.0);
+    pair.beginBlock(both, &playHead);
+    pair.update(0);
+    if (std::abs(pair.offsets()[rack::tapeDepthTarget] - .5f) > .01f
+        || std::abs(pair.offsets()[rack::tremoloDepthTarget] - .5f) > .01f)
+        throw std::runtime_error("SHAPE 2 did not play beside SHAPE");
+    both.shapes[0].routes[0] = {};
+    pair.beginBlock(both, &playHead);
+    for (int i = 0; i < 40; ++i)
+        pair.update(i);
+    if (pair.offsets()[rack::tapeDepthTarget] != 0.f || pair.offsets()[rack::tremoloDepthTarget] == 0.f)
+        throw std::runtime_error("SHAPE 2 stopped with SHAPE's routes");
 }
 
 // Strength of one frequency in a stretch of signal (Goertzel).
@@ -680,6 +707,129 @@ void verifyResonator()
         }
 }
 
+// The Pitch card moves a tone by the set interval, passes the input at Mix 0 and lets Formant tilt a voice's spectrum.
+void verifyPitchShifter()
+{
+    const auto length = static_cast<size_t>(sampleRate * 1.6);
+    std::vector<float> tone(length);
+    for (size_t i = 0; i < length; ++i)
+        tone[i] = .5f * std::sin(2 * juce::MathConstants<double>::pi * 440.0 * static_cast<double>(i) / sampleRate);
+    const auto from = static_cast<size_t>(sampleRate * .8), to = length;
+
+    rack::PitchControls up;
+    up.semitones = 12;
+    const auto lifted = play<rack::PitchShifter>(up, tone);
+    if (strength(lifted, from, to, 880.0) < 4 * strength(lifted, from, to, 440.0))
+        throw std::runtime_error("The Pitch card did not move a tone up an octave");
+
+    rack::PitchControls down;
+    down.semitones = -12;
+    const auto lowered = play<rack::PitchShifter>(down, tone);
+    if (strength(lowered, from, to, 220.0) < 4 * strength(lowered, from, to, 440.0))
+        throw std::runtime_error("The Pitch card did not move a tone down an octave");
+
+    rack::PitchControls unchanged;
+    const auto same = play<rack::PitchShifter>(unchanged, tone);
+    const auto kept = strength(same, from, to, 440.0) / strength(tone, from, to, 440.0);
+    if (kept < .7 || kept > 1.3)
+        throw std::runtime_error("The Pitch card at zero changed the level of a tone");
+
+    rack::PitchControls dry;
+    dry.semitones = 7;
+    dry.mix = 0;
+    const auto passed = play<rack::PitchShifter>(dry, tone);
+    constexpr size_t latency = 2048;
+    for (size_t i = latency; i < length; i += 97)
+        if (std::abs(passed[i] - tone[i - latency]) > 1e-4f)
+            throw std::runtime_error("The Pitch card at Mix 0 did not pass the input through");
+
+    // A rolled-off buzz: letting its formants climb adds high harmonics, letting them fall takes them away.
+    std::vector<float> buzz(length);
+    for (size_t i = 0; i < length; ++i)
+        for (int h = 1; h <= 60; ++h)
+            buzz[i] += .2f / static_cast<float>(h)
+                       * static_cast<float>(std::sin(2 * juce::MathConstants<double>::pi * 150.0 * h * static_cast<double>(i) / sampleRate));
+    const auto highs = [&](const std::vector<float>& signal)
+    {
+        double total = 0;
+        for (int h = 17; h <= 30; ++h)
+            total += strength(signal, from, to, 150.0 * h);
+        return total;
+    };
+    rack::PitchControls bright, dark;
+    bright.formant = 12;
+    dark.formant = -12;
+    if (highs(play<rack::PitchShifter>(bright, buzz)) < 1.5 * highs(play<rack::PitchShifter>(dark, buzz)))
+        throw std::runtime_error("The Pitch card's Formant did not tilt the spectrum");
+}
+
+// The Distortion card's characters differ: a hard clip makes odd harmonics, a diode pair also makes the second, a
+// wavefolder and a rectifier make their own; Mix 0 passes the input, delayed by the card's filters.
+void verifyDestructor()
+{
+    const auto length = static_cast<size_t>(sampleRate * 1.2);
+    std::vector<float> tone(length);
+    for (size_t i = 0; i < length; ++i)
+        tone[i] = .5f * std::sin(2 * juce::MathConstants<double>::pi * 300.0 * static_cast<double>(i) / sampleRate);
+    const auto from = static_cast<size_t>(sampleRate * .4), to = length;
+    const auto harmonic = [&](const std::vector<float>& signal, int n) { return strength(signal, from, to, 300.0 * n); };
+
+    rack::DestructorControls hard;
+    hard.mode = 0;
+    hard.drive = .8f;
+    const auto clipped = play<rack::Destructor>(hard, tone);
+    if (harmonic(clipped, 3) < 3 * harmonic(clipped, 2))
+        throw std::runtime_error("A hard clip did not make odd harmonics");
+    if (harmonic(clipped, 3) < .1 * harmonic(clipped, 1))
+        throw std::runtime_error("A hard clip at high drive did not distort");
+
+    rack::DestructorControls diode = hard;
+    diode.mode = 1;
+    diode.drive = .3f;
+    const auto lopsided = play<rack::Destructor>(diode, tone);
+    if (harmonic(lopsided, 2) < .05 * harmonic(lopsided, 1))
+        throw std::runtime_error("The diode mode did not make even harmonics: " + std::to_string(harmonic(lopsided, 1)) + " "
+                                 + std::to_string(harmonic(lopsided, 2)) + " " + std::to_string(harmonic(lopsided, 3)));
+
+    rack::DestructorControls moderate = hard;
+    moderate.drive = .4f;
+    rack::DestructorControls biased = moderate;
+    biased.bias = .6f;
+    const auto centred = play<rack::Destructor>(moderate, tone);
+    const auto pushed = play<rack::Destructor>(biased, tone);
+    if (harmonic(pushed, 2) < 3 * harmonic(centred, 2) + 1.0)
+        throw std::runtime_error("Bias did not add even harmonics to the hard clip");
+
+    for (int mode = 2; mode < 5; ++mode)
+    {
+        rack::DestructorControls other = hard;
+        other.mode = mode;
+        const auto shaped = play<rack::Destructor>(other, tone);
+        if (harmonic(shaped, 2) + harmonic(shaped, 3) < .05 * harmonic(shaped, 1))
+            throw std::runtime_error("Destructor mode " + std::to_string(mode) + " did not distort");
+    }
+
+    rack::DestructorControls dry = hard;
+    dry.mix = 0;
+    const auto passed = play<rack::Destructor>(dry, tone);
+    for (size_t i = 64; i < length; i += 89)
+        if (std::abs(passed[i] - .5f * (tone[i - 16] + tone[i - 17])) > 1e-4f)
+            throw std::runtime_error("The Destructor at Mix 0 did not pass the input through");
+
+    // Heavy distortion of a high tone keeps its harmonics out of the audio band's gaps: what lands between the
+    // harmonics (aliasing) stays well under the harmonics themselves.
+    std::vector<float> high(length);
+    for (size_t i = 0; i < length; ++i)
+        high[i] = .5f * std::sin(2 * juce::MathConstants<double>::pi * 3100.0 * static_cast<double>(i) / sampleRate);
+    rack::DestructorControls loud = hard;
+    loud.drive = 1.0f;
+    const auto bright = play<rack::Destructor>(loud, high);
+    const auto fundamental = strength(bright, from, to, 3100.0);
+    for (const auto between : { 4700.0, 7900.0, 11000.0, 14100.0 })
+        if (strength(bright, from, to, between) > .08 * fundamental)
+            throw std::runtime_error("The Destructor aliased: " + std::to_string(between) + " Hz");
+}
+
 void verifyVocoder()
 {
     // A pulsing noise through the Robot carrier sings at the carrier's pitch (A3, 220 Hz) and goes quiet between
@@ -754,7 +904,9 @@ int main()
         verifyShape(playHead);
         verifyResonator();
         verifyVocoder();
-        std::cout << "Host BPM, PPQ, LFO meter/seek, Tremolo, Delay, Reverse timing, Stretch, Resampler, Convolution, Resonator and Vocoder passed.\n";
+        verifyPitchShifter();
+        verifyDestructor();
+        std::cout << "Host BPM, PPQ, LFO meter/seek, Tremolo, Delay, Reverse timing, Stretch, Resampler, Convolution, Resonator, Vocoder, Pitch and Destructor passed.\n";
         return 0;
     }
     catch (const std::exception& error)
