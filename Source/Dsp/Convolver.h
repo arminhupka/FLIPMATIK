@@ -1,7 +1,7 @@
 #pragma once
 
 #include "SpatialEffects.h"
-#include "ImpulsePack.h"
+#include "../ImpulsePack.h"
 
 #include <juce_dsp/juce_dsp.h>
 

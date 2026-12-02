@@ -1791,12 +1791,28 @@ private:
                 p->endChangeGesture();
             }
         };
-        write("xy_x_target_1", static_cast<float>(grainPositionTarget));
-        write("xy_x_depth_1", -60);
-        write("xy_x_active_1", 1);
-        write("xy_y_target_1", static_cast<float>(grainPitchTarget));
-        write("xy_y_depth_1", 50);
-        write("xy_y_active_1", 1);
+        // A knob takes one cable: an axis whose knob already has another source patched in is left alone.
+        const auto taken = [this](int target)
+        {
+            for (const auto* prefix : { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_", "shape_" })
+                for (int slot = 1; slot <= 4; ++slot)
+                    if (const auto* value = state.getRawParameterValue(juce::String(prefix) + "target_" + juce::String(slot)))
+                        if (juce::roundToInt(value->load()) == target)
+                            return true;
+            return false;
+        };
+        if (!taken(grainPositionTarget))
+        {
+            write("xy_x_target_1", static_cast<float>(grainPositionTarget));
+            write("xy_x_depth_1", -60);
+            write("xy_x_active_1", 1);
+        }
+        if (!taken(grainPitchTarget))
+        {
+            write("xy_y_target_1", static_cast<float>(grainPitchTarget));
+            write("xy_y_depth_1", 50);
+            write("xy_y_active_1", 1);
+        }
     }
 
     // Where the pad's handle sits: the X and Y macros across the whole screen, the middle changing nothing.
@@ -5863,6 +5879,8 @@ public:
         std::function<juce::Rectangle<float>(size_t source)> jackTile;
         std::function<void(size_t source)> openSource;
         std::function<void(const juce::String& heading, const juce::String& text)> notify;
+        // What the sources are doing now, for the live marker on a patched knob's ring.
+        std::function<ModulationActivity()> activity;
     };
 
     PatchCables(juce::AudioProcessorValueTreeState& parameters, Host callbacks)
@@ -6031,6 +6049,13 @@ public:
         }
         if (const auto target = knobAt(event.position))
         {
+            if (occupied(target->first, *wasCarrying))
+            {
+                // The plug stays where it was (a plug being moved was never unplugged), a new one is not made.
+                host.notify("Knob already patched", "A knob takes one cable. Pull the other plug out first.");
+                wake();
+                return;
+            }
             for (auto* knob : host.findKnobs(targetKnobs[static_cast<size_t>(target->first)]))
                 if (knobBounds(*knob) == target->second)
                     droppedOn[index(*wasCarrying)] = knob;
@@ -6084,7 +6109,7 @@ public:
             const juce::Colour colour(colours[carrying->source]);
             for (int t = 1; t < static_cast<int>(targetKnobs.size()); ++t)
                 for (auto* knob : dropKnobs(targetKnobs[static_cast<size_t>(t)]))
-                    if (reachable(*knob))
+                    if (reachable(*knob) && !occupied(t, *carrying))
                     {
                         const auto under = hover && hover->first == t && hover->second == knobBounds(*knob);
                         paintInputSocket(g, socketOf(*knob), under ? 1.f : .45f, colour);
@@ -6120,6 +6145,7 @@ private:
         Key key;
         int target = 0;
         float amount = 0;
+        int polarity = 0;
         juce::Point<float> from, to;
         std::optional<juce::Point<float>> exit;
         // Tracked, not raw: a cable is drawn up to a frame after its card was torn down (a preset, an eject).
@@ -6153,6 +6179,54 @@ private:
     {
         const auto* p = parameter(key, "depth");
         return p != nullptr ? p->convertFrom0to1(p->getValue()) : 0.f;
+    }
+
+    int polarity(Key key) const
+    {
+        const auto* p = parameter(key, "polarity");
+        return p != nullptr ? juce::jlimit(0, 2, juce::roundToInt(p->convertFrom0to1(p->getValue()))) : 0;
+    }
+
+    void setPolarity(Key key, int mode)
+    {
+        write(parameter(key, "polarity"), static_cast<float>(mode));
+        wake();
+    }
+
+    // The envelope follower and SHAPE only ever go up (0..1); the other sources swing from -1 to 1.
+    static bool isUnipolar(size_t source) { return source == 3 || source == 7; }
+
+    float sourceValue(size_t source) const
+    {
+        switch (source)
+        {
+            case 0: return shown.lfo1;
+            case 1: return shown.lfo2;
+            case 2: return shown.macro;
+            case 3: return shown.envelope;
+            case 4: return shown.sequence;
+            case 5: return shown.x;
+            case 6: return shown.y;
+            default: return shown.shape;
+        }
+    }
+
+    // How far a route moves its knob right now, as a share of the knob's range (the audio side's own arithmetic).
+    float liveOffset(const Cable& cable) const
+    {
+        if (!cable.lit)
+            return 0.f;
+        return cable.amount * .005f * polarised(sourceValue(cable.key.source), cable.polarity, isUnipolar(cable.key.source));
+    }
+
+    // Whether another plug already drives this knob: a knob takes one cable.
+    bool occupied(int knobTarget, Key except) const
+    {
+        for (size_t s = 0; s < sourceCount; ++s)
+            for (size_t slot = 0; slot < routesPerSource; ++slot)
+                if (const Key key { s, slot }; !(key == except) && target(key) == knobTarget)
+                    return true;
+        return false;
     }
 
     static void write(juce::RangedAudioParameter* p, float value)
@@ -6275,6 +6349,7 @@ private:
                 if (cable.target <= 0 || cable.target >= static_cast<int>(targetKnobs.size()))
                     continue;
                 cable.amount = depth(key);
+                cable.polarity = polarity(key);
                 cable.lit = (active == nullptr || active->load(std::memory_order_relaxed) >= .5f)
                          && (!isMacro(s) || parameter(key, "active") == nullptr || parameter(key, "active")->getValue() >= .5f);
                 cable.from = host.jack(s);
@@ -6569,7 +6644,7 @@ private:
     }
 
     // The modulation range around a patched knob: an arc in the cable's colour from the knob's setting to where the
-    // source can push it.
+    // source can push it, with a dot on it where the knob is being pushed to right now.
     void paintRing(juce::Graphics& g, const Cable& cable) const
     {
         auto* const knob = cable.knob.getComponent();
@@ -6579,22 +6654,33 @@ private:
         const auto proportion = static_cast<float>(knob->valueToProportionOfLength(knob->getValue()));
         const auto start = rotary.startAngleRadians, end = rotary.endAngleRadians;
         const auto from = start + (end - start) * proportion;
-        // An LFO or the sequencer swings both ways; the Macro and the envelope push one way from where the knob sits.
-        const auto reach = (end - start) * cable.amount * .01f;
-        const auto oneWay = cable.key.source == 3;
-        const auto a0 = oneWay ? from : from - std::abs(reach);
-        const auto a1 = oneWay ? from + reach : from + std::abs(reach);
+        // Both ends of the swing follow the route's polarity: bipolar goes both ways, positive and negative one way.
+        const auto unit = cable.amount * .005f * (end - start);
+        const auto first = unit * polarised(-1.f, cable.polarity, false), second = unit * polarised(1.f, cable.polarity, false);
+        const auto a0 = from + juce::jmin(first, second), a1 = from + juce::jmax(first, second);
         // Drawn on the knob itself, just inside its rim, so it never reaches the card's lettering or scales.
         const auto radius = cable.knobBounds.getWidth() * .47f - 1.8f;
+        const auto centre = cable.knobBounds.getCentre();
         juce::Path arc;
-        arc.addCentredArc(cable.knobBounds.getCentreX(), cable.knobBounds.getCentreY(), radius, radius, 0,
-                          juce::jlimit(start, end, juce::jmin(a0, a1)), juce::jlimit(start, end, juce::jmax(a0, a1)), true);
+        arc.addCentredArc(centre.x, centre.y, radius, radius, 0,
+                          juce::jlimit(start, end, a0), juce::jlimit(start, end, a1), true);
         const auto colour = juce::Colour(colours[cable.key.source]).withAlpha(cable.lit ? .95f : .4f);
         // A dark edge under the coloured arc keeps it readable on light and bright card finishes alike.
         g.setColour(juce::Colours::black.withAlpha(cable.lit ? .7f : .35f));
         g.strokePath(arc, juce::PathStrokeType(4.f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         g.setColour(colour);
         g.strokePath(arc, juce::PathStrokeType(2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        if (cable.lit)
+        {
+            const auto now = juce::jlimit(start, end, from + (end - start) * liveOffset(cable));
+            const juce::Point<float> dot(centre.x + radius * std::sin(now), centre.y - radius * std::cos(now));
+            g.setColour(juce::Colours::black.withAlpha(.85f));
+            g.fillEllipse(juce::Rectangle<float>(7.f, 7.f).withCentre(dot));
+            g.setColour(juce::Colours::white);
+            g.fillEllipse(juce::Rectangle<float>(4.6f, 4.6f).withCentre(dot));
+            g.setColour(colour);
+            g.fillEllipse(juce::Rectangle<float>(2.6f, 2.6f).withCentre(dot));
+        }
         if (plugAt(getMouseXYRelative().toFloat()) == cable.key)
         {
             // The depth on a small dark tag beside the plug, so it never prints over the card's own lettering.
@@ -6698,6 +6784,11 @@ private:
             depths.addItem(1000 + amount, (amount > 0 ? "+" : "") + juce::String(amount) + "%", true,
                            juce::roundToInt(depth(key)) == amount);
         menu.addSubMenu("Depth", depths);
+        juce::PopupMenu polarities;
+        for (int mode = 0; mode < 3; ++mode)
+            polarities.addItem(2000 + mode, std::array { "Bipolar", "Positive", "Negative" }[static_cast<size_t>(mode)], true,
+                               polarity(key) == mode);
+        menu.addSubMenu("Polarity", polarities);
         menu.addItem(1, "Invert");
         menu.addSeparator();
         menu.addItem(2, "Pull out");
@@ -6711,6 +6802,8 @@ private:
                     safe->setDepth(key, -safe->depth(key));
                 else if (id == 2)
                     safe->disconnect(key);
+                else if (id >= 2000)
+                    safe->setPolarity(key, id - 2000);
                 else
                     safe->setDepth(key, static_cast<float>(id - 1000));
             });
@@ -6725,6 +6818,23 @@ private:
         const auto moving = update(true);
         if (moving || std::exchange(wasMoving, false) || carrying)
             repaint();
+        else
+            refreshLive();
+    }
+
+    // The dot on each patched knob's ring follows its source: only the rings whose dot moved are redrawn.
+    void refreshLive()
+    {
+        if (cables.empty() || !host.activity)
+            return;
+        shown = host.activity();
+        for (const auto& cable : cables)
+            if (cable.knob != nullptr && !cable.offscreen)
+            {
+                const auto now = liveOffset(cable);
+                if (std::abs(std::exchange(drawnLive[index(cable.key)], now) - now) > .0005f)
+                    repaint(cable.knobBounds.expanded(6.f).toNearestInt());
+            }
     }
 
     void wake()
@@ -6801,6 +6911,8 @@ private:
     juce::AudioProcessorValueTreeState& state;
     Host host;
     std::vector<Cable> cables;
+    ModulationActivity shown;
+    std::array<float, sourceCount * routesPerSource> drawnLive {};
     std::array<Rope, sourceCount * routesPerSource> ropes;
     std::optional<size_t> hoveredJack;
     std::optional<juce::Point<float>> hoveredDock;
@@ -7124,6 +7236,7 @@ public:
         host.jackTile = [this](size_t source) { return master.jackTile(source) + master.getPosition().toFloat(); };
         host.openSource = [this](size_t source) { toggleDrawer(static_cast<int>(source)); };
         host.notify = [this](const juce::String& heading, const juce::String& text) { notice.show(heading, text); };
+        host.activity = [this] { return model.modulationActivity(); };
         cables = std::make_unique<PatchCables>(state, std::move(host));
         addAndMakeVisible(*cables);
         addChildComponent(ghost);

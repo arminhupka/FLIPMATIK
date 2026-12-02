@@ -962,6 +962,13 @@ void checkPatchCables(int argc, char** argv)
                    juce::Point<int>(control<juce::Slider>(editor, "tape_wow_rate").getWidth() / 2,
                                     (control<juce::Slider>(editor, "tape_wow_rate").getHeight() - 28) / 2))).toFloat());
     check(value(processor, "macro_target_1") == 2, "Dragging a cable from the Macro onto Wow Rate did not patch it");
+    // A knob takes one cable: a second source dropped on Tape Depth (already driven by LFO 1) is refused.
+    dragWithin(cables, cables.getLocalPoint(&editor, centre(editor, "lfo_2_jack")).toFloat(), to);
+    check(value(processor, "lfo_2_target_1") == 0 && value(processor, "lfo_1_target_1") == 1,
+          "A second cable was patched into a knob that already had one");
+    // Polarity defaults keep the old behaviour: the sources that only go up start Positive, the rest Bipolar.
+    check(value(processor, "lfo_1_polarity_1") == 0 && value(processor, "env_polarity_1") == 1
+              && value(processor, "shape_polarity_1") == 1, "Route polarity defaults changed how routes behave");
     dispatch();
     if (argc >= 16)
         snapshot(editor, argv[15]);
