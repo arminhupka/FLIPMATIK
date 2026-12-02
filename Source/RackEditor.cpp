@@ -5135,8 +5135,10 @@ public:
 };
 
 // The sign-in window shown when the plug-in opens: a CRT terminal in a metal frame over a darkened rack, asking for a
-// serial number. For now it only looks the part: Sign in closes it and nothing is checked.
-class LoginOverlay final : public juce::Component
+// serial number. With a licence manager attached (attach(), from the processor) Sign in really activates against
+// license.producersources.com and the window stays up until the licence is active; with none it is the cosmetic
+// window it used to be, which is what the editor tests see.
+class LoginOverlay final : public juce::Component, private juce::ChangeListener
 {
 public:
     static inline bool dismissedThisSession = false;
@@ -5167,16 +5169,43 @@ public:
         serial.setTitle("Serial number");
         serial.setTextToShowWhenEmpty("XXXX-XXXX-XXXX-XXXX", juce::Colour(0xff3d7a66));
         serial.setExplicitFocusOrder(1);
-        serial.onReturnKey = [this] { dismiss(); };
+        serial.onReturnKey = [this] { submit(); };
         addAndMakeVisible(serial);
 
         signIn.setComponentID("login_signin");
         signIn.setExplicitFocusOrder(2);
-        signIn.onClick = [this] { dismiss(); };
+        signIn.onClick = [this] { submit(); };
         addAndMakeVisible(signIn);
     }
 
+    ~LoginOverlay() override
+    {
+        if (manager != nullptr)
+            manager->removeChangeListener(this);
+    }
+
     std::function<void()> onDismiss;
+
+    // Hands the window the processor's licence manager. Called once, from the surface's constructor.
+    void attach(LicenseManager* newManager)
+    {
+        if (manager == newManager)
+            return;
+        if (manager != nullptr)
+            manager->removeChangeListener(this);
+        manager = newManager;
+        if (manager != nullptr)
+        {
+            manager->addChangeListener(this);
+            refresh();
+        }
+    }
+
+    // Whether the window should be up at all. Without a manager this is the old session-dismissal behaviour.
+    bool wantsToShow() const
+    {
+        return manager != nullptr ? !manager->isUnlocked() : !dismissedThisSession;
+    }
 
     void dismiss()
     {
@@ -5224,17 +5253,32 @@ public:
         const auto y = static_cast<float>(serial.getBottom());
         for (auto x = static_cast<float>(serial.getX()); x < static_cast<float>(serial.getRight()); x += 6.f)
             g.fillRect(x, y, 3.f, 1.f);
-        line(5, "PRESS [SIGN IN] TO CONNECT", dim, 14.f);
+        // Rows 5-6 carry the licence manager's own message, so the customer sees what the server actually said
+        // ("LICENSE NOT FOUND", "LICENSE IS ACTIVE ON ANOTHER MACHINE") instead of a generic failure.
+        const auto message = statusText();
+        const auto failed = manager != nullptr && (manager->getState() == LicenseManager::State::Expired
+                                                   || message.contains("NOT ")
+                                                   || message.contains("ANOTHER MACHINE")
+                                                   || message.contains("DIFFERENT")
+                                                   || message.contains("NO INTERNET")
+                                                   || message.contains("INVALID")
+                                                   || message.contains("BANNED"));
+        const auto rows = glass.reduced(24, 0).withTop(glass.getY() + 22 + 5 * 30).withHeight(56);
+        g.setFont(readoutFont(14.f));
+        g.setColour(failed ? amber : dim);
+        g.drawFittedText(message, rows, juce::Justification::topLeft, 2, 1.f);
+        g.setFont(readoutFont(12.f));
+        g.setColour(dim);
+        const auto link = linkText();
+        const auto footer = glass.reduced(24, 12).removeFromBottom(16);
+        g.drawText(link, footer, juce::Justification::centredLeft);
         if (blinkOn)
         {
             g.setColour(mint);
-            const auto width = juce::GlyphArrangement::getStringWidth(readoutFont(14.f), "PRESS [SIGN IN] TO CONNECT");
-            g.fillRect(juce::Rectangle<float>(static_cast<float>(glass.getX() + 24) + width + 6.f,
-                                              static_cast<float>(glass.getY() + 22 + 5 * 30 + 6), 9.f, 15.f));
+            const auto width = juce::GlyphArrangement::getStringWidth(readoutFont(12.f), link);
+            g.fillRect(juce::Rectangle<float>(static_cast<float>(footer.getX()) + width + 6.f,
+                                              static_cast<float>(footer.getY()) + 1.f, 8.f, 13.f));
         }
-        g.setFont(readoutFont(12.f));
-        g.setColour(dim);
-        g.drawText("LINK: OFFLINE  -  SECURE", glass.reduced(24, 12).removeFromBottom(16), juce::Justification::centredLeft);
     }
 
     void resized() override
@@ -5247,6 +5291,56 @@ public:
     }
 
 private:
+    // Sign in. With a manager this is the real activation call; the result comes back through changeListenerCallback.
+    void submit()
+    {
+        if (manager == nullptr)
+        {
+            dismiss();
+            return;
+        }
+        manager->activate(serial.getText());
+    }
+
+    void changeListenerCallback(juce::ChangeBroadcaster*) override { refresh(); }
+
+    void refresh()
+    {
+        if (manager == nullptr)
+            return;
+        const auto locked = !manager->isUnlocked();
+        if (!locked && isVisible())
+            dismiss();
+        else if (locked && rack::showLoginWindow && !isVisible())
+            setVisible(true);
+        signIn.setEnabled(!manager->isChecking());
+        repaint();
+    }
+
+    // The two screen lines under the serial field: the manager's own message, or the idle prompt.
+    juce::String statusText() const
+    {
+        if (manager == nullptr)
+            return "PRESS [SIGN IN] TO CONNECT";
+        return manager->getStatusMessage().toUpperCase();
+    }
+
+    // The bottom readout: what the link is doing.
+    juce::String linkText() const
+    {
+        if (manager == nullptr)
+            return "LINK: OFFLINE  -  SECURE";
+        switch (manager->getState())
+        {
+            case LicenseManager::State::Checking:     return "LINK: ONLINE  -  VERIFYING";
+            case LicenseManager::State::Unlocked:     return "LINK: ONLINE  -  AUTHORIZED";
+            case LicenseManager::State::OfflineGrace: return "LINK: OFFLINE  -  " + juce::String(manager->getOfflineDaysLeft()) + "D GRACE";
+            case LicenseManager::State::Expired:      return "LINK: OFFLINE  -  REAUTHORIZE";
+            case LicenseManager::State::Locked:
+            default:                                  return "LINK: READY  -  SECURE";
+        }
+    }
+
     juce::Rectangle<float> panelArea() const { return juce::Rectangle<float>(440.f, 428.f).withCentre(getLocalBounds().toFloat().getCentre()); }
     juce::Rectangle<int> screenArea() const { return panelArea().toNearestInt().reduced(30, 30).withHeight(300); }
 
@@ -5307,6 +5401,7 @@ private:
         }
     }
 
+    LicenseManager* manager = nullptr;
     juce::TextEditor serial;
     PanelKey signIn { "Sign in", 15.f };
     PaintCache panelPicture;
@@ -7653,9 +7748,12 @@ public:
         addAndMakeVisible(shelfView);
         addAndMakeVisible(master);
         addAndMakeVisible(modWindow);
-        // The sign-in window covers the whole plug-in until it is dismissed.
+        // The sign-in window covers the whole plug-in until the licence is active. Attaching the processor's manager
+        // is what makes Sign in real; without one (a model that has no licence, e.g. a test double) the window keeps
+        // its old cosmetic behaviour.
         addChildComponent(login);
-        login.setVisible(rack::showLoginWindow && !LoginOverlay::dismissedThisSession);
+        login.attach(model.licenceManager());
+        login.setVisible(rack::showLoginWindow && login.wantsToShow());
         // The drawer's knobs were built before this surface had its look, so their value boxes were made by the
         // default one; telling them about the look now rebuilds those boxes as the skinned readouts.
         modWindow.sendLookAndFeelChange();

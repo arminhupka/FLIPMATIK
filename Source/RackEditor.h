@@ -9,6 +9,8 @@
 #include "Vocoder.h"
 #include "PitchShifter.h"
 
+#include "licensing/LicenseManager.h"
+
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 
@@ -17,9 +19,20 @@ namespace rack
 inline constexpr size_t editorModuleCount = 17;
 inline constexpr int cartridgeSlots = 30;
 
-// Whether the plug-in opens with its sign-in window. Once it has been dismissed in a process it stays away until the
-// host is restarted. Tests that are not about the window switch it off.
+// Whether the plug-in opens with its sign-in window. The window now shows for as long as the licence is not active,
+// so dismissing it is activating it. Tests that are not about the window switch it off.
 inline bool showLoginWindow = true;
+
+// Test-only escape hatch for the licence gate: the native tests drive the real processor through processBlock and
+// would otherwise read silence out of every one of them. It is only ever READ in a build configured with
+// BUILD_TESTING=ON (which is what defines FLIPMATIK_LICENSE_TEST_HOOK); a shipping build is configured with
+// -DBUILD_TESTING=OFF and never consults it, so there is no bypass in a release binary. Keep the two branches'
+// initialisers in step with the CMake define or this inline variable is an ODR violation.
+#if FLIPMATIK_LICENSE_TEST_HOOK
+inline bool licenseGateBypassed = true;
+#else
+inline bool licenseGateBypassed = false;
+#endif
 inline constexpr int cartridgeCopies = 2;
 inline constexpr int noCartridge = -2;
 inline constexpr int emptyCartridge = -1;
@@ -97,6 +110,10 @@ public:
     virtual void setEditorScale(float scale) = 0;
     // What the modulation sources are doing now, for the patch bay's lamps and the MOD drawer's screens.
     virtual ModulationActivity modulationActivity() const = 0;
+
+    // The licence manager behind the sign-in window, or nullptr for a model that has none (the editor then leaves the
+    // window cosmetic, which is what it was before activation was wired up).
+    virtual LicenseManager* licenceManager() { return nullptr; }
 };
 
 juce::AudioProcessorEditor* makeCartridgeEditor(juce::AudioProcessor&, juce::AudioProcessorValueTreeState&, EditorModel&);

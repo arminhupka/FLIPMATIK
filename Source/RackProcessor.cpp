@@ -3,6 +3,7 @@
 #include "Modulation.h"
 #include "PresetFile.h"
 #include "RackEditor.h"
+#include "licensing/LicenseManager.h"
 #include "RackPresets.h"
 #include "PresetLibrary.h"
 #include "ReverseReverb.h"
@@ -537,6 +538,8 @@ public:
         startTimerHz(15);
         // Unpack the built-in presets into the user's data folder when they are not there yet.
         juce::Thread::launch([] { rack::presetLibraryDirectory(); });
+        // Licence: loads any stored activation for this machine, then verifies online.
+        licence.checkOnStartup();
     }
 
     ~RackProcessor() override
@@ -628,6 +631,20 @@ public:
 
     void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override
     {
+        // Licence gate. Before any DSP: an unactivated plug-in passes no audio.
+        // isUnlocked() is a std::atomic<bool>, the only licence state the audio
+        // thread ever touches.
+       #if FLIPMATIK_LICENSE_TEST_HOOK
+        if (!licence.isUnlocked() && !rack::licenseGateBypassed)
+       #else
+        if (!licence.isUnlocked())
+       #endif
+        {
+            buffer.clear();
+            midi.clear();
+            return;
+        }
+
         // The main bus carries the audio; an enabled sidechain bus only feeds the envelope follower.
         auto audio = getBusBuffer(buffer, false, 0);
         const auto* sideBus = getBusCount(true) > 1 ? getBus(true, 1) : nullptr;
@@ -826,6 +843,9 @@ public:
 
     bool hasEditor() const override { return true; }
     juce::AudioProcessorEditor* createEditor() override { return rack::makeCartridgeEditor(*this, state, *this); }
+
+    // rack::EditorModel: hands the sign-in window the real licence manager.
+    LicenseManager* licenceManager() override { return &licence; }
     const juce::String getName() const override { return "FLIPMATIK"; }
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
@@ -1808,6 +1828,7 @@ private:
                  juce::jlimit(0, 3, option(stretchEngine, layer)) };
     }
 
+    LicenseManager licence;
     juce::AudioProcessorValueTreeState state;
     juce::ValueTree defaultState;
     std::atomic<int> machinesQuiet { 0 };

@@ -1818,8 +1818,12 @@ void checkStretchCard(int argc, char** argv)
     processor->releaseResources();
 }
 
-// The plug-in opens with the sign-in window over the rack; Sign in closes it, and it stays closed for the rest of the
-// session.
+// The plug-in opens with the sign-in window over the rack. Since activation was wired up, Sign in no longer just
+// closes the window: only an active licence does. So the window must survive a Sign in that did not activate
+// anything, and must come back when the editor is reopened while the plug-in is still locked.
+//
+// Nothing here touches the network. An empty serial is rejected by LicenseManager before it builds a request, and an
+// unactivated plug-in has no stored licence to revalidate, so no request is made at construction either.
 void checkLoginWindow(int argc, char** argv)
 {
     rack::showLoginWindow = true;
@@ -1836,13 +1840,18 @@ void checkLoginWindow(int argc, char** argv)
         dispatch();
         if (argc >= 33)
             snapshot(*editor, argv[32]);
+
+        // A Sign in that activates nothing leaves the window up. Clearing the field first keeps this offline: the
+        // manager refuses an empty serial without going near the server.
+        serial.setText({}, false);
         control<juce::Button>(*editor, "login_signin").triggerClick();
         dispatch();
-        check(!login.isVisible(), "Sign in did not close the sign-in window");
+        check(login.isVisible(), "Sign in closed the sign-in window without a licence");
     }
     const auto again = openEditor(*processor);
     dispatch();
-    check(!control<juce::Component>(*again, "login_window").isVisible(), "The sign-in window came back in the same session");
+    check(control<juce::Component>(*again, "login_window").isVisible(),
+          "The sign-in window did not come back while the plug-in was still locked");
     rack::showLoginWindow = false;
 }
 

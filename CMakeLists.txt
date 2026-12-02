@@ -73,6 +73,13 @@ set(plugin_sources
     Source/RackPresets.h
     Source/ImpulsePack.cpp
     Source/ImpulsePack.h
+    Source/licensing/LicenseManager.cpp
+    Source/licensing/LicenseManager.h
+    Source/licensing/LicenseApiClient.cpp
+    Source/licensing/LicenseApiClient.h
+    Source/licensing/LicenseStorage.cpp
+    Source/licensing/LicenseStorage.h
+    Source/licensing/LicenseConfig.h
     Source/PresetLibrary.h
     Source/PresetFile.h
     Source/Dsp/Effects.h
@@ -97,7 +104,39 @@ target_compile_definitions(FLIPMATIK PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0)
-target_link_libraries(FLIPMATIK PRIVATE FLIPMATIKArt FLIPMATIKPresets FLIPMATIKImpulses juce::juce_audio_processors juce::juce_audio_utils juce::juce_dsp)
+target_link_libraries(FLIPMATIK PRIVATE FLIPMATIKArt FLIPMATIKPresets FLIPMATIKImpulses juce::juce_audio_processors juce::juce_audio_utils juce::juce_dsp
+    juce::juce_cryptography)   # REQUIRED by the licence client: RSAKey, SHA256, BlowFish
+
+# ---- Producersources licence (auth2) ----------------------------------------
+# A -D on the cmake line only sets a CMake cache variable; it is NOT handed to
+# the compiler. Without this block the plug-in silently builds legacy-only and
+# a v2 test looks like it passes. Watch the configure log for these messages.
+if(DEFINED PS_LICENSE_V2)
+  target_compile_definitions(FLIPMATIK PRIVATE PS_LICENSE_V2=${PS_LICENSE_V2})
+  message(STATUS "license: PS_LICENSE_V2=${PS_LICENSE_V2}")
+endif()
+if(DEFINED PS_LICENSE_BASE_URL)
+  target_compile_definitions(FLIPMATIK PRIVATE PS_LICENSE_BASE_URL="${PS_LICENSE_BASE_URL}")
+  message(STATUS "license: base url = ${PS_LICENSE_BASE_URL}")
+endif()
+if(DEFINED PS_LICENSE_SECRET)
+  target_compile_definitions(FLIPMATIK PRIVATE PS_LICENSE_SECRET="${PS_LICENSE_SECRET}")
+  message(STATUS "license: legacy-fallback secret set")
+endif()
+
+# The audio gate has ONE bypass, for the test suite: the tests drive the real
+# processor through processBlock and would otherwise all read silence. It is
+# compiled in only while BUILD_TESTING is on, so a shipping build configured
+# with -DBUILD_TESTING=OFF contains no bypass at all. Never ship BUILD_TESTING=ON.
+if(BUILD_TESTING)
+  # PUBLIC: the tests include RackEditor.h and must agree with the library on
+  # the initial value of rack::licenseGateBypassed, or that inline variable is an
+  # ODR violation.
+  target_compile_definitions(FLIPMATIK PUBLIC FLIPMATIK_LICENSE_TEST_HOOK=1)
+  message(STATUS "license: TEST HOOK COMPILED IN (BUILD_TESTING=ON) - not shippable")
+else()
+  message(STATUS "license: no test hook (BUILD_TESTING=OFF) - shippable")
+endif()
 
 # Reverse-engineering hardening for Release builds: hide internal symbol names and
 # strip local/debug symbols from the macOS binaries so a disassembler doesn't get a

@@ -452,7 +452,13 @@ public:
             p -= std::floor(p);
             const auto triangle = 1.0 - std::abs(2 * p - 1.0);
             const auto sinusoid = .5 - .5 * std::cos(twoPi * p);
-            return static_cast<float>(std::lerp(triangle, sinusoid, waveform));
+            // COMPAT (older Apple clang): std::lerp(double, double, float) is valid C++20, but Apple
+            // clang 13's libc++ ships only the three same-type lerp overloads and no promoting
+            // template, so it rejects the mix as ambiguous. Current Xcode compiles it fine without
+            // the cast; widening the blend to double is exact, so this cast is safe on both. There
+            // are two of these in this file - drop them if you set a minimum Xcode that has the
+            // promoting overload.
+            return static_cast<float>(std::lerp(triangle, sinusoid, static_cast<double>(waveform)));
         };
         const auto leftLfo = waveformAt(phase);
         const auto rightLfo = std::lerp(leftLfo, waveformAt(phase + .5), right);
@@ -593,7 +599,13 @@ public:
             const auto cleaned = f.high.process(tap, highCoefficients);
             const auto shallow = f.low.process(cleaned, lowCoefficients);
             const auto steepened = f.steep[1].process(f.steep[0].process(cleaned, steepCoefficients[0]), steepCoefficients[1]);
-            filtered[channel] = static_cast<float>(std::lerp(shallow, steepened, slope));
+            // COMPAT (older Apple clang): std::lerp(double, double, float) is valid C++20, but Apple
+            // clang 13's libc++ ships only the three same-type lerp overloads and no promoting
+            // template, so it rejects the mix as ambiguous. Current Xcode compiles it fine without
+            // the cast; widening the blend to double is exact, so this cast is safe on both. There
+            // are two of these in this file - drop them if you set a minimum Xcode that has the
+            // promoting overload.
+            filtered[channel] = static_cast<float>(std::lerp(shallow, steepened, static_cast<double>(slope)));
         }
         for (int i = 0; i < channels; ++i)
         {
