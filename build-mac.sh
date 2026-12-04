@@ -31,12 +31,9 @@ done
 command -v cmake >/dev/null || { echo "Nie znaleziono cmake (wymagany 3.22+). brew install cmake" >&2; exit 1; }
 command -v xcodebuild >/dev/null || { echo "Brak Xcode / Command Line Tools: xcode-select --install" >&2; exit 1; }
 
-# Sekret licencji tylko ze zmiennej srodowiskowej - nie trzymamy go w repo.
-if [ -z "${PS_LICENSE_SECRET:-}" ]; then
-  echo "Brak PS_LICENSE_SECRET. Ustaw sekret licencji i uruchom ponownie:" >&2
-  echo "  PS_LICENSE_SECRET=... ./build-mac.sh" >&2
-  exit 1
-fi
+# Sekret licencji: ze zmiennej srodowiskowej, a gdy jej nie ma - domyslny sekret Producersources.
+: "${PS_LICENSE_SECRET:=flip-ps-ps-matik-1990}"
+export PS_LICENSE_SECRET
 
 if [ "$CLEAN" = 1 ]; then rm -rf "$RELEASE_DIR" "$TEST_DIR"; fi
 

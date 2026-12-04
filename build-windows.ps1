@@ -35,11 +35,9 @@ if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
     throw 'Nie znaleziono cmake w PATH (wymagany 3.22+).'
 }
 
-# Sekret licencji tylko ze zmiennej srodowiskowej - nie trzymamy go w repo.
+# Sekret licencji: ze zmiennej srodowiskowej, a gdy jej nie ma - domyslny sekret Producersources.
+if ([string]::IsNullOrEmpty($env:PS_LICENSE_SECRET)) { $env:PS_LICENSE_SECRET = 'flip-ps-ps-matik-1990' }
 $secret = $env:PS_LICENSE_SECRET
-if ([string]::IsNullOrEmpty($secret)) {
-    throw 'Brak PS_LICENSE_SECRET. Ustaw: $env:PS_LICENSE_SECRET = ''...'' i uruchom ponownie.'
-}
 
 $releaseDir = Join-Path $root 'build/windows-release'
 $testDir    = Join-Path $root 'build/windows-x64'
