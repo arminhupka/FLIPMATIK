@@ -1126,6 +1126,18 @@ void checkModDrawer(int argc, char** argv)
     const auto column = steps.getWidth() / 16.f;
     dragWithin(steps, { 8.f + column * 2.5f, 12.f }, { 8.f + column * 2.5f, 12.f });
     check(value(processor, "seq_step_3") > 80, "Drawing at the top of step 3 did not raise it");
+    // Counted in semitones the steps snap to whole ones (nothing is patched to a pitch yet, so a whole step is 24),
+    // and the unit leaves room on the left for the grid's labels.
+    set(processor, "seq_unit", 1);
+    dispatch();
+    const auto graphWidth = static_cast<float>(steps.getWidth()) - 16.f - 24.f;
+    const auto semitoneX = 8.f + 24.f + graphWidth / 16.f * 3.5f;
+    dragWithin(steps, { semitoneX, 30.f }, { semitoneX, 30.f });
+    const auto semitones = value(processor, "seq_step_4") * .24f;
+    check(std::abs(semitones) > 1.f && std::abs(semitones - std::round(semitones)) < .06f,
+          "Drawing a step counted in semitones did not land on a whole semitone");
+    set(processor, "seq_unit", 0);
+    dispatch();
     if (argc >= 18)
         snapshot(editor, argv[17]);
     tap("lfo_1_jack");
@@ -1250,6 +1262,23 @@ void checkSecondCopyPatching()
           "The second VHS should be in view and the first out of it");
     dragWithin(cables, cables.getLocalPoint(&editor, centre(editor, "env_jack")).toFloat(), cables.getLocalPoint(&editor, point).toFloat());
     check(value(processor, "env_target_1") == 23, "The second VHS's Wear knob would not take a cable");
+
+    // The cable stays on the copy it was dropped on: scrolling to the start, where only the first VHS is in view,
+    // must not move the plug over to it, and scrolling back finds it where it was.
+    const auto paintNow = [&editor] { dispatch(); (void) editor.createComponentSnapshot(editor.getLocalBounds()); };
+    paintNow();
+    const auto onSecond = plugOf(editor, cables, "cart2_vhs_wear");
+    check(cables.hitTest(juce::roundToInt(onSecond.x), juce::roundToInt(onSecond.y)), "The plug is not on the second VHS's Wear knob");
+    viewport.setViewPosition(0, 0);
+    paintNow();
+    const auto onFirst = plugOf(editor, cables, "vhs_wear");
+    check(!cables.hitTest(juce::roundToInt(onFirst.x), juce::roundToInt(onFirst.y)),
+          "Scrolling to the first VHS moved the cable's plug off the copy it was dropped on");
+    viewport.setViewPosition(viewport.getViewedComponent()->getWidth(), 0);
+    paintNow();
+    const auto back = plugOf(editor, cables, "cart2_vhs_wear");
+    check(cables.hitTest(juce::roundToInt(back.x), juce::roundToInt(back.y)),
+          "The plug did not stay on the second VHS's Wear knob after scrolling away and back");
 }
 
 // A patched card scrolled out of the rack keeps its route; its plug leaves the reach of the mouse instead of

@@ -152,7 +152,7 @@ constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "grain_tone_lowpass", "grain_tone_highpass", "spectral_amount", "spectral_tone", "spectral_mix",
     "convolution_width", "convolution_mix", "resonator_decay", "resonator_tone", "resonator_mix", "vocoder_formant",
     "vocoder_mix", "convolution_dry", "pitch_semitones", "pitch_formant", "pitch_mix",
-    "distortion_drive", "distortion_tone", "distortion_mix" };
+    "distortion_drive", "distortion_tone", "distortion_mix", "delay_feedback_right" };
 
 // The modulation sources in the order of their jacks: parameter prefix and cable colour.
 constexpr std::array<const char*, 9> sourcePrefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_",
@@ -221,9 +221,8 @@ class ParameterTile final : public juce::Component
 public:
     ParameterTile(juce::AudioProcessorValueTreeState& state, juce::RangedAudioParameter& parameter,
                   const juce::String& shortName, size_t effect, juce::Colour captionColour, bool compact)
-        : compactTile(compact)
+        : compactTile(compact), id(parameter.paramID)
     {
-        const auto id = parameter.paramID;
         name.setText(shortName, juce::dontSendNotification);
         name.setJustificationType(juce::Justification::centred);
         label(name, compact ? 15.f : 14.5f, captionColour, true);
@@ -273,7 +272,7 @@ public:
             addAndMakeVisible(slider);
             sliderAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(state, id, slider);
             // Keep the original VST3 parameter range for existing playback automation and presets.
-            if (id == "delay_feedback")
+            if (id == "delay_feedback" || id == "delay_feedback_right")
                 slider.setRange(slider.getMinimum(), 100.0, slider.getInterval());
             slider.setTextValueSuffix(parameter.getLabel().isNotEmpty() ? " " + parameter.getLabel() : juce::String{});
         }
@@ -328,6 +327,9 @@ public:
     // A narrow tile would clip its knob's long shadow, so the panel holding it can paint the shadow instead.
     void leaveShadowToParent() { ownShadow = false; }
 
+    const juce::String& parameterId() const { return id; }
+    void setCaption(const juce::String& text) { name.setText(text, juce::dontSendNotification); }
+
     // The knob's long shadow falls outside the slider, so the tile paints it onto the panel beneath.
     void paint(juce::Graphics& g) override
     {
@@ -368,6 +370,7 @@ public:
 
 private:
     const bool compactTile;
+    const juce::String id;
     bool ownShadow = true;
     juce::Label name;
     juce::Slider slider;
@@ -424,6 +427,10 @@ private:
     bool dragging = false;
 };
 
+// Echolot's two sides: the envelope draws the left repeats in the accent and the right ones in this, and the controls
+// window tints its LEFT and RIGHT blocks the same way.
+const juce::Colour echoRightColour { 0xff5ad0e6 };
+
 class EchoEnvelope final : public juce::Component
 {
 public:
@@ -449,19 +456,24 @@ public:
         g.setFont(font(13, true));
         g.drawText("Echo envelope", heading, juce::Justification::centredLeft);
         g.setFont(readoutFont(13.f));
-        g.drawText(juce::String(juce::roundToInt(data.milliseconds)) + " ms / repeat",
+        g.drawText(data.linked ? juce::String(juce::roundToInt(data.milliseconds)) + " ms / repeat"
+                               : "L " + juce::String(juce::roundToInt(data.milliseconds)) + " / R "
+                                     + juce::String(juce::roundToInt(data.millisecondsRight)) + " ms",
                    heading, juce::Justification::centredRight);
         area.removeFromTop(4);
 
         // A real time axis: the window steps through 1-2-5 lengths so it always holds at least four repeats, and
-        // the repeats sit at n x Time, so turning Time slides them along until the window rescales.
+        // the repeats sit at n x Time, so turning Time slides them along until the window rescales. With the sides
+        // unlinked the window fits the longer one.
         constexpr float floorDb = -48.f;
         const auto ms = juce::jlimit(.5f, 15900.f, data.milliseconds);
+        const auto msRight = juce::jlimit(.5f, 15900.f, data.millisecondsRight);
+        const auto longest = data.linked ? ms : juce::jmax(ms, msRight);
         auto span = 1.f;
         int divisions = 10;
-        for (auto decade = 1.f; span < 4 * ms; decade *= 10)
+        for (auto decade = 1.f; span < 4 * longest; decade *= 10)
             for (const auto& [factor, parts] : { std::pair { 1.f, 10 }, std::pair { 2.f, 4 }, std::pair { 5.f, 5 } })
-                if (span < 4 * ms)
+                if (span < 4 * longest)
                     span = factor * decade, divisions = parts;
         const auto width = juce::jlimit(3.f, 8.f, area.getWidth() / 90);
         const auto first = area.getX() + width * .5f;
@@ -516,21 +528,28 @@ public:
         const auto colour = data.active ? accent : muted.withAlpha(.42f);
         const auto mix = juce::jlimit(0.f, 1.f, data.mix);
         drawBar(first, heightFor(1 - mix), muted.withAlpha(data.active ? .8f : .42f));
-        if (mix > 0)
+        // One side's repeats: bars at n x its time, each quieter by its feedback.
+        const auto drawSide = [&](float sideMs, float feedback, juce::Colour sideColour)
         {
             juce::Path decay;
             auto level = mix;
-            for (int repeat = 1; repeat * ms <= span * 1.0001f; ++repeat)
+            for (int repeat = 1; repeat * sideMs <= span * 1.0001f; ++repeat)
             {
-                const auto x = first + pixelsPerMs * ms * repeat;
+                const auto x = first + pixelsPerMs * sideMs * repeat;
                 const auto height = heightFor(level);
                 const juce::Point<float> top(x, bottom - height);
                 repeat == 1 ? decay.startNewSubPath(top) : decay.lineTo(top);
-                drawBar(x, height, colour);
-                level *= juce::jlimit(0.f, 1.f, data.feedback);
+                drawBar(x, height, sideColour);
+                level *= juce::jlimit(0.f, 1.f, feedback);
             }
-            g.setColour(colour.withAlpha(.35f));
+            g.setColour(sideColour.withAlpha(.35f));
             g.strokePath(decay, juce::PathStrokeType(1.f));
+        };
+        if (mix > 0)
+        {
+            drawSide(ms, data.feedback, colour);
+            if (!data.linked)
+                drawSide(msRight, data.feedbackRight, data.active ? echoRightColour : muted.withAlpha(.42f));
         }
         retro::crtGlass(g, getLocalBounds().toFloat().reduced(.5f), 6);
     }
@@ -3930,6 +3949,48 @@ private:
     juce::VBlankAttachment frames { this, [this] { tick(); } };
 };
 
+// Behind Echolot's LEFT and RIGHT controls: a tinted plate for each side with its name, in the colours the echo
+// envelope draws them in. The right one dims while the sides are linked, because it then follows the left.
+class SidesBackdrop final : public juce::Component
+{
+public:
+    SidesBackdrop()
+    {
+        setComponentID("echo_sides");
+        setInterceptsMouseClicks(false, false);
+    }
+
+    void set(juce::Rectangle<float> left, juce::Rectangle<float> right, bool isLinked)
+    {
+        if (leftBounds == left && rightBounds == right && linked == isLinked)
+            return;
+        leftBounds = left;
+        rightBounds = right;
+        linked = isLinked;
+        repaint();
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto side = [&g](juce::Rectangle<float> area, juce::Colour colour, const juce::String& title, float strength)
+        {
+            g.setColour(colour.withAlpha(.08f * strength));
+            g.fillRoundedRectangle(area, 8.f);
+            g.setColour(colour.withAlpha(.5f * strength));
+            g.drawRoundedRectangle(area.reduced(.5f), 8.f, 1.f);
+            g.setFont(font(13.f, true));
+            g.setColour(colour.withAlpha(.95f * strength));
+            g.drawText(title, area.withHeight(24.f).withTrimmedLeft(12.f), juce::Justification::centredLeft);
+        };
+        side(leftBounds, accent, "LEFT", 1.f);
+        side(rightBounds, echoRightColour, linked ? "RIGHT  (follows left)" : "RIGHT", linked ? .5f : 1.f);
+    }
+
+private:
+    juce::Rectangle<float> leftBounds, rightBounds;
+    bool linked = true;
+};
+
 class CartridgeInspector final : public juce::Component
 {
 public:
@@ -3982,6 +4043,8 @@ public:
             grid.addAndMakeVisible(*tile);
             tiles.push_back(std::move(tile));
         }
+        if (delayInstance >= 0)
+            arrangeSides(state, prefix);
     }
 
     void paint(juce::Graphics& g) override
@@ -4167,15 +4230,77 @@ public:
         started = juce::Time::getMillisecondCounterHiRes();
     }
 
+    // Echolot keeps its two sides apart: Time, Note, Timing and Feedback for the left and again for the right each get
+    // a block of their own, with Link between them, above the rest of the controls.
+    void arrangeSides(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+    {
+        static constexpr std::array<const char*, 4> ids { "time", "note", "timing", "feedback" };
+        static constexpr std::array<const char*, 4> captions { "Time", "Note", "Timing", "Feedback" };
+        for (auto& tile : tiles)
+        {
+            const auto& id = tile->parameterId();
+            bool placed = false;
+            for (size_t k = 0; k < ids.size() && !placed; ++k)
+            {
+                if (id == prefix + ids[k])
+                    leftTiles[k] = tile.get(), placed = true;
+                else if (id == prefix + ids[k] + "_right")
+                {
+                    rightTiles[k] = tile.get();
+                    tile->setCaption(captions[k]);
+                    placed = true;
+                }
+            }
+            if (id == prefix + "link")
+                linkTile = tile.get(), placed = true;
+            else if (id == prefix + "sync")
+                syncTile = tile.get(), placed = true;
+            if (!placed)
+                mainTiles.push_back(tile.get());
+        }
+        const auto whole = linkTile != nullptr && syncTile != nullptr
+            && std::all_of(leftTiles.begin(), leftTiles.end(), [](auto* tile) { return tile != nullptr; })
+            && std::all_of(rightTiles.begin(), rightTiles.end(), [](auto* tile) { return tile != nullptr; });
+        if (!whole)
+        {
+            // Not the layout we know: leave every control to the ordinary grid.
+            linkTile = syncTile = nullptr;
+            mainTiles.clear();
+            return;
+        }
+        linkValue = state.getRawParameterValue(prefix + "link");
+        linked = linkValue == nullptr || linkValue->load(std::memory_order_relaxed) >= .5f;
+        syncValue = state.getRawParameterValue(prefix + "sync");
+        synced = syncValue == nullptr || syncValue->load(std::memory_order_relaxed) >= .5f;
+        grid.addAndMakeVisible(sides);
+        sides.toBack();
+    }
+
+    // Dims what has no effect right now: the right side while it follows the left, Time while Sync counts in notes,
+    // and Note and Timing while it counts in milliseconds.
+    void showLinked()
+    {
+        for (size_t k = 0; k < leftTiles.size(); ++k)
+        {
+            const auto unused = (k == 0 ? synced : (k == 1 || k == 2) ? !synced : false);
+            leftTiles[k]->setAlpha(unused ? .45f : 1.f);
+            rightTiles[k]->setAlpha(linked || unused ? .45f : 1.f);
+        }
+        sides.set(leftBlock, rightBlock, linked);
+    }
+
     void resized() override
     {
-        const auto count = static_cast<int>(tiles.size());
+        const auto split = linkTile != nullptr;
+        const auto count = static_cast<int>(split ? mainTiles.size() : tiles.size());
         // Up to six columns, so most panels fit in two rows without scrolling; a long panel (Grain) gets up to eight,
         // on a wider plate.
         const auto columns = count > 18 ? juce::jlimit(6, 8, (count + 2) / 3) : juce::jlimit(3, 6, (count + 1) / 2);
         const auto rows = (count + columns - 1) / columns;
         constexpr int rowHeight = 108, rowSpacing = 15;
-        const auto gridHeight = rows * rowHeight + juce::jmax(0, rows - 1) * rowSpacing;
+        // The two sides' blocks: a title row, then two rows of controls (see arrangeSides).
+        constexpr int sidesHeight = 24 + 2 * rowHeight + 4 + 4;
+        const auto gridHeight = (split ? sidesHeight + rowSpacing : 0) + rows * rowHeight + juce::jmax(0, rows - 1) * rowSpacing;
         plateArt.clear();
         const auto room = getLocalBounds().reduced(17, 11);
         // The plate keeps its proportions for short panels and grows taller, up to the room it has, for long ones.
@@ -4213,15 +4338,57 @@ public:
         view.setBounds(area);
         const int gutter = gridHeight > view.getHeight() ? view.getScrollBarThickness() : 0;
         grid.setSize(view.getWidth() - gutter, gridHeight);
-        for (size_t i = 0; i < tiles.size(); ++i)
+        auto top = 0;
+        if (split)
+        {
+            const auto width = grid.getWidth();
+            constexpr int gap = 8;
+            const auto linkWidth = juce::jmax(96, width / 6);
+            const auto blockWidth = (width - linkWidth - 2 * gap) / 2;
+            const auto leftArea = juce::Rectangle<int>(0, 0, blockWidth, sidesHeight);
+            const auto rightArea = juce::Rectangle<int>(width - blockWidth, 0, blockWidth, sidesHeight);
+            const auto place = [](const std::array<ParameterTile*, 4>& block, juce::Rectangle<int> area)
+            {
+                const auto inner = area.reduced(6, 0).withTrimmedTop(24);
+                for (size_t k = 0; k < block.size(); ++k)
+                {
+                    const auto column = static_cast<int>(k % 2), row = static_cast<int>(k / 2);
+                    const auto cell = inner.getWidth() / 2;
+                    block[k]->setBounds(inner.getX() + column * cell + 2, inner.getY() + row * (rowHeight + 4),
+                                        cell - 4, rowHeight);
+                }
+            };
+            place(leftTiles, leftArea);
+            place(rightTiles, rightArea);
+            // Sync (one switch for both sides) on the controls' first row, Link beneath it.
+            const auto middle = leftArea.getRight() + gap;
+            syncTile->setBounds(middle, 24, linkWidth, rowHeight);
+            linkTile->setBounds(middle, 24 + rowHeight + 4, linkWidth, rowHeight);
+            leftBlock = leftArea.toFloat();
+            rightBlock = rightArea.toFloat();
+            sides.setBounds(grid.getLocalBounds());
+            showLinked();
+            top = sidesHeight + rowSpacing;
+        }
+        const auto& laid = split ? mainTiles : plainTiles();
+        for (size_t i = 0; i < laid.size(); ++i)
         {
             const auto index = static_cast<int>(i);
             const auto column = index % columns;
             const auto left = grid.getWidth() * column / columns;
             const auto right = grid.getWidth() * (column + 1) / columns;
-            tiles[i]->setBounds(left + 3, (index / columns) * (rowHeight + rowSpacing),
-                                right - left - 6, rowHeight);
+            laid[i]->setBounds(left + 3, top + (index / columns) * (rowHeight + rowSpacing),
+                               right - left - 6, rowHeight);
         }
+    }
+
+    // Every tile, for a panel that has no blocks of its own.
+    std::vector<ParameterTile*> plainTiles() const
+    {
+        std::vector<ParameterTile*> all;
+        for (const auto& tile : tiles)
+            all.push_back(tile.get());
+        return all;
     }
 
     juce::TextButton close { "Close" };
@@ -4249,7 +4416,16 @@ public:
         if (std::exchange(routeSignature, signature) != signature)
             repaint();
         if (delayInstance >= 0)
+        {
             envelope.update(model.delayPreview(delayInstance));
+            if (linkValue != nullptr && syncValue != nullptr)
+            {
+                const auto nowLinked = linkValue->load(std::memory_order_relaxed) >= .5f;
+                const auto nowSynced = syncValue->load(std::memory_order_relaxed) >= .5f;
+                if (std::exchange(linked, nowLinked) != nowLinked || std::exchange(synced, nowSynced) != nowSynced)
+                    showLinked();
+            }
+        }
         if (stretchInstance >= 0)
             map.update(model.stretchPreview(stretchInstance));
         if (active != nullptr)
@@ -4360,6 +4536,9 @@ private:
             tile->setDrop(0.f);
             tile->setSweep(-1.f);
         }
+        // The right side stays dimmed while it follows the left.
+        if (linkTile != nullptr)
+            showLinked();
         repaint();
     }
 
@@ -4388,6 +4567,14 @@ private:
     PaintCache plateArt;
     juce::Component grid;
     juce::Viewport view;
+    // Echolot's blocks (see arrangeSides): the controls of each side, Link, and the rest.
+    SidesBackdrop sides;
+    std::array<ParameterTile*, 4> leftTiles {}, rightTiles {};
+    ParameterTile *linkTile = nullptr, *syncTile = nullptr;
+    std::vector<ParameterTile*> mainTiles;
+    const std::atomic<float> *linkValue = nullptr, *syncValue = nullptr;
+    bool linked = true, synced = true;
+    juce::Rectangle<float> leftBlock, rightBlock;
     std::vector<std::unique_ptr<ParameterTile>> tiles;
     Phase phase = Phase::idle;
     double started = 0;
@@ -4973,18 +5160,27 @@ private:
 class StepEditor final : public juce::Component
 {
 public:
-    explicit StepEditor(juce::AudioProcessorValueTreeState& state) : length(state.getRawParameterValue("seq_length"))
+    explicit StepEditor(juce::AudioProcessorValueTreeState& state)
+        : length(state.getRawParameterValue("seq_length")), unit(state.getRawParameterValue("seq_unit"))
     {
         setComponentID("seq_steps");
         setTitle("Sequencer steps");
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
         for (size_t i = 0; i < steps.size(); ++i)
             steps[i] = state.getParameter("seq_step_" + juce::String(static_cast<int>(i + 1)));
+        for (size_t slot = 0; slot < routes.size(); ++slot)
+        {
+            const auto suffix = juce::String(static_cast<int>(slot + 1));
+            routes[slot] = { state.getRawParameterValue("seq_target_" + suffix), state.getRawParameterValue("seq_depth_" + suffix),
+                             state.getRawParameterValue("seq_polarity_" + suffix) };
+        }
     }
 
     void setPlaying(int step)
     {
-        if (std::exchange(playing, step) != step)
+        // Called every frame, so it also notices the unit or a route changing under the steps.
+        const auto grid = quantum();
+        if (std::exchange(playing, step) != step || std::exchange(shownQuantum, grid) != grid)
             repaint();
     }
 
@@ -5001,6 +5197,7 @@ public:
         g.setColour(juce::Colour(0xff0d0c1d));
         g.fillRoundedRectangle(area, 6);
         const auto graph = graphArea();
+        paintGrid(g, graph);
         g.setColour(juce::Colour(0xff5a55a6).withAlpha(.7f));
         g.drawHorizontalLine(juce::roundToInt(graph.getCentreY()), graph.getX(), graph.getRight());
         const auto active = juce::jlimit(1, 16, juce::roundToInt(length->load(std::memory_order_relaxed)));
@@ -5027,11 +5224,21 @@ public:
                 g.drawText(juce::String(i + 1), column.withY(area.getBottom() - 12).withHeight(10), juce::Justification::centred);
             }
         }
+        if (hovered >= 0)
+        {
+            // The step under the pointer, in the sequencer's own unit.
+            g.setColour(cream.withAlpha(.85f));
+            g.setFont(readoutFont(11.f));
+            g.drawText("STEP " + juce::String(hovered + 1) + "   " + describe(hovered),
+                       area.reduced(10, 3).withHeight(14), juce::Justification::topRight);
+        }
         retro::crtGlass(g, area, 6);
     }
 
-    void mouseDown(const juce::MouseEvent& event) override { draw(event.position); }
-    void mouseDrag(const juce::MouseEvent& event) override { draw(event.position); }
+    void mouseDown(const juce::MouseEvent& event) override { hover(event.position); draw(event.position); }
+    void mouseDrag(const juce::MouseEvent& event) override { hover(event.position); draw(event.position); }
+    void mouseMove(const juce::MouseEvent& event) override { hover(event.position); }
+    void mouseExit(const juce::MouseEvent&) override { hover({ -1.f, -1.f }); }
 
     void mouseDoubleClick(const juce::MouseEvent& event) override
     {
@@ -5040,7 +5247,82 @@ public:
     }
 
 private:
-    juce::Rectangle<float> graphArea() const { return getLocalBounds().toFloat().reduced(8.f, 10.f).withTrimmedBottom(8.f); }
+    // Room on the left for the grid's labels while the steps are counted in semitones or octaves.
+    juce::Rectangle<float> graphArea() const
+    {
+        auto area = getLocalBounds().toFloat().reduced(8.f, 10.f).withTrimmedBottom(8.f);
+        return quantum() > 0.f ? area.withTrimmedLeft(24.f) : area;
+    }
+
+    int unitIndex() const { return unit != nullptr ? juce::jlimit(0, 2, juce::roundToInt(unit->load(std::memory_order_relaxed))) : 0; }
+
+    // The grid the steps are held to: the same as the audio thread's, from the unit and the sequencer's routes.
+    float quantum() const
+    {
+        std::array<Route, 4> patched;
+        for (size_t slot = 0; slot < routes.size(); ++slot)
+            if (routes[slot].target != nullptr)
+                patched[slot] = { juce::jlimit(0, static_cast<int>(modTargetCount) - 1,
+                                               juce::roundToInt(routes[slot].target->load(std::memory_order_relaxed))),
+                                  routes[slot].depth->load(std::memory_order_relaxed) * .005f,
+                                  juce::jlimit(0, 2, juce::roundToInt(routes[slot].polarity->load(std::memory_order_relaxed))) };
+        return stepQuantum(unitIndex(), patched);
+    }
+
+    // A step's value as the sequencer plays it, and in the unit the steps are counted in.
+    juce::String describe(int index) const
+    {
+        const auto value = stepValue(index);
+        const auto grid = quantum();
+        if (grid <= 0.f)
+            return juce::String(juce::roundToInt(value * 100.f)) + " %";
+        const auto count = juce::roundToInt(value / grid);
+        return (count > 0 ? "+" : "") + juce::String(count) + (unitIndex() == 2 ? " oct" : " st");
+    }
+
+    void hover(juce::Point<float> at)
+    {
+        if (const auto index = indexAt(at.x); std::exchange(hovered, index) != index)
+            repaint();
+    }
+
+    // Lines at the unit's steps, the whole octaves brighter and labelled. Semitone lines thin out when they would
+    // crowd (every 2nd, 3rd, 6th or 12th) so they stay readable at the drawer's height.
+    void paintGrid(juce::Graphics& g, juce::Rectangle<float> graph) const
+    {
+        const auto grid = quantum();
+        if (grid <= 0.f)
+            return;
+        const auto octaves = unitIndex() == 2;
+        const auto perOctave = octaves ? 1 : 12;
+        auto every = 1;
+        for (const auto candidate : { 1, 2, 3, 6, 12 })
+        {
+            every = candidate;
+            if (octaves || grid * graph.getHeight() * .5f * static_cast<float>(candidate) >= 6.f)
+                break;
+        }
+        g.setFont(readoutFont(9.f));
+        const auto last = static_cast<int>(std::floor(1.f / grid + 1.0e-4f));
+        for (int line = -last; line <= last; ++line)
+        {
+            if (line == 0 || line % every != 0)
+                continue;
+            const auto y = graph.getCentreY() - static_cast<float>(line) * grid * graph.getHeight() * .5f;
+            const auto whole = line % perOctave == 0;
+            g.setColour(juce::Colour(0xff5a55a6).withAlpha(whole ? .65f : .3f));
+            g.drawHorizontalLine(juce::roundToInt(y), graph.getX(), graph.getRight());
+            if (whole)
+            {
+                g.setColour(cream.withAlpha(.5f));
+                g.drawText((line > 0 ? "+" : "") + juce::String(octaves ? line : line / 12 * 12),
+                           juce::Rectangle<float>(graph.getX() - 24.f, y - 5.f, 22.f, 10.f), juce::Justification::centredRight);
+            }
+        }
+        g.setColour(cream.withAlpha(.5f));
+        g.drawText(octaves ? "oct" : "st", juce::Rectangle<float>(graph.getX() - 24.f, graph.getCentreY() - 5.f, 22.f, 10.f),
+                   juce::Justification::centredRight);
+    }
 
     juce::Rectangle<float> cell(int index) const
     {
@@ -5056,10 +5338,11 @@ private:
         return juce::isPositiveAndBelow(index, static_cast<int>(steps.size())) ? index : -1;
     }
 
+    // The step as it plays: held to the grid of the unit, as the audio thread does.
     float stepValue(int index) const
     {
         const auto* p = steps[static_cast<size_t>(index)];
-        return p != nullptr ? p->convertFrom0to1(p->getValue()) * .01f : 0.f;
+        return p != nullptr ? snapStep(p->convertFrom0to1(p->getValue()) * .01f, quantum()) : 0.f;
     }
 
     void draw(juce::Point<float> at)
@@ -5076,15 +5359,23 @@ private:
         auto* p = steps[static_cast<size_t>(index)];
         if (p == nullptr)
             return;
+        // Whole percent as before; on a grid, the nearest line of it (a tenth of a percent is the parameter's grain).
+        const auto grid = quantum();
+        const auto percent = grid > 0.f ? std::round(snapStep(value, grid) * 1000.f) * .1f : std::round(value * 100.f);
         p->beginChangeGesture();
-        p->setValueNotifyingHost(p->convertTo0to1(std::round(value * 100.f)));
+        p->setValueNotifyingHost(p->convertTo0to1(percent));
         p->endChangeGesture();
         repaint();
     }
 
+    struct RouteValues { const std::atomic<float>* target = nullptr; const std::atomic<float>* depth = nullptr;
+                         const std::atomic<float>* polarity = nullptr; };
     std::array<juce::RangedAudioParameter*, 16> steps {};
+    std::array<RouteValues, 4> routes {};
     const std::atomic<float>* length;
-    int playing = -1;
+    const std::atomic<float>* unit;
+    int playing = -1, hovered = -1;
+    float shownQuantum = 0.f;
 };
 
 // A small hardware key with a printed caption, for one-shot actions such as the sequencer's Random and Clear.
@@ -5119,17 +5410,24 @@ private:
     float captionSize;
 };
 
-// Keeps a serial number to capitals, digits and dashes, at most nineteen characters (XXXX-XXXX-XXXX-XXXX).
+// Keeps a serial number to capitals, digits and dashes.
+// The length cap used to be 19 (XXXX-XXXX-XXXX-XXXX), which was the placeholder format from when this
+// window was cosmetic. Real Producersources serials are SIX groups of four = 29 characters, so that cap
+// silently truncated every real key to its first four groups and the server answered "License not found".
+// Capped generously now and left to the server to validate, so a future key format cannot re-break this.
 class SerialFilter final : public juce::TextEditor::InputFilter
 {
 public:
+    // 29 would fit today's format exactly; the extra room is deliberate headroom.
+    static constexpr int maxSerialLength = 64;
+
     juce::String filterNewText(juce::TextEditor& editor, const juce::String& incoming) override
     {
         juce::String kept;
         for (const auto character : incoming.toUpperCase())
             if (juce::CharacterFunctions::isLetterOrDigit(character) || character == '-')
                 kept += juce::String::charToString(character);
-        const auto room = juce::jmax(0, 19 - (editor.getText().length() - editor.getHighlightedRegion().getLength()));
+        const auto room = juce::jmax(0, maxSerialLength - (editor.getText().length() - editor.getHighlightedRegion().getLength()));
         return kept.substring(0, room);
     }
 };
@@ -5167,7 +5465,7 @@ public:
         serial.setColour(juce::CaretComponent::caretColourId, mint);
         serial.setComponentID("login_serial");
         serial.setTitle("Serial number");
-        serial.setTextToShowWhenEmpty("XXXX-XXXX-XXXX-XXXX", juce::Colour(0xff3d7a66));
+        serial.setTextToShowWhenEmpty("XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", juce::Colour(0xff3d7a66));
         serial.setExplicitFocusOrder(1);
         serial.onReturnKey = [this] { submit(); };
         addAndMakeVisible(serial);
@@ -5997,7 +6295,7 @@ public:
             { "lfo_2_active", "lfo_2_shape", "lfo_2_rate", "lfo_2_sync", "lfo_2_division" },
             { "macro_amount" },
             { "env_source", "env_attack", "env_release", "env_gain" },
-            { "seq_division", "seq_length", "seq_glide", "seq_swing" },
+            { "seq_division", "seq_unit", "seq_length", "seq_glide", "seq_swing" },
             { "xy_x_amount", "xy_y_amount" },
             { "xy_x_amount", "xy_y_amount" },
             { "shape_length", "shape_trigger" },
@@ -6309,11 +6607,13 @@ public:
             default:
             {
                 auto column = left;
-                set("seq_division", column.removeFromTop(70).withTrimmedTop(10));
-                column.removeFromTop(16);
-                random.setBounds(column.removeFromTop(30).reduced(6, 0));
-                column.removeFromTop(8);
-                clear.setBounds(column.removeFromTop(30).reduced(6, 0));
+                set("seq_division", column.removeFromTop(66).withTrimmedTop(10));
+                set("seq_unit", column.removeFromTop(66).withTrimmedTop(10));
+                column.removeFromTop(4);
+                // Random and Clear side by side, to leave the column's height to the two selectors.
+                auto keys = column.removeFromTop(30);
+                random.setBounds(keys.removeFromLeft(keys.getWidth() / 2).reduced(3, 0));
+                clear.setBounds(keys.reduced(3, 0));
                 const auto third = right.getWidth() / 3;
                 set("seq_length", knob(right.removeFromLeft(third)));
                 set("seq_glide", knob(right.removeFromLeft(third)));
@@ -6894,21 +7194,28 @@ private:
         return std::nullopt;
     }
 
-    // Which of an effect's copies a route's cable goes to: the one it was dropped on while that is in view, else
-    // the first copy in view, else the first in the rack.
+    // Which of an effect's copies a route's cable goes to. A route drives every copy, so the cable only has to sit
+    // on one; it stays on the copy it was dropped on (or first landed on) for as long as that copy is in the rack,
+    // scrolled into view or not, so scrolling never makes it jump to a neighbouring copy. Only a cable with no
+    // copy of its own yet takes the first one in view, else the first in the rack.
     juce::Slider* choose(Key key, const std::vector<juce::Slider*>& knobs) const
     {
         if (knobs.empty())
             return nullptr;
+        auto& home = droppedOn[index(key)];
+        if (auto* held = home.getComponent())
+            if (std::find(knobs.begin(), knobs.end(), held) != knobs.end())
+                return held;
         const auto window = host.rackWindow();
-        const auto inView = [this, &window](juce::Slider* knob) { return window.contains(socketOf(*knob)); };
-        if (auto* dropped = droppedOn[index(key)].getComponent())
-            if (std::find(knobs.begin(), knobs.end(), dropped) != knobs.end() && inView(dropped))
-                return dropped;
+        auto* pick = knobs.front();
         for (auto* knob : knobs)
-            if (inView(knob))
-                return knob;
-        return knobs.front();
+            if (window.contains(socketOf(*knob)))
+            {
+                pick = knob;
+                break;
+            }
+        home = pick;
+        return pick;
     }
 
     juce::Rectangle<float> knobBounds(juce::Slider& knob) const
@@ -7173,13 +7480,21 @@ private:
             juce::Graphics::ScopedSaveState state(g);
             if (cable.offscreen)
             {
-                // The plug's card is scrolled out of view: the cable runs on under the rack window's edge, from the
-                // window down to the deck, and the plug stays hidden with its card.
-                const auto window = host.rackWindow();
-                g.reduceClipRegion(window.withBottom(static_cast<float>(getHeight())).toNearestInt());
+                // The plug's card is scrolled out of view: the cable runs on under the rack window's edge and the
+                // plug stays hidden with its card. Below the window lies the open deck, which has no frame to tuck
+                // a cable under, so there it runs the full width instead of being cut off at the window's sides.
+                const auto window = host.rackWindow().toNearestInt();
+                juce::RectangleList<int> visible(window);
+                visible.addWithoutMerging(juce::Rectangle<int>(0, window.getBottom(), getWidth(), getHeight() - window.getBottom()));
+                g.reduceClipRegion(visible);
             }
             // Cables lie on top of everything on the cards, readouts included.
             strokeCable(g, path, colour, alpha);
+        }
+        {
+            juce::Graphics::ScopedSaveState state(g);
+            if (cable.offscreen)
+                g.reduceClipRegion(host.rackWindow().toNearestInt());
             paintPlug(g, rope.now.back(), rope.now[rope.now.size() - 2], colour, alpha);
         }
         // Where the cable leaves the jack, its boot covers the socket.
@@ -7511,7 +7826,7 @@ private:
     std::array<Rope, sourceCount * routesPerSource> ropes;
     std::optional<size_t> hoveredJack;
     std::optional<juce::Point<float>> hoveredDock;
-    std::array<juce::Component::SafePointer<juce::Slider>, sourceCount * routesPerSource> droppedOn;
+    mutable std::array<juce::Component::SafePointer<juce::Slider>, sourceCount * routesPerSource> droppedOn;
     std::optional<Key> carrying;
     std::optional<size_t> pressedJack;
     std::optional<std::pair<int, juce::Rectangle<float>>> hover;

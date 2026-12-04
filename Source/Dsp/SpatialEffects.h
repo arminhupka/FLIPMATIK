@@ -498,6 +498,10 @@ struct DelayControls
     float warp, milliseconds, feedback, saturation, analog, highpass, lowpass, modRate, modDepth, mix;
     int note, timing;
     bool pingPong, sync, steep, freeze;
+    // The right channel's own time and feedback. With the channels linked the processor fills these with the left
+    // channel's values, so a linked Delay behaves exactly as it did before the sides were separate.
+    float millisecondsRight = 0, feedbackRight = 0;
+    int noteRight = 0, timingRight = 0;
 };
 
 class Delay
@@ -505,10 +509,14 @@ class Delay
 public:
     static constexpr float maximumFeedback = .98f;
 
-    static double repeatSeconds(DelayControls controls, double bpm)
+    // How long one repeat takes on a channel (0 left, 1 right).
+    static double repeatSeconds(DelayControls controls, double bpm, size_t channel = 0)
     {
-        const auto seconds = controls.sync ? 60.0 / bpm * beatsForDivision(controls.note, controls.timing)
-                                           : controls.milliseconds * .001;
+        const auto right = channel == 1;
+        const auto note = right ? controls.noteRight : controls.note;
+        const auto timing = right ? controls.timingRight : controls.timing;
+        const auto milliseconds = right ? controls.millisecondsRight : controls.milliseconds;
+        const auto seconds = controls.sync ? 60.0 / bpm * beatsForDivision(note, timing) : milliseconds * .001;
         return std::min(15.9, controls.warp * seconds);
     }
 
@@ -519,12 +527,15 @@ public:
         sampleRate = rate;
         tempo = 120;
         phase = 0;
-        frozenDelay = 0;
+        frozenDelay = {};
         line.prepare(rate, maximumSeconds);
         filters = {};
         high = low = -1;
-        initialise(time, rate, delaySamples(controls), .035);
-        initialise(feedback, rate, controls.feedback);
+        for (size_t c = 0; c < 2; ++c)
+        {
+            initialise(time[c], rate, delaySamples(controls, c), .035);
+            initialise(feedback[c], rate, c == 0 ? controls.feedback : controls.feedbackRight);
+        }
         initialise(saturation, rate, juce::Decibels::decibelsToGain(controls.saturation));
         initialise(modulationRate, rate, controls.modRate);
         initialise(modulationDepth, rate, amount(controls));
@@ -541,7 +552,8 @@ public:
             if (const auto position = playHead->getPosition())
                 if (const auto bpm = position->getBpm(); bpm && std::isfinite(*bpm) && *bpm > 0)
                     tempo = *bpm;
-        time.setTargetValue(delaySamples(controls));
+        for (size_t c = 0; c < 2; ++c)
+            time[c].setTargetValue(delaySamples(controls, c));
         setRoutedTargets(controls);
         modulationRate.setTargetValue(controls.modRate);
         modulationDepth.setTargetValue(amount(controls));
@@ -562,39 +574,48 @@ public:
 
     void setRoutedTargets(DelayControls controls)
     {
-        feedback.setTargetValue(controls.feedback);
+        feedback[0].setTargetValue(controls.feedback);
+        feedback[1].setTargetValue(controls.feedbackRight);
         saturation.setTargetValue(juce::Decibels::decibelsToGain(controls.saturation));
         mix.setTargetValue(controls.mix);
     }
 
     void process(std::array<float, 2>& frame, int channels, float wet, float motionSeconds = 0)
     {
-        auto delay = time.getNextValue() + static_cast<float>(std::sin(twoPi * phase)) * modulationDepth.getNextValue();
-        delay += static_cast<float>(sampleRate) * motionSeconds;
+        // Both sides' smoothers advance every sample, so a mono pass never leaves the right side behind.
+        const auto lfo = static_cast<float>(std::sin(twoPi * phase)) * modulationDepth.getNextValue();
+        std::array<float, 2> delay {}, loopGain {};
+        for (size_t c = 0; c < 2; ++c)
+        {
+            delay[c] = time[c].getNextValue() + lfo + static_cast<float>(sampleRate) * motionSeconds;
+            loopGain[c] = std::min(feedback[c].getNextValue(), maximumFeedback);
+        }
         phase += modulationRate.getNextValue() / sampleRate;
         phase -= std::floor(phase);
         const auto hold = freeze.getNextValue();
-        if (hold > 0)
+        for (size_t c = 0; c < 2; ++c)
         {
-            // Fractional interpolation would attenuate the stored loop on each pass.
-            if (frozenDelay == 0)
-                frozenDelay = std::max(1.0f, std::round(delay));
-            delay = std::lerp(delay, frozenDelay, hold);
-        }
-        else
-        {
-            frozenDelay = 0;
+            if (hold > 0)
+            {
+                // Fractional interpolation would attenuate the stored loop on each pass.
+                if (frozenDelay[c] == 0)
+                    frozenDelay[c] = std::max(1.0f, std::round(delay[c]));
+                delay[c] = std::lerp(delay[c], frozenDelay[c], hold);
+            }
+            else
+            {
+                frozenDelay[c] = 0;
+            }
         }
         const auto ping = channels == 2 ? pingPong.getNextValue() : 0.0f;
         const auto slope = steep.getNextValue();
         const auto inputDrive = saturation.getNextValue();
-        const auto loopGain = std::min(feedback.getNextValue(), maximumFeedback);
         std::array<float, 2> filtered {}, taps {}, audible {};
         for (int i = 0; i < channels; ++i)
         {
             const auto channel = static_cast<size_t>(i);
             auto& f = filters[channel];
-            const auto tap = line.read(channel, delay);
+            const auto tap = line.read(channel, delay[channel]);
             taps[channel] = tap;
             const auto cleaned = f.high.process(tap, highCoefficients);
             const auto shallow = f.low.process(cleaned, lowCoefficients);
@@ -617,7 +638,7 @@ public:
             // Drive only new audio so Feedback sets the same decay at every Saturation setting.
             const auto driven = inputDrive > 1 ? std::tanh(frame[channel] * inputDrive) : frame[channel];
             const auto input = driven * (1.0f - hold) * std::lerp(1.0f, .5f, ping);
-            const auto recirculated = std::lerp(loopGain * effect, frozen, hold);
+            const auto recirculated = std::lerp(loopGain[channel] * effect, frozen, hold);
             line.write(channel, juce::jlimit(-2.0f, 2.0f, input + recirculated));
         }
         line.advance();
@@ -625,9 +646,9 @@ public:
     }
 
 private:
-    float delaySamples(DelayControls controls) const
+    float delaySamples(DelayControls controls, size_t channel) const
     {
-        return static_cast<float>(repeatSeconds(controls, tempo) * sampleRate);
+        return static_cast<float>(repeatSeconds(controls, tempo, channel) * sampleRate);
     }
 
     float amount(DelayControls controls) const
@@ -642,8 +663,10 @@ private:
     std::array<Filters, 2> filters;
     BiquadCoefficients highCoefficients, lowCoefficients;
     std::array<BiquadCoefficients, 2> steepCoefficients;
-    juce::SmoothedValue<float> time, feedback, saturation, modulationRate, modulationDepth, mix, freeze, pingPong, steep;
+    std::array<juce::SmoothedValue<float>, 2> time, feedback;
+    juce::SmoothedValue<float> saturation, modulationRate, modulationDepth, mix, freeze, pingPong, steep;
     double sampleRate = 48000, tempo = 120, phase = 0;
-    float high = -1, low = -1, frozenDelay = 0;
+    float high = -1, low = -1;
+    std::array<float, 2> frozenDelay {};
 };
 }

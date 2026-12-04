@@ -30,6 +30,7 @@ enum ModTarget
     resonatorDecayTarget, resonatorToneTarget, resonatorMixTarget, vocoderFormantTarget, vocoderMixTarget,
     convolutionDryTarget, pitchSemitonesTarget, pitchFormantTarget, pitchMixTarget,
     destructorDriveTarget, destructorToneTarget, destructorMixTarget,
+    delayFeedbackRightTarget,
     modTargetCount
 };
 using ModOffsets = std::array<float, modTargetCount>;
@@ -42,6 +43,50 @@ using MotionSettings = std::array<MotionAmount, motionPedalCount>;
 // (the source rescaled to 0..1) and Negative only pulls down (0..-1). The depth's sign flips either.
 enum class Polarity { bipolar, positive, negative };
 struct Route { int target = noTarget; float depth = 0; int polarity = 0; };
+
+// How the sequencer counts a step. Percent plays whatever is drawn; Semitones and Octaves hold every step to a whole
+// number of them on the pitch knob the sequencer's routes drive.
+enum class StepUnit { percent, semitones, octaves };
+
+// How many semitones a pitch knob spans from end to end; zero for a knob that is not a pitch.
+constexpr float pitchSpan(int target)
+{
+    switch (target)
+    {
+        case pitchSemitonesTarget: case grainPitchTarget: return 48.f;
+        case reversePitchTarget: case pitchFormantTarget: case vocoderFormantTarget: return 24.f;
+        default: return 0.f;
+    }
+}
+
+// What one whole unit of a step (-1..1) is worth in semitones through the first of `routes` that reaches a pitch
+// knob. A route's depth is the share of half the knob's span a full step moves it, and Positive and Negative use
+// half the swing of Bipolar. With no pitch route patched it reads as Pitch at full depth: 24 semitones.
+inline float semitonesPerStep(const std::array<Route, 4>& routes)
+{
+    for (const auto& route : routes)
+        if (route.target != noTarget && route.depth != 0.f)
+            if (const auto span = pitchSpan(route.target); span > 0.f)
+                return std::abs(route.depth) * span * (route.polarity == static_cast<int>(Polarity::bipolar) ? 1.f : .5f);
+    return 24.f;
+}
+
+// The grid steps fall on, in step value (-1..1); zero when they are free (Percent).
+inline float stepQuantum(int unit, const std::array<Route, 4>& routes)
+{
+    if (unit == static_cast<int>(StepUnit::percent))
+        return 0.f;
+    return (unit == static_cast<int>(StepUnit::octaves) ? 12.f : 1.f) / semitonesPerStep(routes);
+}
+
+// A step value moved to the nearest line of the grid, never past the last whole line inside -1..1.
+inline float snapStep(float value, float quantum)
+{
+    if (quantum <= 0.f)
+        return value;
+    const auto last = std::floor(1.f / quantum + 1.0e-4f);
+    return juce::jlimit(-last, last, std::round(value / quantum)) * quantum;
+}
 
 // What a source contributes to a route: `value` is the source as it plays (-1..1, or 0..1 for the envelope follower
 // and SHAPE, which only ever go up), `unipolar` says which. Positive on a 0..1 source is the source itself.
@@ -75,6 +120,8 @@ struct SeqSettings
 {
     int division = 1, length = 16;
     float glide = .1f, swing = 0;
+    // The grid every step is held to (see stepQuantum); zero plays them as drawn.
+    float quantum = 0;
     std::array<float, 16> steps {};
     std::array<Route, 4> routes;
 };
@@ -147,6 +194,7 @@ public:
         seq.length = state.getRawParameterValue("seq_length");
         seq.glide = state.getRawParameterValue("seq_glide");
         seq.swing = state.getRawParameterValue("seq_swing");
+        seq.unit = state.getRawParameterValue("seq_unit");
         for (size_t i = 0; i < seq.steps.size(); ++i)
             seq.steps[i] = state.getRawParameterValue("seq_step_" + slotId(i));
         bindRoutes(state, "seq_", seqRoutes, false);
@@ -258,6 +306,8 @@ public:
             choice(shapeId(i) + "trigger", name + "Trigger", { "Loop", "Bar", "Transient" }, 0);
             addRoutes(shapeId(i), name, false, 1);
         }
+        // Added after the rest so no earlier parameter moves: how the sequencer counts its steps.
+        choice("seq_unit", "SEQ Unit", { "%", "Semitones", "Octaves" }, 0);
     }
 
     // Where the processor publishes each SHAPE curve the user drew.
@@ -286,6 +336,7 @@ public:
         for (size_t i = 0; i < seq.steps.size(); ++i)
             output.seq.steps[i] = raw(seq.steps[i]) * .01f;
         output.seq.routes = readRoutes(seqRoutes);
+        output.seq.quantum = stepQuantum(bounded(seq.unit, 2), output.seq.routes);
         for (size_t i = 0; i < shape.size(); ++i)
         {
             output.shapes[i].length = bounded(shape[i].length, 7);
@@ -386,6 +437,7 @@ private:
         const Value* length = nullptr;
         const Value* glide = nullptr;
         const Value* swing = nullptr;
+        const Value* unit = nullptr;
         std::array<const Value*, 16> steps {};
     };
 
@@ -671,10 +723,10 @@ private:
         const auto u = static_cast<float>(second ? (within - 1.0 - late) / (1.0 - late) : within / (1.0 + late));
         const auto count = static_cast<std::int64_t>(pair) * 2 + (second ? 1 : 0);
         const auto index = static_cast<int>(((count % length) + length) % length);
-        const auto current = seq.steps[static_cast<size_t>(index)];
+        const auto current = snapStep(seq.steps[static_cast<size_t>(index)], seq.quantum);
         if (seq.glide <= .001f)
             return { index, current };
-        const auto previous = seq.steps[static_cast<size_t>((index + length - 1) % length)];
+        const auto previous = snapStep(seq.steps[static_cast<size_t>((index + length - 1) % length)], seq.quantum);
         const auto t = juce::jlimit(0.0f, 1.0f, u / seq.glide);
         return { index, std::lerp(previous, current, t * t * (3.0f - 2.0f * t)) };
     }
