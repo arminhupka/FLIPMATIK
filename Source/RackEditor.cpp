@@ -5314,10 +5314,14 @@ public:
         }
         if (const auto target = knobAt(event.position))
         {
-            for (auto* knob : host.findKnobs(targetKnobs[static_cast<size_t>(target->first)]))
+            auto copy = 0;
+            for (auto* knob : dropKnobs(targetKnobs[static_cast<size_t>(target->first)]))
                 if (knobBounds(*knob) == target->second)
+                {
                     droppedOn[index(*wasCarrying)] = knob;
-            connect(*wasCarrying, target->first, wasNew ? 50.f : depth(*wasCarrying));
+                    copy = knob->getComponentID().startsWith("cart2_") ? 1 : 0;
+                }
+            connect(*wasCarrying, target->first, wasNew ? 50.f : depth(*wasCarrying), copy);
             // The new plug drops in from where the hand let go.
             ropes[index(*wasCarrying)].reset();
             ropes[index(*wasCarrying)].dropFrom = event.position;
@@ -5452,9 +5456,10 @@ private:
         wake();
     }
 
-    void connect(Key key, int knobTarget, float amount)
+    void connect(Key key, int knobTarget, float amount, int copy)
     {
         write(parameter(key, "target"), static_cast<float>(knobTarget));
+        write(parameter(key, "copy"), static_cast<float>(copy));
         write(parameter(key, "depth"), amount);
         if (isMacro(key.source))
             write(parameter(key, "active"), 1.f);
@@ -5509,8 +5514,12 @@ private:
 
     // Which of an effect's copies a route's cable goes to: the one it was dropped on while that is in view, else
     // the first copy in view, else the first in the rack.
-    juce::Slider* choose(Key key, const std::vector<juce::Slider*>& knobs) const
+    juce::Slider* choose(Key key, std::vector<juce::Slider*> knobs) const
     {
+        // The route drives only the copy it was dropped on, so only that copy's knob can hold its plug.
+        const auto* copyParameter = parameter(key, "copy");
+        const auto copy = copyParameter != nullptr && copyParameter->getValue() >= .5f;
+        std::erase_if(knobs, [copy](juce::Slider* knob) { return knob->getComponentID().startsWith("cart2_") != copy; });
         if (knobs.empty())
             return nullptr;
         const auto window = host.rackWindow();
@@ -6289,7 +6298,7 @@ public:
         PatchCables::Host host;
         host.findKnobs = [this](const juce::String& id)
         {
-            // A route drives both copies of an effect, so either copy's knob takes the cable.
+            // Either copy's knob takes a cable; the route remembers which copy it was dropped on.
             std::vector<juce::Slider*> knobs;
             for (const auto& slot : slots)
                 if (slot->isVisible() && !slot->isLeaving() && slot->drawer != nullptr)

@@ -26,12 +26,14 @@ enum ModTarget
     grainToneLowpassTarget, grainToneHighpassTarget, modTargetCount
 };
 using ModOffsets = std::array<float, modTargetCount>;
+// A cable drives one copy of an effect (the cartridge in the first or the second rack row), so offsets are kept per copy.
+using ModLayers = std::array<ModOffsets, 2>;
 
 enum MotionPedal { motionTape, motionTremolo, motionSaturation, motionResampler, motionDelay, motionReverb, motionPedalCount };
 struct MotionAmount { float drift = 0, unstable = 0; };
 using MotionSettings = std::array<MotionAmount, motionPedalCount>;
 
-struct Route { int target = noTarget; float depth = 0; };
+struct Route { int target = noTarget; float depth = 0; int copy = 0; };
 struct LfoSettings
 {
     float rate = .5f;
@@ -151,6 +153,8 @@ public:
                 if (perRouteToggle)
                     toggle(prefix + "active_" + suffix, name + "Active " + suffix);
                 choice(prefix + "target_" + suffix, name + "Target " + suffix, destinations(), noTarget);
+                layout.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { prefix + "copy_" + suffix, 1 },
+                                                                      name + "Copy " + suffix, false));
                 number(prefix + "depth_" + suffix, name + "Depth " + suffix, { -100, 100, .1f }, 0);
             }
         };
@@ -247,7 +251,7 @@ public:
 
 private:
     struct MotionValues { const Value* drift; const Value* unstable; };
-    struct RouteValues { const Value* target; const Value* depth; const Value* active; };
+    struct RouteValues { const Value* target; const Value* depth; const Value* active; const Value* copy; };
     struct LfoValues
     {
         const Value* active;
@@ -291,7 +295,8 @@ private:
             const auto suffix = slotId(slot);
             routes[slot] = { state.getRawParameterValue(prefix + "target_" + suffix),
                              state.getRawParameterValue(prefix + "depth_" + suffix),
-                             perRouteToggle ? state.getRawParameterValue(prefix + "active_" + suffix) : nullptr };
+                             perRouteToggle ? state.getRawParameterValue(prefix + "active_" + suffix) : nullptr,
+                             state.getRawParameterValue(prefix + "copy_" + suffix) };
         }
     }
 
@@ -302,7 +307,7 @@ private:
         {
             const auto& r = routes[i];
             if (r.active == nullptr || raw(r.active) > .5f)
-                result[i] = { bounded(r.target, modTargetCount - 1), raw(r.depth) * .005f };
+                result[i] = { bounded(r.target, modTargetCount - 1), raw(r.depth) * .005f, r.copy != nullptr && raw(r.copy) > .5f ? 1 : 0 };
         }
         return result;
     }
@@ -446,11 +451,12 @@ public:
                  published[6].load(std::memory_order_relaxed), publishedStep.load(std::memory_order_relaxed) };
     }
 
-    const ModOffsets& offsets() const { return current; }
+    const ModOffsets& offsets(int layer = 0) const { return current[static_cast<size_t>(layer)]; }
 
-    bool changes(ModTarget target) const
+    bool changes(ModTarget target, int layer = 0) const
     {
-        const auto matches = [target](const Route& route) { return route.target == target && route.depth != 0; };
+        const auto matches = [target, layer](const Route& route)
+        { return route.target == target && route.depth != 0 && route.copy == layer; };
         for (size_t i = 0; i < clocks.size(); ++i)
             if (clocks[i].routed && std::any_of(controls.lfos[i].routes.begin(), controls.lfos[i].routes.end(), matches))
                 return true;
@@ -498,14 +504,14 @@ private:
         }
     }
 
-    ModOffsets evaluate(int offset) const
+    ModLayers evaluate(int offset) const
     {
-        ModOffsets result {};
+        ModLayers result {};
         const auto add = [&result](const std::array<Route, 4>& routes, float source)
         {
             for (const auto& route : routes)
                 if (route.target != noTarget)
-                    result[static_cast<size_t>(route.target)] += route.depth * source;
+                    result[static_cast<size_t>(route.copy)][static_cast<size_t>(route.target)] += route.depth * source;
         };
         for (size_t i = 0; i < clocks.size(); ++i)
             if (clocks[i].routed)
@@ -546,7 +552,7 @@ private:
     float envelope = 0, attackCoefficient = 0, releaseCoefficient = 0, envelopeGain = 1;
     std::array<std::atomic<float>, 7> published {};
     std::atomic<int> publishedStep { 0 };
-    ModOffsets current {};
+    ModLayers current {};
     double sampleRate = 48000, tempo = 120;
     int remaining = 0;
     bool routed = false;
