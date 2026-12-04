@@ -5410,17 +5410,24 @@ private:
     float captionSize;
 };
 
-// Keeps a serial number to capitals, digits and dashes, at most nineteen characters (XXXX-XXXX-XXXX-XXXX).
+// Keeps a serial number to capitals, digits and dashes.
+// The length cap used to be 19 (XXXX-XXXX-XXXX-XXXX), which was the placeholder format from when this
+// window was cosmetic. Real Producersources serials are SIX groups of four = 29 characters, so that cap
+// silently truncated every real key to its first four groups and the server answered "License not found".
+// Capped generously now and left to the server to validate, so a future key format cannot re-break this.
 class SerialFilter final : public juce::TextEditor::InputFilter
 {
 public:
+    // 29 would fit today's format exactly; the extra room is deliberate headroom.
+    static constexpr int maxSerialLength = 64;
+
     juce::String filterNewText(juce::TextEditor& editor, const juce::String& incoming) override
     {
         juce::String kept;
         for (const auto character : incoming.toUpperCase())
             if (juce::CharacterFunctions::isLetterOrDigit(character) || character == '-')
                 kept += juce::String::charToString(character);
-        const auto room = juce::jmax(0, 19 - (editor.getText().length() - editor.getHighlightedRegion().getLength()));
+        const auto room = juce::jmax(0, maxSerialLength - (editor.getText().length() - editor.getHighlightedRegion().getLength()));
         return kept.substring(0, room);
     }
 };
@@ -5458,7 +5465,7 @@ public:
         serial.setColour(juce::CaretComponent::caretColourId, mint);
         serial.setComponentID("login_serial");
         serial.setTitle("Serial number");
-        serial.setTextToShowWhenEmpty("XXXX-XXXX-XXXX-XXXX", juce::Colour(0xff3d7a66));
+        serial.setTextToShowWhenEmpty("XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", juce::Colour(0xff3d7a66));
         serial.setExplicitFocusOrder(1);
         serial.onReturnKey = [this] { submit(); };
         addAndMakeVisible(serial);
