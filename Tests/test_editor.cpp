@@ -1864,8 +1864,9 @@ void checkLoginWindow(int argc, char** argv)
         check(login.isVisible(), "The sign-in window did not open with the plug-in");
         check(login.getBounds().contains(editor->getLocalBounds().getCentre()), "The sign-in window does not cover the rack");
         auto& serial = control<juce::TextEditor>(*editor, "login_serial");
-        serial.insertTextAtCaret("abcd-1234-efgh-5678-extra");
-        check(serial.getText() == "ABCD-1234-EFGH-5678", "The serial field did not keep capitals, digits and dashes to 19 characters");
+        serial.insertTextAtCaret("abcd-1234-efgh-5678-ijkl-9012 !");
+        check(serial.getText() == "ABCD-1234-EFGH-5678-IJKL-9012",
+              "The serial field did not keep capitals, digits and dashes, or cut a full six-group serial short");
         dispatch();
         if (argc >= 33)
             snapshot(*editor, argv[32]);
