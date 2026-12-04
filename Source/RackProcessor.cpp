@@ -572,9 +572,9 @@ public:
         for (auto& peak : outputPeaks)
             peak.store(0.0f, std::memory_order_relaxed);
         modulation.prepare(sampleRate, modulationParameters.settings());
-        const auto& routed = modulation.offsets();
         for (int layer = 0; layer < rack::cartridgeCopies; ++layer)
         {
+            const auto& routed = modulation.offsets(layer);
             auto& bank = banks[layer];
             bank.analogMotion.prepare(sampleRate, modulationParameters.motion(layer));
             bank.tapeEffect.prepare(sampleRate, tapeControls(routed, layer));
@@ -678,7 +678,6 @@ public:
         juce::ScopedNoDenormals noDenormals;
         const auto* playHead = getPlayHead();
         modulation.beginBlock(modulationParameters.settings(), playHead);
-        const auto& routed = modulation.offsets();
         const auto routingVersion = orderEdit.load(std::memory_order_acquire);
         auto newOrder = processingOrder();
         if ((routingVersion & 1u) || routingVersion != orderEdit.load(std::memory_order_acquire))
@@ -690,6 +689,7 @@ public:
         const int layers = (hasSecondary(newOrder) || hasSecondary(activeOrder)) ? 2 : 1;
         for (int layer = 0; layer < layers; ++layer)
         {
+            const auto& routed = modulation.offsets(layer);
             auto& bank = banks[layer];
             bank.analogMotion.setTargets(modulationParameters.motion(layer));
             bank.tapeEffect.setTargets(tapeControls(routed, layer));
@@ -776,7 +776,7 @@ public:
                                               : juce::jmax(std::abs(data[0][i]), std::abs(data[juce::jmin(1, channelCount - 1)][i])));
                 if (modulation.update(i))
                     for (int layer = 0; layer < layers; ++layer)
-                        applyRoutedTargets(routed, layer);
+                        applyRoutedTargets(modulation.offsets(layer), layer);
                 for (int c = 0; c < channelCount; ++c)
                 {
                     auto& ring = dryRing[static_cast<size_t>(c)];
@@ -1669,7 +1669,7 @@ private:
                  route(value(resamplerDrive, layer), m, rack::resamplerDriveTarget, 0, 12),
                  route(percent(resamplerJitter, layer), m, rack::resamplerJitterTarget, 0, 1),
                  value(resamplerPreFilter, layer) > .5f, value(resamplerPostFilter, layer) > .5f,
-                 modulation.changes(rack::resamplerRateTarget), value(resamplerBits, layer),
+                 modulation.changes(rack::resamplerRateTarget, layer), value(resamplerBits, layer),
                  option(resamplerMachine, layer), value(resamplerStarve, layer) * .01f,
                  percent(resamplerSkew, layer), percent(resamplerStutter, layer) };
     }

@@ -1000,6 +1000,21 @@ void verifyVocoder()
             play<rack::VocoderBank>(loud, hot, bands == 1 ? 96000.0 : 44100.0);
         }
 }
+
+// A cable drives only the copy of the effect it was dropped on, never the other copy of the same effect.
+void verifyRouteCopy()
+{
+    rack::ModulationSettings settings;
+    settings.macro = 1;
+    settings.macroRoutes[0] = { rack::reversePitchTarget, .5f, 0, 0 };
+    settings.macroRoutes[1] = { rack::grainPitchTarget, .5f, 0, 1 };
+    rack::Modulation modulation;
+    modulation.prepare(sampleRate, settings);
+    if (modulation.offsets(0)[rack::reversePitchTarget] == 0 || modulation.offsets(1)[rack::reversePitchTarget] != 0
+        || modulation.offsets(1)[rack::grainPitchTarget] == 0 || modulation.offsets(0)[rack::grainPitchTarget] != 0
+        || !modulation.changes(rack::reversePitchTarget, 0) || modulation.changes(rack::reversePitchTarget, 1))
+        throw std::runtime_error("A cable modulated a copy of the effect it was not patched to");
+}
 }
 
 int main()
@@ -1024,6 +1039,7 @@ int main()
         verifyReverseTiming(*processor, playHead, false);
         verifyReverseTiming(*processor, playHead, true);
         verifyLfoPosition(playHead);
+        verifyRouteCopy();
         for (int engine = 0; engine < 4; ++engine)
             verifyStretch(playHead, engine);
         processor->setPlayHead(nullptr);

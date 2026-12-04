@@ -34,6 +34,8 @@ enum ModTarget
     modTargetCount
 };
 using ModOffsets = std::array<float, modTargetCount>;
+// A cable drives one copy of an effect (the cartridge in the first or the second rack row), so offsets are kept per copy.
+using ModLayers = std::array<ModOffsets, 2>;
 
 enum MotionPedal { motionTape, motionTremolo, motionSaturation, motionResampler, motionDelay, motionReverb, motionPedalCount };
 struct MotionAmount { float drift = 0, unstable = 0; };
@@ -42,7 +44,7 @@ using MotionSettings = std::array<MotionAmount, motionPedalCount>;
 // How a route uses its source. Bipolar swings both ways around the knob's setting; Positive only pushes up from it
 // (the source rescaled to 0..1) and Negative only pulls down (0..-1). The depth's sign flips either.
 enum class Polarity { bipolar, positive, negative };
-struct Route { int target = noTarget; float depth = 0; int polarity = 0; };
+struct Route { int target = noTarget; float depth = 0; int polarity = 0; int copy = 0; };
 
 // How the sequencer counts a step. Percent plays whatever is drawn; Semitones and Octaves hold every step to a whole
 // number of them on the pitch knob the sequencer's routes drive.
@@ -241,6 +243,8 @@ public:
                 if (perRouteToggle)
                     toggle(prefix + "active_" + suffix, name + "Active " + suffix);
                 choice(prefix + "target_" + suffix, name + "Target " + suffix, destinations(), noTarget);
+                layout.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { prefix + "copy_" + suffix, 1 },
+                                                                      name + "Copy " + suffix, false));
                 number(prefix + "depth_" + suffix, name + "Depth " + suffix, { -100, 100, .1f }, 0);
                 // New in a later version: sessions saved without it keep each source's old behaviour (the default).
                 choice(prefix + "polarity_" + suffix, name + "Polarity " + suffix, { "Bipolar", "Positive", "Negative" }, polarity);
@@ -362,7 +366,7 @@ public:
 
 private:
     struct MotionValues { const Value* drift; const Value* unstable; };
-    struct RouteValues { const Value* target; const Value* depth; const Value* active; const Value* polarity; };
+    struct RouteValues { const Value* target; const Value* depth; const Value* active; const Value* polarity; const Value* copy; };
     struct LfoValues
     {
         const Value* active;
@@ -414,7 +418,8 @@ private:
             routes[slot] = { state.getRawParameterValue(prefix + "target_" + suffix),
                              state.getRawParameterValue(prefix + "depth_" + suffix),
                              perRouteToggle ? state.getRawParameterValue(prefix + "active_" + suffix) : nullptr,
-                             state.getRawParameterValue(prefix + "polarity_" + suffix) };
+                             state.getRawParameterValue(prefix + "polarity_" + suffix),
+                             state.getRawParameterValue(prefix + "copy_" + suffix) };
         }
     }
 
@@ -425,7 +430,8 @@ private:
         {
             const auto& r = routes[i];
             if (r.active == nullptr || raw(r.active) > .5f)
-                result[i] = { bounded(r.target, modTargetCount - 1), raw(r.depth) * .005f, bounded(r.polarity, 2) };
+                result[i] = { bounded(r.target, modTargetCount - 1), raw(r.depth) * .005f, bounded(r.polarity, 2),
+                            r.copy != nullptr && raw(r.copy) > .5f ? 1 : 0 };
         }
         return result;
     }
@@ -625,11 +631,12 @@ public:
                  published[8].load(std::memory_order_relaxed), publishedShapePhase[1].load(std::memory_order_relaxed) };
     }
 
-    const ModOffsets& offsets() const { return current; }
+    const ModOffsets& offsets(int layer = 0) const { return current[static_cast<size_t>(layer)]; }
 
-    bool changes(ModTarget target) const
+    bool changes(ModTarget target, int layer = 0) const
     {
-        const auto matches = [target](const Route& route) { return route.target == target && route.depth != 0; };
+        const auto matches = [target, layer](const Route& route)
+        { return route.target == target && route.depth != 0 && route.copy == layer; };
         for (size_t i = 0; i < clocks.size(); ++i)
             if (clocks[i].routed && std::any_of(controls.lfos[i].routes.begin(), controls.lfos[i].routes.end(), matches))
                 return true;
@@ -686,14 +693,14 @@ private:
         }
     }
 
-    ModOffsets evaluate(int offset) const
+    ModLayers evaluate(int offset) const
     {
-        ModOffsets result {};
+        ModLayers result {};
         const auto add = [&result](const std::array<Route, 4>& routes, float source, bool unipolar = false)
         {
             for (const auto& route : routes)
                 if (route.target != noTarget)
-                    result[static_cast<size_t>(route.target)] += route.depth * polarised(source, route.polarity, unipolar);
+                    result[static_cast<size_t>(route.copy)][static_cast<size_t>(route.target)] += route.depth * polarised(source, route.polarity, unipolar);
         };
         for (size_t i = 0; i < clocks.size(); ++i)
             if (clocks[i].routed)
@@ -750,7 +757,7 @@ private:
     float envelope = 0, attackCoefficient = 0, releaseCoefficient = 0, envelopeGain = 1;
     std::array<std::atomic<float>, 9> published {};
     std::atomic<int> publishedStep { 0 };
-    ModOffsets current {};
+    ModLayers current {};
     double sampleRate = 48000, tempo = 120;
     int remaining = 0;
     bool routed = false;

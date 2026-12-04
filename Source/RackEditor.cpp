@@ -6943,17 +6943,24 @@ public:
         }
         if (const auto target = knobAt(event.position))
         {
-            if (occupied(target->first, *wasCarrying))
+            auto copy = 0;
+            juce::Slider* droppedKnob = nullptr;
+            for (auto* knob : dropKnobs(targetKnobs[static_cast<size_t>(target->first)]))
+                if (knobBounds(*knob) == target->second)
+                {
+                    droppedKnob = knob;
+                    copy = knob->getComponentID().startsWith("cart2_") ? 1 : 0;
+                }
+            if (occupied(target->first, copy, *wasCarrying))
             {
                 // The plug stays where it was (a plug being moved was never unplugged), a new one is not made.
                 host.notify("Knob already patched", "A knob takes one cable. Pull the other plug out first.");
                 wake();
                 return;
             }
-            for (auto* knob : host.findKnobs(targetKnobs[static_cast<size_t>(target->first)]))
-                if (knobBounds(*knob) == target->second)
-                    droppedOn[index(*wasCarrying)] = knob;
-            connect(*wasCarrying, target->first, wasNew ? 50.f : depth(*wasCarrying));
+            if (droppedKnob != nullptr)
+                droppedOn[index(*wasCarrying)] = droppedKnob;
+            connect(*wasCarrying, target->first, wasNew ? 50.f : depth(*wasCarrying), copy);
             // The new plug drops in from where the hand let go.
             ropes[index(*wasCarrying)].reset();
             ropes[index(*wasCarrying)].dropFrom = event.position;
@@ -7003,7 +7010,7 @@ public:
             const juce::Colour colour(colours[carrying->source]);
             for (int t = 1; t < static_cast<int>(targetKnobs.size()); ++t)
                 for (auto* knob : dropKnobs(targetKnobs[static_cast<size_t>(t)]))
-                    if (reachable(*knob) && !occupied(t, *carrying))
+                    if (reachable(*knob) && !occupied(t, knob->getComponentID().startsWith("cart2_") ? 1 : 0, *carrying))
                     {
                         const auto under = hover && hover->first == t && hover->second == knobBounds(*knob);
                         paintInputSocket(g, socketOf(*knob), under ? 1.f : .45f, colour);
@@ -7070,6 +7077,13 @@ private:
         return p != nullptr ? juce::roundToInt(p->convertFrom0to1(p->getValue())) : 0;
     }
 
+    // Which copy of the effect (0 first, 1 second) the route drives.
+    int copyOf(Key key) const
+    {
+        const auto* p = parameter(key, "copy");
+        return p != nullptr && p->getValue() >= .5f ? 1 : 0;
+    }
+
     float depth(Key key) const
     {
         const auto* p = parameter(key, "depth");
@@ -7115,11 +7129,11 @@ private:
     }
 
     // Whether another plug already drives this knob: a knob takes one cable.
-    bool occupied(int knobTarget, Key except) const
+    bool occupied(int knobTarget, int knobCopy, Key except) const
     {
         for (size_t s = 0; s < sourceCount; ++s)
             for (size_t slot = 0; slot < routesPerSource; ++slot)
-                if (const Key key { s, slot }; !(key == except) && target(key) == knobTarget)
+                if (const Key key { s, slot }; !(key == except) && target(key) == knobTarget && copyOf(key) == knobCopy)
                     return true;
         return false;
     }
@@ -7139,9 +7153,10 @@ private:
         wake();
     }
 
-    void connect(Key key, int knobTarget, float amount)
+    void connect(Key key, int knobTarget, float amount, int copy)
     {
         write(parameter(key, "target"), static_cast<float>(knobTarget));
+        write(parameter(key, "copy"), static_cast<float>(copy));
         write(parameter(key, "depth"), amount);
         if (isMacro(key.source))
             write(parameter(key, "active"), 1.f);
@@ -7194,12 +7209,16 @@ private:
         return std::nullopt;
     }
 
-    // Which of an effect's copies a route's cable goes to. A route drives every copy, so the cable only has to sit
-    // on one; it stays on the copy it was dropped on (or first landed on) for as long as that copy is in the rack,
+    // Which of an effect's copies a route's cable goes to. A route drives only the copy it was dropped on, so the cable sits
+    // on that copy's knob; it stays on the copy it was dropped on (or first landed on) for as long as that copy is in the rack,
     // scrolled into view or not, so scrolling never makes it jump to a neighbouring copy. Only a cable with no
     // copy of its own yet takes the first one in view, else the first in the rack.
-    juce::Slider* choose(Key key, const std::vector<juce::Slider*>& knobs) const
+    juce::Slider* choose(Key key, std::vector<juce::Slider*> knobs) const
     {
+        // The route drives only the copy it was dropped on, so only that copy's knob can hold its plug.
+        const auto* copyParameter = parameter(key, "copy");
+        const auto copy = copyParameter != nullptr && copyParameter->getValue() >= .5f;
+        std::erase_if(knobs, [copy](juce::Slider* knob) { return knob->getComponentID().startsWith("cart2_") != copy; });
         if (knobs.empty())
             return nullptr;
         auto& home = droppedOn[index(key)];
@@ -8082,7 +8101,7 @@ public:
         PatchCables::Host host;
         host.findKnobs = [this](const juce::String& id)
         {
-            // A route drives both copies of an effect, so either copy's knob takes the cable.
+            // Either copy's knob takes a cable; the route remembers which copy it was dropped on.
             std::vector<juce::Slider*> knobs;
             for (const auto& slot : slots)
                 if (slot->isVisible() && !slot->isLeaving() && slot->drawer != nullptr)
