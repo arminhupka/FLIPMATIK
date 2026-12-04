@@ -126,6 +126,79 @@ void verifyDelayTiming(juce::AudioProcessor& processor, PlayHead& playHead, doub
         throw std::runtime_error("Delay repeat did not follow tempo and note timing");
 }
 
+// Echolot's two sides: linked, both channels repeat on the left side's Time and Feedback; unlinked, the right channel
+// runs on its own Time R and Feedback R.
+void verifyDelaySides(juce::AudioProcessor& processor, PlayHead& playHead)
+{
+    struct Echo { int peakAt[2] {}; float peak[2] {}, tail[2] {}; };
+    const auto run = [&](bool link, float timeMs, float timeRightMs, float feedback, float feedbackRight)
+    {
+        processor.releaseResources();
+        setParameter(processor, "tremolo_active", 0.0f);
+        setParameter(processor, "delay_active", 1.0f);
+        setParameter(processor, "delay_sync", 0.0f);
+        setParameter(processor, "delay_link", link ? 1.0f : 0.0f);
+        setParameter(processor, "delay_time", timeMs);
+        setParameter(processor, "delay_time_right", timeRightMs);
+        setParameter(processor, "delay_mix", 100.0f);
+        setParameter(processor, "delay_feedback", feedback);
+        setParameter(processor, "delay_feedback_right", feedbackRight);
+        setParameter(processor, "delay_saturation", 0.0f);
+        processor.prepareToPlay(sampleRate, blockSize);
+        constexpr int pulse = 24000;
+        juce::AudioBuffer<float> audio(2, blockSize);
+        juce::MidiBuffer midi;
+        Echo echo;
+        for (int start = 0; start < 96000; start += blockSize)
+        {
+            playHead.set(120.0, start * 120.0 / (60.0 * sampleRate));
+            audio.clear();
+            if (start == pulse)
+                for (int channel = 0; channel < 2; ++channel)
+                    audio.setSample(channel, 0, .25f);
+            processor.processBlock(audio, midi);
+            for (int channel = 0; channel < 2; ++channel)
+                for (int i = 0; i < blockSize; ++i)
+                {
+                    const auto sample = std::abs(audio.getSample(channel, i));
+                    const auto at = start + i;
+                    // The first repeat is the loudest; what comes after the second left-side repeat is the tail.
+                    if (sample > echo.peak[channel])
+                    {
+                        echo.peak[channel] = sample;
+                        echo.peakAt[channel] = at;
+                    }
+                    if (at > pulse + 2 * static_cast<int>(sampleRate * timeMs * .001) + 200)
+                        echo.tail[channel] = std::max(echo.tail[channel], sample);
+                }
+        }
+        return echo;
+    };
+    const auto samples = [](float ms) { return static_cast<int>(std::lround(sampleRate * ms * .001)); };
+    constexpr int pulse = 24000;
+
+    // Unlinked, each channel repeats on its own time.
+    const auto sides = run(false, 100.0f, 250.0f, 0.0f, 0.0f);
+    if (std::abs(sides.peakAt[0] - (pulse + samples(100.0f))) > 10 || std::abs(sides.peakAt[1] - (pulse + samples(250.0f))) > 10)
+        throw std::runtime_error("Echolot's right side did not repeat on its own Time R");
+    // Linked, the right side follows the left whatever Time R says.
+    const auto linked = run(true, 100.0f, 250.0f, 0.0f, 0.0f);
+    if (std::abs(linked.peakAt[0] - (pulse + samples(100.0f))) > 10 || std::abs(linked.peakAt[1] - (pulse + samples(100.0f))) > 10)
+        throw std::runtime_error("Linked Echolot did not repeat both channels on the left side's Time");
+    // Unlinked, only the side with feedback keeps repeating.
+    const auto feeding = run(false, 100.0f, 100.0f, 0.0f, 60.0f);
+    if (feeding.tail[0] > 1.0e-4f || feeding.tail[1] < .01f)
+        throw std::runtime_error("Echolot's Feedback R did not act on the right side alone");
+    // Linked, Feedback R is ignored and the left side's Feedback runs both.
+    const auto both = run(true, 100.0f, 100.0f, 60.0f, 0.0f);
+    if (both.tail[0] < .01f || both.tail[1] < .01f)
+        throw std::runtime_error("Linked Echolot did not feed both channels from the left side's Feedback");
+    // Back to how the other checks leave Echolot: tempo-synced, no feedback, sides linked.
+    setParameter(processor, "delay_link", 1.0f);
+    setParameter(processor, "delay_sync", 1.0f);
+    setParameter(processor, "delay_feedback", 0.0f);
+}
+
 void verifyReverseTiming(juce::AudioProcessor& processor, PlayHead& playHead, bool seek)
 {
     processor.releaseResources();
@@ -629,6 +702,63 @@ void verifyShape(PlayHead& playHead)
         throw std::runtime_error("SHAPE 2 stopped with SHAPE's routes");
 }
 
+// The sequencer counts its steps in semitones or octaves of the pitch knob it drives: the grid follows the route's
+// depth, polarity and knob, and the steps the audio thread plays sit on it.
+void verifyStepGrid()
+{
+    using rack::Route;
+    const auto close = [](float a, float b) { return std::abs(a - b) < 1.0e-4f; };
+    const auto semitones = static_cast<int>(rack::StepUnit::semitones), octaves = static_cast<int>(rack::StepUnit::octaves);
+    const auto bipolar = static_cast<int>(rack::Polarity::bipolar), positive = static_cast<int>(rack::Polarity::positive);
+
+    std::array<Route, 4> routes;
+    if (rack::stepQuantum(static_cast<int>(rack::StepUnit::percent), routes) != 0.f)
+        throw std::runtime_error("Percent steps should be free, not on a grid");
+    // Nothing patched to a pitch: read as Pitch at full depth, 24 semitones to a whole step.
+    if (!close(rack::stepQuantum(semitones, routes), 1.f / 24.f) || !close(rack::stepQuantum(octaves, routes), .5f))
+        throw std::runtime_error("An unpatched sequencer should count 24 semitones to a whole step");
+    // A knob that is not a pitch does not set the grid; one that is, does, through its depth, span and polarity.
+    routes[0] = { rack::delayMixTarget, .5f, bipolar };
+    routes[1] = { rack::pitchSemitonesTarget, .25f, bipolar };
+    if (!close(rack::semitonesPerStep(routes), 12.f))
+        throw std::runtime_error("Pitch at 50% depth should be 12 semitones to a whole step");
+    routes[1] = { rack::reversePitchTarget, .5f, bipolar };
+    if (!close(rack::semitonesPerStep(routes), 12.f))
+        throw std::runtime_error("Reverse Pitch at full depth should be 12 semitones to a whole step");
+    routes[1] = { rack::pitchSemitonesTarget, .5f, positive };
+    if (!close(rack::semitonesPerStep(routes), 12.f))
+        throw std::runtime_error("A Positive route should use half the swing of a Bipolar one");
+
+    // Steps snap to the nearest line, and never past the last whole line inside -1..1.
+    const auto quantum = 1.f / 24.f;
+    if (!close(rack::snapStep(.3f, quantum), 7.f / 24.f) || !close(rack::snapStep(-.3f, quantum), -7.f / 24.f)
+        || !close(rack::snapStep(1.f, quantum), 1.f) || rack::snapStep(.3f, 0.f) != .3f)
+        throw std::runtime_error("A sequencer step did not snap to the nearest semitone");
+    const auto awkward = 1.f / 6.96f; // 29% depth on Pitch: 6.96 semitones to a whole step
+    if (rack::snapStep(1.f, awkward) > 1.f || !close(rack::snapStep(1.f, awkward), 6.f * awkward))
+        throw std::runtime_error("A snapped step went past the end of the scale");
+
+    // The sequencer plays the snapped step: 0.3 of 24 semitones is 7.2, which it holds to 7 (or to the octave, 12).
+    rack::ModulationSettings settings;
+    settings.seq.length = 1;
+    settings.seq.glide = 0.f;
+    settings.seq.steps[0] = .3f;
+    settings.seq.routes[0] = { rack::pitchSemitonesTarget, .5f, bipolar };
+    for (const auto unit : { 0, semitones, octaves })
+    {
+        settings.seq.quantum = rack::stepQuantum(unit, settings.seq.routes);
+        rack::Modulation modulation;
+        modulation.prepare(sampleRate, settings);
+        modulation.beginBlock(settings, nullptr);
+        modulation.update(0);
+        const auto played = modulation.offsets()[rack::pitchSemitonesTarget] * 48.f;
+        const auto expected = unit == 0 ? 7.2f : unit == semitones ? 7.f : 12.f;
+        if (std::abs(played - expected) > .01f)
+            throw std::runtime_error("The sequencer did not play its step on the unit's grid: unit " + std::to_string(unit)
+                                     + " played " + std::to_string(played) + " expected " + std::to_string(expected));
+    }
+}
+
 // Strength of one frequency in a stretch of signal (Goertzel).
 double strength(const std::vector<float>& signal, size_t from, size_t to, double hertz)
 {
@@ -890,6 +1020,7 @@ int main()
         verifyPhase(*processor, playHead, 137.0, 4.25, 2.0 / 3.0);
         verifyDelayTiming(*processor, playHead, 96.0, 0, .50);
         verifyDelayTiming(*processor, playHead, 135.0, 2, .75);
+        verifyDelaySides(*processor, playHead);
         verifyReverseTiming(*processor, playHead, false);
         verifyReverseTiming(*processor, playHead, true);
         verifyLfoPosition(playHead);
@@ -902,6 +1033,7 @@ int main()
         verifyConvolutionInRack();
         verifyConvolutionChangedWhilePlaying();
         verifyShape(playHead);
+        verifyStepGrid();
         verifyResonator();
         verifyVocoder();
         verifyPitchShifter();

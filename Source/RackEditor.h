@@ -42,6 +42,9 @@ struct DelayPreview
 {
     float milliseconds, feedback, mix;
     bool active;
+    // The right channel's own repeat, drawn as a second trace when the sides are not linked.
+    float millisecondsRight = 0, feedbackRight = 0;
+    bool linked = true;
     bool operator==(const DelayPreview&) const = default;
 };
 

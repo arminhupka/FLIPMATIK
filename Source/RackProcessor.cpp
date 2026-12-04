@@ -66,6 +66,7 @@ enum Parameter
     pitchActive, pitchSemitones, pitchFine, pitchFormant, pitchFormantMode, pitchGlide, pitchMix,
     distortionActive, distortionMode, distortionDrive, distortionTone, distortionLevel, distortionMix, distortionBias,
     distortionTight, distortionGate,
+    delayLink, delayTimeRight, delayNoteRight, delayTimingRight, delayFeedbackRight,
     parameterCount
 };
 
@@ -110,7 +111,8 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "vocoder_formant", "vocoder_response", "vocoder_sibilance", "vocoder_mix",
     "pitch_active", "pitch_semitones", "pitch_fine", "pitch_formant", "pitch_formant_mode", "pitch_glide", "pitch_mix",
     "distortion_active", "distortion_mode", "distortion_drive", "distortion_tone", "distortion_level", "distortion_mix",
-    "distortion_bias", "distortion_tight", "distortion_gate"
+    "distortion_bias", "distortion_tight", "distortion_gate",
+    "delay_link", "delay_time_right", "delay_note_right", "delay_timing_right", "delay_feedback_right"
 };
 
 enum Module
@@ -274,7 +276,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     {
         add(key, [&](auto id, const juce::String& suffix)
         {
-            const float max = key == delayFeedback && suffix.isNotEmpty() ? 100.0f : maximum;
+            const float max = (key == delayFeedback || key == delayFeedbackRight) && suffix.isNotEmpty() ? 100.0f : maximum;
             juce::NormalisableRange<float> range { minimum, max, step };
             if (centre > minimum && centre < max)
                 range.setSkewForCentre(centre);
@@ -508,6 +510,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(distortionBias, "Destructor Bias", "%", -100, 100, .1f, 0);
     number(distortionTight, "Destructor Tight", "Hz", 20, 500, 1, 60, 120);
     number(distortionGate, "Destructor Gate", "dB", -80, -20, .1f, -80);
+    // Echolot's right side. Linked (the default) the right channel follows Time, Note, Timing and Feedback, which are
+    // then the left channel's own; unlinked the right channel runs on these. Registered last so that no earlier
+    // parameter changes its place.
+    toggle(delayLink, "Echolot Link L/R", true);
+    number(delayTimeRight, "Echolot Time R", "ms", 1, 2500, .1f, 374, 313);
+    choice(delayNoteRight, "Echolot Note R", { "1/64", "1/32", "1/16", "1/8", "1/4", "1/2", "1/1" }, 3);
+    choice(delayTimingRight, "Echolot Timing R", { "Straight", "Triplet", "Dotted" }, 0);
+    number(delayFeedbackRight, "Echolot Feedback R", "%", 0, 200, .1f, 50);
     for (auto& parameter : secondary)
         layout.add(std::move(parameter));
     return layout;
@@ -863,6 +873,7 @@ public:
             if (type == delayModule)
             {
                 const auto delayTail = value(delayFreeze, layer) > .5f || value(delayFeedback, layer) >= 100.f
+                                       || (value(delayLink, layer) < .5f && value(delayFeedbackRight, layer) >= 100.f)
                     ? 60.0 : 30.0;
                 tail = std::max(tail, delayTail);
             }
@@ -1322,10 +1333,15 @@ private:
     {
         const auto layer = instance / moduleCount;
         const auto controls = delayControls({}, layer);
-        const auto seconds = rack::Delay::repeatSeconds(controls, displayTempo.load(std::memory_order_relaxed));
+        const auto tempo = displayTempo.load(std::memory_order_relaxed);
+        const auto seconds = rack::Delay::repeatSeconds(controls, tempo);
+        const auto secondsRight = rack::Delay::repeatSeconds(controls, tempo, 1);
+        const auto linked = value(delayLink, layer) >= .5f;
         return { static_cast<float>(seconds * 1000.0),
                  controls.freeze ? 1.0f : std::min(controls.feedback, rack::Delay::maximumFeedback),
-                 controls.mix, value(delayActive, layer) > .5f };
+                 controls.mix, value(delayActive, layer) > .5f,
+                 static_cast<float>(secondsRight * 1000.0),
+                 controls.freeze ? 1.0f : std::min(controls.feedbackRight, rack::Delay::maximumFeedback), linked };
     }
 
     rack::GrainPicture grainPicture(int instance) const override
@@ -1547,6 +1563,13 @@ private:
         return amount == 0 ? base : juce::jlimit(minimum, maximum, base + (maximum - minimum) * amount);
     }
 
+    // A knob that is a pitch in semitones, centred on zero; its span is the one the sequencer's semitone grid counts in.
+    static float pitchRoute(float base, const rack::ModOffsets& offsets, rack::ModTarget target)
+    {
+        const auto half = rack::pitchSpan(target) * .5f;
+        return route(base, offsets, target, -half, half);
+    }
+
     void applyRoutedTargets(const rack::ModOffsets& routed, int layer)
     {
         auto& bank = banks[layer];
@@ -1663,20 +1686,36 @@ private:
 
     rack::DelayControls delayControls(const rack::ModOffsets& m, int layer = 0) const
     {
-        return { value(delayWarp, layer), value(delayTime, layer), route(percent(delayFeedback, layer), m, rack::delayFeedbackTarget, 0, 2),
+        rack::DelayControls c { value(delayWarp, layer), value(delayTime, layer), route(percent(delayFeedback, layer), m, rack::delayFeedbackTarget, 0, 2),
                  route(value(delaySaturation, layer), m, rack::delaySaturationTarget, 0, 18),
                  route(percent(delayAnalog, layer), m, rack::delayAnalogTarget, 0, 1),
                  value(delayHighpass, layer), value(delayLowpass, layer), value(delayModRate, layer), percent(delayModDepth, layer),
                  route(percent(delayMix, layer), m, rack::delayMixTarget, 0, 1),
                  juce::jlimit(0, 6, option(delayNote, layer)), juce::jlimit(0, 2, option(delayTiming, layer)), option(delayType, layer) == 1,
                  value(delaySync, layer) > .5f, option(delaySlope, layer) == 1, value(delayFreeze, layer) > .5f };
+        // Linked, the right channel is a copy of the left (including its routed feedback); unlinked it has its own.
+        if (value(delayLink, layer) >= .5f)
+        {
+            c.millisecondsRight = c.milliseconds;
+            c.noteRight = c.note;
+            c.timingRight = c.timing;
+            c.feedbackRight = c.feedback;
+        }
+        else
+        {
+            c.millisecondsRight = value(delayTimeRight, layer);
+            c.noteRight = juce::jlimit(0, 6, option(delayNoteRight, layer));
+            c.timingRight = juce::jlimit(0, 2, option(delayTimingRight, layer));
+            c.feedbackRight = route(percent(delayFeedbackRight, layer), m, rack::delayFeedbackRightTarget, 0, 2);
+        }
+        return c;
     }
 
     rack::ReverseControls reverseControls(const rack::ModOffsets& m = {}, int layer = 0) const
     {
         return { route(percent(reverseForward, layer), m, rack::reverseForwardTarget, 0, 1),
                  route(value(reverseHighpass, layer), m, rack::reverseHighpassTarget, 10, 1000), value(reverseLowpass, layer),
-                 route(value(reversePitch, layer), m, rack::reversePitchTarget, -12, 12),
+                 pitchRoute(value(reversePitch, layer), m, rack::reversePitchTarget),
                  route(percent(reverseMix, layer), m, rack::reverseMixTarget, 0, 1),
                  juce::jlimit(0, 6, option(reverseNote, layer)), juce::jlimit(0, 2, option(reverseTiming, layer)), option(reverseType, layer) == 1 };
     }
@@ -1706,7 +1745,7 @@ private:
         c.size = route(value(grainSize, layer), m, rack::grainSizeTarget, 10, 1000);
         c.density = route(value(grainDensity, layer), m, rack::grainDensityTarget, .5f, 100);
         c.position = route(value(grainPosition, layer), m, rack::grainPositionTarget, 0, 2000);
-        c.pitch = route(value(grainPitch, layer), m, rack::grainPitchTarget, -24, 24);
+        c.pitch = pitchRoute(value(grainPitch, layer), m, rack::grainPitchTarget);
         c.pitchRandom = route(percent(grainPitchRandom, layer), m, rack::grainPitchRandomTarget, 0, 1);
         c.sizeRandom = route(percent(grainSizeRandom, layer), m, rack::grainSizeRandomTarget, 0, 1);
         c.densityRandom = route(percent(grainDensityRandom, layer), m, rack::grainDensityRandomTarget, 0, 1);
@@ -1777,9 +1816,9 @@ private:
     rack::PitchControls pitchControls(const rack::ModOffsets& m, int layer = 0) const
     {
         rack::PitchControls c;
-        c.semitones = route(value(pitchSemitones, layer), m, rack::pitchSemitonesTarget, -24, 24);
+        c.semitones = pitchRoute(value(pitchSemitones, layer), m, rack::pitchSemitonesTarget);
         c.fine = value(pitchFine, layer);
-        c.formant = route(value(pitchFormant, layer), m, rack::pitchFormantTarget, -12, 12);
+        c.formant = pitchRoute(value(pitchFormant, layer), m, rack::pitchFormantTarget);
         c.formantMode = juce::jlimit(0, 1, option(pitchFormantMode, layer));
         c.glideMs = value(pitchGlide, layer);
         c.mix = route(percent(pitchMix, layer), m, rack::pitchMixTarget, 0, 1);
@@ -1794,7 +1833,7 @@ private:
         c.key = juce::jlimit(0, 11, option(vocoderKey, layer));
         c.octave = juce::jlimit(0, 4, option(vocoderOctave, layer)) - 2;
         c.bands = juce::jlimit(0, 2, option(vocoderBands, layer));
-        c.formant = route(value(vocoderFormant, layer), m, rack::vocoderFormantTarget, -12, 12);
+        c.formant = pitchRoute(value(vocoderFormant, layer), m, rack::vocoderFormantTarget);
         c.responseMs = value(vocoderResponse, layer);
         c.sibilance = percent(vocoderSibilance, layer);
         c.mix = route(percent(vocoderMix, layer), m, rack::vocoderMixTarget, 0, 1);
