@@ -18,6 +18,7 @@ struct ResonatorControls
     float spread = 5.0f;   // cents of random detune per resonator
     float width = .6f;     // 0..1, resonators spread left and right
     float mix = .5f;       // 0..1
+    float gainDb = 0.0f;   // level of the ringing the bank adds, before it is mixed in
 };
 
 // What the card's screen draws: how hard each note of the chord is ringing, lowest note first.
@@ -50,6 +51,7 @@ public:
         initialise(tone, rate, controls.tone, .02);
         initialise(width, rate, controls.width, .02);
         initialise(mix, rate, controls.mix, .02);
+        initialise(gain, rate, juce::Decibels::decibelsToGain(controls.gainDb), .02);
         setTargets(controls);
     }
 
@@ -59,6 +61,7 @@ public:
         tone.setTargetValue(controls.tone);
         width.setTargetValue(controls.width);
         mix.setTargetValue(controls.mix);
+        gain.setTargetValue(juce::Decibels::decibelsToGain(controls.gainDb));
         const Shape shape { controls.chord, controls.key, controls.octave, controls.body, controls.decay, controls.spread };
         if (shape == built)
             return;
@@ -106,7 +109,8 @@ public:
         right = std::tanh(right * level);
 
         const auto amount = mix.getNextValue();
-        const std::array<float, 2> effect { left, right };
+        const auto level2 = gain.getNextValue();
+        const std::array<float, 2> effect { left * level2, right * level2 };
         for (int channel = 0; channel < channelCount; ++channel)
         {
             const auto index = static_cast<size_t>(channel);
@@ -203,7 +207,7 @@ private:
     Shape built;
     Excitation excitation;
     LoudnessMatch match;
-    juce::SmoothedValue<float> tone, width, mix;
+    juce::SmoothedValue<float> tone, width, mix, gain;
     double rate = 48000;
     float toneCoefficient = 1, meterRelease = 0, lastGain = 1;
     std::array<float, 12> meters {};

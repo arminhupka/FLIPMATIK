@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../CartridgeCopies.h"
 #include "Effects.h"
 #include "ShapeCurve.h"
 
@@ -33,11 +34,24 @@ enum ModTarget
     tonewheelLowGainTarget, tonewheelMid1GainTarget, tonewheelMid2GainTarget, tonewheelHighGainTarget,
     tonewheelMid1FreqTarget, tonewheelMid2FreqTarget, slurryCutoffTarget, slurryResonanceTarget, slurryDriveTarget,
     delayFeedbackRightTarget,
+    // The remaining continuous knobs of the cartridges. The Postcard impulse knobs (size, decay, pre delay, cuts) are
+    // left out: they rebuild the impulse response, which is far too heavy to do every block.
+    tapeAgedColorTarget, tapeNoiseGainTarget, tapeDropoutRateTarget, tapeDropoutDepthTarget, chorusAnalogTarget,
+    delayWarpTarget, delayTimeTarget, delayTimeRightTarget, delayHighpassTarget, delayLowpassTarget,
+    delayModRateTarget, delayModDepthTarget, reverseLowpassTarget,
+    reverbEarlyLateTarget, reverbHighpassTarget, reverbLowpassTarget, reverbModRateTarget, reverbModDepthTarget,
+    reverbSaturationTarget, stretchStartTarget, stretchLandTarget, stretchOverlapTarget,
+    grainHighpassTarget, grainLowpassTarget, resamplerBitsTarget, resamplerStarveTarget, resamplerSkewTarget,
+    resamplerStutterTarget, resonatorSpreadTarget, resonatorWidthTarget, vocoderResponseTarget,
+    vocoderSibilanceTarget, pitchFineTarget, pitchGlideTarget, distortionLevelTarget, distortionBiasTarget,
+    distortionTightTarget, distortionGateTarget, tonewheelLowFreqTarget, tonewheelMid1QTarget,
+    tonewheelMid2QTarget, tonewheelHighFreqTarget, tonewheelOutputTarget, slurryMixTarget,
+    resonatorGainTarget,
     modTargetCount
 };
 using ModOffsets = std::array<float, modTargetCount>;
-// A cable drives one copy of an effect (the cartridge in the first or the second rack row), so offsets are kept per copy.
-using ModLayers = std::array<ModOffsets, 2>;
+// A cable drives one copy of an effect (the first, second, ... cartridge of its type in the rack), so offsets are kept per copy.
+using ModLayers = std::array<ModOffsets, cartridgeCopies>;
 
 enum MotionPedal { motionTape, motionTremolo, motionSaturation, motionResampler, motionDelay, motionReverb, motionPedalCount };
 struct MotionAmount { float drift = 0, unstable = 0; };
@@ -208,10 +222,10 @@ public:
             bindRoutes(state, shapeId(i), shapeRoutes[i], false);
         }
         globalMotion = bindMotion(state, "global");
-        for (size_t i = 0; i < localMotion.size(); ++i)
+        for (size_t i = 0; i < motionPedalCount; ++i)
         {
-            localMotion[i] = bindMotion(state, motionIds[i]);
-            secondaryMotion[i] = bindMotion(state, "cart2_" + juce::String(motionIds[i]));
+            for (int copy = 0; copy < cartridgeCopies; ++copy)
+                copyMotion[static_cast<size_t>(copy)][i] = bindMotion(state, copyPrefix(copy) + juce::String(motionIds[i]));
         }
     }
 
@@ -245,8 +259,14 @@ public:
                 if (perRouteToggle)
                     toggle(prefix + "active_" + suffix, name + "Active " + suffix);
                 choice(prefix + "target_" + suffix, name + "Target " + suffix, destinations(), noTarget);
-                layout.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { prefix + "copy_" + suffix, 1 },
-                                                                      name + "Copy " + suffix, false));
+                {
+                    // Which copy of the effect the route drives. It was an on/off switch (first or second copy) before;
+                    // saved sessions keep their 0 and 1.
+                    juce::StringArray copies;
+                    for (int copy = 1; copy <= cartridgeCopies; ++copy)
+                        copies.add(juce::String(copy));
+                    choice(prefix + "copy_" + suffix, name + "Copy " + suffix, copies, 0);
+                }
                 number(prefix + "depth_" + suffix, name + "Depth " + suffix, { -100, 100, .1f }, 0);
                 // New in a later version: sessions saved without it keep each source's old behaviour (the default).
                 choice(prefix + "polarity_" + suffix, name + "Polarity " + suffix, { "Bipolar", "Positive", "Negative" }, polarity);
@@ -261,8 +281,8 @@ public:
         addMotion("global", "Global", 50);
         for (size_t i = 0; i < motionNames.size(); ++i)
         {
-            addMotion(motionIds[i], motionNames[i], 0);
-            addMotion("cart2_" + juce::String(motionIds[i]), juce::String(motionNames[i]) + " 2", 0);
+            for (int copy = 0; copy < cartridgeCopies; ++copy)
+                addMotion(copyPrefix(copy) + juce::String(motionIds[i]), juce::String(motionNames[i]) + copySuffix(copy), 0);
         }
 
         for (size_t i = 0; i < 2; ++i)
@@ -360,7 +380,7 @@ public:
         MotionSettings result;
         const auto globalDrift = raw(globalMotion.drift) * .0002f;
         const auto globalUnstable = raw(globalMotion.unstable) * .0002f;
-        const auto& bank = layer == 0 ? localMotion : secondaryMotion;
+        const auto& bank = copyMotion[static_cast<size_t>(juce::jlimit(0, cartridgeCopies - 1, layer))];
         for (size_t i = 0; i < bank.size(); ++i)
             result[i] = { raw(bank[i].drift) * globalDrift, raw(bank[i].unstable) * globalUnstable };
         return result;
@@ -403,7 +423,19 @@ private:
                  "Postcard Dry", "Shifty Pitch", "Shifty Formant", "Shifty Mix",
                  "Destructor Drive", "Destructor Tone", "Destructor Mix",
                  "Tonewheel Low Gain", "Tonewheel Mid 1 Gain", "Tonewheel Mid 2 Gain", "Tonewheel High Gain",
-                 "Tonewheel Mid 1 Freq", "Tonewheel Mid 2 Freq", "Slurry Cutoff", "Slurry Resonance", "Slurry Drive" };
+                 "Tonewheel Mid 1 Freq", "Tonewheel Mid 2 Freq", "Slurry Cutoff", "Slurry Resonance", "Slurry Drive",
+                 "Echolot Feedback R",
+                 "Warbler Aged Color", "Warbler Noise Gain", "Warbler Dropout Rate", "Warbler Dropout Depth",
+                 "Mirage Analog", "Echolot Warp", "Echolot Time", "Echolot Time R", "Echolot HPF", "Echolot LPF",
+                 "Echolot Mod Rate", "Echolot Mod Depth", "Rewind LPF",
+                 "Halo Early Late", "Halo HPF", "Halo LPF", "Halo Mod Rate", "Halo Mod Depth", "Halo Saturation",
+                 "Taffy Start", "Taffy Land", "Taffy Overlap", "Swarm HPF", "Swarm LPF",
+                 "Bitrot Bits", "Bitrot Starve", "Bitrot Skew", "Bitrot Stutter",
+                 "Windharp Spread", "Windharp Width", "Choirbot Response", "Choirbot Sibilance",
+                 "Shifty Fine", "Shifty Glide", "Destructor Level", "Destructor Bias", "Destructor Tight",
+                 "Destructor Gate", "Tonewheel Low Freq", "Tonewheel Mid 1 Q", "Tonewheel Mid 2 Q",
+                 "Tonewheel High Freq", "Tonewheel Output", "Slurry Mix",
+                 "Windharp Gain" };
     }
 
     static float raw(const Value* p) { return p->load(std::memory_order_relaxed); }
@@ -435,7 +467,7 @@ private:
             const auto& r = routes[i];
             if (r.active == nullptr || raw(r.active) > .5f)
                 result[i] = { bounded(r.target, modTargetCount - 1), raw(r.depth) * .005f, bounded(r.polarity, 2),
-                            r.copy != nullptr && raw(r.copy) > .5f ? 1 : 0 };
+                            r.copy != nullptr ? bounded(r.copy, cartridgeCopies - 1) : 0 };
         }
         return result;
     }
@@ -465,8 +497,7 @@ private:
     EnvValues env {};
     SeqValues seq {};
     MotionValues globalMotion {};
-    std::array<MotionValues, motionPedalCount> localMotion {};
-    std::array<MotionValues, motionPedalCount> secondaryMotion;
+    std::array<std::array<MotionValues, motionPedalCount>, cartridgeCopies> copyMotion {};
 };
 
 class Modulation

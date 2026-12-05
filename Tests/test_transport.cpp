@@ -1160,6 +1160,29 @@ void verifyRouteCopy()
         || modulation.offsets(1)[rack::grainPitchTarget] == 0 || modulation.offsets(0)[rack::grainPitchTarget] != 0
         || !modulation.changes(rack::reversePitchTarget, 0) || modulation.changes(rack::reversePitchTarget, 1))
         throw std::runtime_error("A cable modulated a copy of the effect it was not patched to");
+
+    // Any copy up to the last can be patched, and only that one moves.
+    const auto last = rack::cartridgeCopies - 1;
+    settings.macroRoutes[2] = { rack::slurryCutoffTarget, .5f, 0, last };
+    rack::Modulation many;
+    many.prepare(sampleRate, settings);
+    if (many.offsets(last)[rack::slurryCutoffTarget] == 0 || many.offsets(2)[rack::slurryCutoffTarget] != 0
+        || !many.changes(rack::slurryCutoffTarget, last) || many.changes(rack::slurryCutoffTarget, 2))
+        throw std::runtime_error("A cable did not reach the last copy of an effect");
+
+    // Every copy has its own parameters, named like the first and second copies' were.
+    std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    for (int copy = 0; copy < rack::cartridgeCopies; ++copy)
+        for (const auto* id : { "grain_size", "tonewheel_output", "delay_time_right", "resampler_machine" })
+            if (juce::AudioProcessorParameterWithID* found = nullptr; true)
+            {
+                for (auto* parameter : processor->getParameters())
+                    if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*>(parameter);
+                        withId != nullptr && withId->paramID == rack::copyPrefix(copy) + id)
+                        found = withId;
+                if (found == nullptr)
+                    throw std::runtime_error("A copy of an effect has no parameters of its own");
+            }
 }
 }
 

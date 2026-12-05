@@ -858,6 +858,35 @@ void checkGrainCard(int argc, char** argv)
         for (int i = 0; i < 4; ++i)
             dispatch();
     }
+    // A lead in the open controls window is pulled out by double-clicking its tip.
+    {
+        const auto patched = [&]
+        {
+            auto count = 0;
+            for (const auto* id : { "xy_x_target_1", "xy_y_target_1", "xy_y_target_2", "lfo_1_target_1" })
+                count += juce::roundToInt(value(processor, id)) != 0 ? 1 : 0;
+            return count;
+        };
+        const auto before = patched();
+        auto& tips = control<juce::Component>(editor, "lead_tips");
+        std::optional<juce::Point<int>> tip;
+        for (auto y = 0; y < tips.getHeight() && !tip; y += 2)
+            for (auto x = 0; x < tips.getWidth() && !tip; x += 2)
+                if (tips.hitTest(x, y))
+                    tip = juce::Point<int>(x, y);
+        check(tip.has_value(), "The controls window's leads have no tip to pull on");
+        if (tip)
+        {
+            const auto now = juce::Time::getCurrentTime();
+            const auto mouse = juce::Desktop::getInstance().getMainMouseSource();
+            const auto at = tip->toFloat();
+            tips.mouseDoubleClick(juce::MouseEvent(mouse, at, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
+                                                   0.f, 0.f, 0.f, 0.f, 0.f, &tips, &tips, now, at, now, 2, false));
+            for (int i = 0; i < 4; ++i)
+                dispatch();
+            check(patched() == before - 1, "Double-clicking a lead's tip did not pull its cable out");
+        }
+    }
     for (const auto* id : { "grain_voices", "grain_window", "grain_feedback", "grain_stretch_speed", "grain_retrigger",
                             "grain_division", "grain_sync", "grain_stretch", "grain_reverse" })
     {
@@ -1703,14 +1732,15 @@ void checkRackMigration()
           "A rack from before the Grain cartridge did not keep its order");
 }
 
-// A rack can hold all 30 cards (every effect twice). Opened, it shows the last one and has no room for another.
+// A rack can hold every effect as many times as there are copies. Opened, it shows the last card and has no room
+// for another.
 void checkFullRack(int argc, char** argv)
 {
     const std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
     auto block = save(*processor);
     auto xml = juce::AudioProcessor::getXmlFromBinary(block.getData(), static_cast<int>(block.getSize()));
     juce::StringArray all;
-    for (int i = 0; i < 30; ++i)
+    for (int i = 0; i < rack::cartridgeSlots; ++i)
         all.add(juce::String(i));
     xml->setAttribute("cartridges", all.joinIntoString(","));
     juce::MemoryBlock full;
@@ -1718,10 +1748,11 @@ void checkFullRack(int argc, char** argv)
     restore(*processor, full);
     const auto editor = openEditor(*processor);
     dispatch();
-    // Thirty slots: every effect once, then the first eleven again (the last eight effects have no second copy here).
+    const auto last = "cart" + juce::String(rack::cartridgeCopies) + "_slurry_power";
     check(find(*editor, "tape_power") != nullptr && find(*editor, "cart2_grain_power") != nullptr
-              && find(*editor, "tonewheel_power") != nullptr && find(*editor, "slurry_power") != nullptr,
-          "A 30-card rack did not show its first and last cards");
+              && find(*editor, "cart3_vhs_power") != nullptr && find(*editor, "slurry_power") != nullptr
+              && find(*editor, last) != nullptr,
+          "A full rack did not show its first and last cards");
     check(!control<juce::Component>(*editor, "add_slot").isVisible(), "A full rack still offered to add a card");
     if (argc >= 29)
         snapshot(*editor, argv[28]);

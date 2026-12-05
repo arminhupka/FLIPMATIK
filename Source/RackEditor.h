@@ -1,5 +1,6 @@
 #pragma once
 
+#include "CartridgeCopies.h"
 #include "RackPresets.h"
 #include "Modulation.h"
 #include "Granular.h"
@@ -17,7 +18,8 @@
 namespace rack
 {
 inline constexpr size_t editorModuleCount = 19;
-inline constexpr int cartridgeSlots = 30;
+// The rack holds every effect as many times as there are copies.
+inline constexpr int cartridgeSlots = static_cast<int>(editorModuleCount) * cartridgeCopies;
 
 // Whether the plug-in opens with its sign-in window. The window now shows for as long as the licence is not active,
 // so dismissing it is activating it. Tests that are not about the window switch it off.
@@ -33,7 +35,6 @@ inline bool licenseGateBypassed = true;
 #else
 inline bool licenseGateBypassed = false;
 #endif
-inline constexpr int cartridgeCopies = 2;
 inline constexpr int noCartridge = -2;
 inline constexpr int emptyCartridge = -1;
 using CartridgeOrder = std::array<int, cartridgeSlots>;

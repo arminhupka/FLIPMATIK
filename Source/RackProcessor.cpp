@@ -2,6 +2,7 @@
 #include "GlobalEffects.h"
 #include "Modulation.h"
 #include "PresetFile.h"
+#include "CartridgeCopies.h"
 #include "RackEditor.h"
 #include "licensing/LicenseManager.h"
 #include "RackPresets.h"
@@ -73,6 +74,7 @@ enum Parameter
     tonewheelMid2Freq, tonewheelMid2Gain, tonewheelMid2Q, tonewheelHighFreq, tonewheelHighGain, tonewheelOutput,
     slurryActive, slurryType, slurryCutoff, slurryResonance, slurryDrive, slurryMix,
     globalBypass,
+    resonatorGain,
     parameterCount
 };
 
@@ -123,7 +125,7 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "tonewheel_mid1_q", "tonewheel_mid2_freq", "tonewheel_mid2_gain", "tonewheel_mid2_q", "tonewheel_high_freq",
     "tonewheel_high_gain", "tonewheel_output",
     "slurry_active", "slurry_type", "slurry_cutoff", "slurry_resonance", "slurry_drive", "slurry_mix",
-    "global_bypass"
+    "global_bypass", "resonator_gain"
 };
 
 enum Module
@@ -137,7 +139,6 @@ using ChainOrder = std::array<Module, moduleCount>;
 // type, which can be more than there are slots.
 using ProcessingOrder = std::array<int, std::max(static_cast<size_t>(rack::cartridgeSlots), static_cast<size_t>(moduleCount))>;
 static_assert(moduleCount == rack::editorModuleCount);
-static_assert(moduleCount * rack::cartridgeCopies <= 64, "leavingCartridges keeps one bit per instance");
 constexpr std::array cartridgePrefixes { "tape_", "tremolo_", "saturation_", "resampler_", "chorus_",
                                          "delay_", "reverse_", "reverb_", "stretch_", "vhs_", "grain_", "spectral_",
                                          "convolution_", "resonator_", "vocoder_", "pitch_", "distortion_",
@@ -208,7 +209,7 @@ private:
     juce::SpinLock writing;
 };
 
-juce::String secondaryId(const juce::String& id) { return "cart2_" + id; }
+juce::String copyId(const juce::String& id, int copy) { return rack::copyPrefix(copy) + id; }
 
 bool hasSecondary(Parameter key)
 {
@@ -217,6 +218,58 @@ bool hasSecondary(Parameter key)
         && std::any_of(cartridgePrefixes.begin(), cartridgePrefixes.end(), [id](const char* prefix)
            { return juce::String(id).startsWith(prefix); });
 }
+
+// One bit per instance (an effect and which copy of it), shared with the audio thread.
+class InstanceMask
+{
+public:
+    using Words = std::array<uint64_t, (moduleCount * rack::cartridgeCopies + 63) / 64>;
+
+    Words load() const
+    {
+        Words result {};
+        for (size_t i = 0; i < words.size(); ++i)
+            result[i] = words[i].load(std::memory_order_acquire);
+        return result;
+    }
+
+    static bool test(const Words& mask, int instance)
+    {
+        return (mask[static_cast<size_t>(instance) / 64] >> (static_cast<unsigned>(instance) % 64) & 1u) != 0;
+    }
+
+    static void add(Words& mask, int instance)
+    {
+        mask[static_cast<size_t>(instance) / 64] |= uint64_t{1} << (static_cast<unsigned>(instance) % 64);
+    }
+
+    void set(int instance, bool on)
+    {
+        const auto bit = uint64_t{1} << (static_cast<unsigned>(instance) % 64);
+        auto& word = words[static_cast<size_t>(instance) / 64];
+        if (on)
+            word.fetch_or(bit, std::memory_order_release);
+        else
+            word.fetch_and(~bit, std::memory_order_release);
+    }
+
+    void clear()
+    {
+        for (auto& word : words)
+            word.store(0, std::memory_order_release);
+    }
+
+    // Drops every mark that is not in `keep`.
+    void keepOnly(const Words& keep)
+    {
+        for (size_t i = 0; i < words.size(); ++i)
+            if ((words[i].load(std::memory_order_relaxed) & ~keep[i]) != 0)
+                words[i].fetch_and(keep[i], std::memory_order_acq_rel);
+    }
+
+private:
+    std::array<std::atomic<uint64_t>, (moduleCount * rack::cartridgeCopies + 63) / 64> words {};
+};
 
 struct EffectBank
 {
@@ -265,12 +318,13 @@ constexpr std::array<std::array<Module, 3>, 6> legacyOrders {{
 juce::AudioProcessorValueTreeState::ParameterLayout parameters()
 {
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
-    std::vector<std::unique_ptr<juce::RangedAudioParameter>> secondary;
+    std::vector<std::unique_ptr<juce::RangedAudioParameter>> extraCopies;
     const auto add = [&](Parameter key, const auto& make)
     {
         layout.add(make(juce::ParameterID { parameterIds[key], 1 }, juce::String{}));
         if (hasSecondary(key))
-            secondary.push_back(make(juce::ParameterID { secondaryId(parameterIds[key]), 2 }, " 2"));
+            for (int copy = 1; copy < rack::cartridgeCopies; ++copy)
+                extraCopies.push_back(make(juce::ParameterID { copyId(parameterIds[key], copy), 2 }, rack::copySuffix(copy)));
     };
     const auto toggle = [&](Parameter key, const char* name, bool value)
     {
@@ -553,7 +607,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(slurryDrive, "Slurry Drive", "%", 0, 100, .1f, 0);
     number(slurryMix, "Slurry Mix", "%", 0, 100, .1f, 100);
     toggle(globalBypass, "Bypass", false);
-    for (auto& parameter : secondary)
+    // Windharp's Gain, registered after everything else so no earlier parameter moves.
+    number(resonatorGain, "Windharp Gain", "dB", -24, 12, .1f, 0);
+    for (auto& parameter : extraCopies)
         layout.add(std::move(parameter));
     return layout;
 }
@@ -571,8 +627,8 @@ public:
     {
         for (size_t i = 0; i < parameterIds.size(); ++i)
         {
-            values[0][i] = state.getRawParameterValue(parameterIds[i]);
-            values[1][i] = state.getRawParameterValue(secondaryId(parameterIds[i]));
+            for (int copy = 0; copy < rack::cartridgeCopies; ++copy)
+                values[static_cast<size_t>(copy)][i] = state.getRawParameterValue(copyId(parameterIds[i], copy));
         }
         defaultState = state.copyState();
         for (size_t i = 0; i < shapeExchange.size(); ++i)
@@ -721,18 +777,20 @@ public:
         auto newOrder = processingOrder();
         if ((routingVersion & 1u) || routingVersion != orderEdit.load(std::memory_order_acquire))
             newOrder = activeOrder;
-        const auto hasSecondary = [](const ProcessingOrder& order)
+        // Every copy up to the highest one in the chain is kept up to date; copies past it are not touched.
+        const auto layersIn = [](const ProcessingOrder& order)
         {
-            return std::any_of(order.begin(), order.end(), [](int item) { return item >= moduleCount; });
+            const auto highest = *std::max_element(order.begin(), order.end());
+            return highest < 0 ? 1 : highest / moduleCount + 1;
         };
-        const int layers = (hasSecondary(newOrder) || hasSecondary(activeOrder)) ? 2 : 1;
+        const int layers = juce::jmax(layersIn(newOrder), layersIn(activeOrder));
         for (int layer = 0; layer < layers; ++layer)
         {
             const auto& routed = modulation.offsets(layer);
             auto& bank = banks[layer];
             bank.analogMotion.setTargets(modulationParameters.motion(layer));
             bank.tapeEffect.setTargets(tapeControls(routed, layer));
-            bank.tapeTexture.setTargets(textureControls(layer));
+            bank.tapeTexture.setTargets(textureControls(layer, routed));
             bank.tremoloEffect.beginBlock(tremoloControls(routed, layer), playHead);
             bank.saturationEffect.setTargets(saturationControls(routed, layer));
             bank.resamplerEffect.setTargets(resamplerControls(routed, layer));
@@ -764,7 +822,7 @@ public:
                                 value(transportStartTime) * .001f });
         // Effects leaving the chain, or whose cartridge is being pulled out, fade to silence first; the chain is
         // only rebuilt (through its short dip to dry) once they are quiet. One that stays after all comes back.
-        const auto leaving = leavingCartridges.load(std::memory_order_acquire);
+        const auto leaving = leavingCartridges.load();
         auto departingSounds = false;
         for (const auto instance : activeOrder)
         {
@@ -772,7 +830,7 @@ public:
                 break;
             auto& entry = banks[instance / moduleCount].moduleEntry[instance % moduleCount];
             const auto stays = std::find(newOrder.begin(), newOrder.end(), instance) != newOrder.end();
-            const auto fadingOut = !stays || (leaving & (uint64_t{1} << static_cast<unsigned>(instance))) != 0;
+            const auto fadingOut = !stays || InstanceMask::test(leaving, instance);
             if (fadingOut && entry.getTargetValue() > 0.0f)
                 rampEntry(entry, 0.0f, exitSeconds);
             else if (!fadingOut && entry.getTargetValue() < 1.0f)
@@ -782,15 +840,14 @@ public:
         }
         orderFade.setTargetValue(newOrder == activeOrder || departingSounds ? 1.0f : 0.0f);
         // A mark for a cartridge no longer in the rack has done its job; dropping it lets the same effect come back.
-        auto present = uint64_t{0};
+        InstanceMask::Words present {};
         for (const auto instance : newOrder)
         {
             if (instance < 0)
                 break;
-            present |= uint64_t{1} << static_cast<unsigned>(instance);
+            InstanceMask::add(present, instance);
         }
-        if ((leaving & ~present) != 0)
-            leavingCartridges.fetch_and(present, std::memory_order_acq_rel);
+        leavingCartridges.keepOnly(present);
         // Spectral and Convolution cards in the signal path add their fixed latency; the host is told, and the dry
         // path follows.
         if (const auto latency = updateLatentPresence(); latency != dryTo)
@@ -949,7 +1006,7 @@ public:
     void getStateInformation(juce::MemoryBlock& output) override
     {
         auto updated = state.copyState();
-        updated.setProperty("stateVersion", 14, nullptr);
+        updated.setProperty("stateVersion", 15, nullptr);
         if (const auto [order, custom] = layout.load(); custom)
             updated.setProperty("cartridges", cartridgeList(order), nullptr);
         updated.setProperty("shapeCurve", shapeCurve(0).toText(), nullptr);
@@ -974,9 +1031,12 @@ public:
 private:
     // Picking a machine on a Resampler card sets its Rate, Bits and Pre Filter knobs to that machine's specs. The
     // knobs stay free afterwards. Loading a session or preset never does this: their knobs are already as saved.
-    static std::array<juce::String, 2> machineIds()
+    static std::array<juce::String, rack::cartridgeCopies> machineIds()
     {
-        return { parameterIds[resamplerMachine], secondaryId(parameterIds[resamplerMachine]) };
+        std::array<juce::String, rack::cartridgeCopies> ids;
+        for (int copy = 0; copy < rack::cartridgeCopies; ++copy)
+            ids[static_cast<size_t>(copy)] = copyId(parameterIds[resamplerMachine], copy);
+        return ids;
     }
 
     struct QuietMachines
@@ -990,13 +1050,13 @@ private:
     {
         if (machinesQuiet.load() > 0)
             return;
-        pendingMachine[id == machineIds()[0] ? 0 : 1].store(true);
+        pendingMachine[static_cast<size_t>(rack::copyOfId(id))].store(true);
         triggerAsyncUpdate();
     }
 
     void handleAsyncUpdate() override
     {
-        for (int layer = 0; layer < 2; ++layer)
+        for (int layer = 0; layer < rack::cartridgeCopies; ++layer)
         {
             if (!pendingMachine[static_cast<size_t>(layer)].exchange(false))
                 continue;
@@ -1005,7 +1065,7 @@ private:
                 continue;
             const auto set = [&](Parameter key, float plain)
             {
-                const auto id = layer == 0 ? juce::String(parameterIds[key]) : secondaryId(parameterIds[key]);
+                const auto id = copyId(parameterIds[key], layer);
                 if (auto* parameter = state.getParameter(id))
                     setParameter(*parameter, parameter->convertTo0to1(plain));
             };
@@ -1022,11 +1082,11 @@ private:
         {
             const auto restored = juce::ValueTree::fromXml(*xml);
             const auto version = static_cast<int>(restored.getProperty("stateVersion", 1));
-            if (version < 1 || version > 14)
+            if (version < 1 || version > 15)
                 return false;
 
             rackGeneration.fetch_add(1, std::memory_order_acq_rel);
-            leavingCartridges.store(0, std::memory_order_release);
+            leavingCartridges.clear();
             auto migrated = defaultState.createCopy();
             for (const auto& parameter : restored)
             {
@@ -1035,16 +1095,17 @@ private:
                     target.setProperty("value", parameter.getProperty("value"), nullptr);
             }
             // Racks saved before Convolution had a Dry knob mixed the reverb in against the dry signal: Dry is what Mix left.
-            for (const auto& mixId : { juce::String(parameterIds[convolutionMix]), secondaryId(parameterIds[convolutionMix]) })
+            for (int copy = 0; copy < rack::cartridgeCopies; ++copy)
             {
+                const auto mixId = copyId(parameterIds[convolutionMix], copy);
                 const auto dryId = mixId.replace("convolution_mix", "convolution_dry");
                 const auto old = restored.getChildWithProperty("id", mixId);
                 if (old.isValid() && !restored.getChildWithProperty("id", dryId).isValid())
                     migrated.getChildWithProperty("id", dryId).setProperty("value", 100.0f - static_cast<float>(old.getProperty("value", 35.0f)), nullptr);
             }
             // Racks saved before the Resampler had Bits ran it at full depth; keep them sounding the same.
-            for (const auto& id : { juce::String(parameterIds[resamplerBits]), secondaryId(parameterIds[resamplerBits]) })
-                if (!restored.getChildWithProperty("id", id).isValid())
+            for (int copy = 0; copy < rack::cartridgeCopies; ++copy)
+                if (const auto id = copyId(parameterIds[resamplerBits], copy); !restored.getChildWithProperty("id", id).isValid())
                     migrated.getChildWithProperty("id", id).setProperty("value", 24.0f, nullptr);
             rack::CartridgeOrder order;
             order.fill(rack::noCartridge);
@@ -1284,7 +1345,7 @@ private:
     juce::RangedAudioParameter& powerParameter(int instance)
     {
         const auto* id = parameterIds[enabledParameters[instance % moduleCount]];
-        return *state.getParameter(instance < moduleCount ? juce::String(id) : secondaryId(id));
+        return *state.getParameter(copyId(id, instance / moduleCount));
     }
 
     bool insertCartridge(int type, int position) override
@@ -1318,11 +1379,7 @@ private:
     {
         if (instance < 0 || instance >= moduleCount * rack::cartridgeCopies)
             return;
-        const auto bit = uint64_t{1} << static_cast<unsigned>(instance);
-        if (leaving)
-            leavingCartridges.fetch_or(bit, std::memory_order_release);
-        else
-            leavingCartridges.fetch_and(~bit, std::memory_order_release);
+        leavingCartridges.set(instance, leaving);
     }
 
     void ejectCartridge(int position) override
@@ -1440,7 +1497,7 @@ private:
         const QuietMachines quiet(machinesQuiet);
         orderEdit.fetch_add(1, std::memory_order_acq_rel);
         rackGeneration.fetch_add(1, std::memory_order_acq_rel);
-        leavingCartridges.store(0, std::memory_order_release);
+        leavingCartridges.clear();
         for (auto* item : getParameters())
         {
             auto* parameter = dynamic_cast<juce::RangedAudioParameter*>(item);
@@ -1688,7 +1745,7 @@ private:
                  route(value(tapeWowRate, layer), m, rack::tapeWowTarget, .1f, 3),
                  route(value(tapeFlutterRate, layer), m, rack::tapeFlutterRateTarget, 3, 30),
                  route(value(tapeFlutterAmount, layer), m, rack::tapeFlutterAmountTarget, 0, 100),
-                 value(tapeAgedColor, layer) };
+                 route(value(tapeAgedColor, layer), m, rack::tapeAgedColorTarget, 0, 100) };
     }
 
     rack::TremoloControls tremoloControls(const rack::ModOffsets& m, int layer = 0) const
@@ -1709,9 +1766,11 @@ private:
                  juce::jlimit(0, 2, option(saturationMode, layer)) };
     }
 
-    rack::TapeTextureControls textureControls(int layer = 0) const
+    rack::TapeTextureControls textureControls(int layer = 0, const rack::ModOffsets& m = {}) const
     {
-        return { value(tapeNoiseGain, layer), percent(tapeDropoutDepth, layer), value(tapeDropoutRate, layer),
+        return { route(value(tapeNoiseGain, layer), m, rack::tapeNoiseGainTarget, -60, 0),
+                 route(percent(tapeDropoutDepth, layer), m, rack::tapeDropoutDepthTarget, 0, 1),
+                 route(value(tapeDropoutRate, layer), m, rack::tapeDropoutRateTarget, .1f, 15),
                  juce::jlimit(0, 4, option(tapeNoiseType, layer)), value(tapeNoise, layer) > .5f };
     }
 
@@ -1721,16 +1780,20 @@ private:
                  route(value(resamplerDrive, layer), m, rack::resamplerDriveTarget, 0, 12),
                  route(percent(resamplerJitter, layer), m, rack::resamplerJitterTarget, 0, 1),
                  value(resamplerPreFilter, layer) > .5f, value(resamplerPostFilter, layer) > .5f,
-                 modulation.changes(rack::resamplerRateTarget, layer), value(resamplerBits, layer),
-                 option(resamplerMachine, layer), value(resamplerStarve, layer) * .01f,
-                 percent(resamplerSkew, layer), percent(resamplerStutter, layer) };
+                 modulation.changes(rack::resamplerRateTarget, layer),
+                 route(value(resamplerBits, layer), m, rack::resamplerBitsTarget, 2, 24),
+                 option(resamplerMachine, layer),
+                 route(value(resamplerStarve, layer) * .01f, m, rack::resamplerStarveTarget, -1, 1),
+                 route(percent(resamplerSkew, layer), m, rack::resamplerSkewTarget, 0, 1),
+                 route(percent(resamplerStutter, layer), m, rack::resamplerStutterTarget, 0, 1) };
     }
 
     rack::ChorusControls chorusControls(const rack::ModOffsets& m, int layer = 0) const
     {
         return { route(percent(chorusDepth, layer), m, rack::chorusDepthTarget, 0, 1),
                  route(value(chorusRate, layer), m, rack::chorusRateTarget, .01f, 5),
-                 route(value(chorusSaturation, layer), m, rack::chorusSaturationTarget, 0, 18), percent(chorusAnalog, layer),
+                 route(value(chorusSaturation, layer), m, rack::chorusSaturationTarget, 0, 18),
+                 route(percent(chorusAnalog, layer), m, rack::chorusAnalogTarget, 0, 1),
                  route(percent(chorusWidth, layer), m, rack::chorusWidthTarget, 0, 1),
                  route(percent(chorusMix, layer), m, rack::chorusMixTarget, 0, 1),
                  option(chorusWaveform, layer) == 1, value(chorusStereo, layer) > .5f };
@@ -1738,10 +1801,14 @@ private:
 
     rack::DelayControls delayControls(const rack::ModOffsets& m, int layer = 0) const
     {
-        rack::DelayControls c { value(delayWarp, layer), value(delayTime, layer), route(percent(delayFeedback, layer), m, rack::delayFeedbackTarget, 0, 2),
+        rack::DelayControls c { route(value(delayWarp, layer), m, rack::delayWarpTarget, .75f, 1.5f),
+                 route(value(delayTime, layer), m, rack::delayTimeTarget, 1, 2500), route(percent(delayFeedback, layer), m, rack::delayFeedbackTarget, 0, 2),
                  route(value(delaySaturation, layer), m, rack::delaySaturationTarget, 0, 18),
                  route(percent(delayAnalog, layer), m, rack::delayAnalogTarget, 0, 1),
-                 value(delayHighpass, layer), value(delayLowpass, layer), value(delayModRate, layer), percent(delayModDepth, layer),
+                 route(value(delayHighpass, layer), m, rack::delayHighpassTarget, 10, 1000),
+                 route(value(delayLowpass, layer), m, rack::delayLowpassTarget, 500, 22000),
+                 route(value(delayModRate, layer), m, rack::delayModRateTarget, .1f, 15),
+                 route(percent(delayModDepth, layer), m, rack::delayModDepthTarget, 0, 1),
                  route(percent(delayMix, layer), m, rack::delayMixTarget, 0, 1),
                  juce::jlimit(0, 6, option(delayNote, layer)), juce::jlimit(0, 2, option(delayTiming, layer)), option(delayType, layer) == 1,
                  value(delaySync, layer) > .5f, option(delaySlope, layer) == 1, value(delayFreeze, layer) > .5f };
@@ -1755,7 +1822,7 @@ private:
         }
         else
         {
-            c.millisecondsRight = value(delayTimeRight, layer);
+            c.millisecondsRight = route(value(delayTimeRight, layer), m, rack::delayTimeRightTarget, 1, 2500);
             c.noteRight = juce::jlimit(0, 6, option(delayNoteRight, layer));
             c.timingRight = juce::jlimit(0, 2, option(delayTimingRight, layer));
             c.feedbackRight = route(percent(delayFeedbackRight, layer), m, rack::delayFeedbackRightTarget, 0, 2);
@@ -1766,7 +1833,8 @@ private:
     rack::ReverseControls reverseControls(const rack::ModOffsets& m = {}, int layer = 0) const
     {
         return { route(percent(reverseForward, layer), m, rack::reverseForwardTarget, 0, 1),
-                 route(value(reverseHighpass, layer), m, rack::reverseHighpassTarget, 10, 1000), value(reverseLowpass, layer),
+                 route(value(reverseHighpass, layer), m, rack::reverseHighpassTarget, 10, 1000),
+                 route(value(reverseLowpass, layer), m, rack::reverseLowpassTarget, 500, 22000),
                  pitchRoute(value(reversePitch, layer), m, rack::reversePitchTarget),
                  route(percent(reverseMix, layer), m, rack::reverseMixTarget, 0, 1),
                  juce::jlimit(0, 6, option(reverseNote, layer)), juce::jlimit(0, 2, option(reverseTiming, layer)), option(reverseType, layer) == 1 };
@@ -1774,10 +1842,15 @@ private:
 
     rack::ReverbControls reverbControls(const rack::ModOffsets& m, int layer = 0) const
     {
-        return { route(value(reverbPreDelay, layer), m, rack::reverbPreDelayTarget, 0, 200), percent(reverbEarlyLate, layer),
+        return { route(value(reverbPreDelay, layer), m, rack::reverbPreDelayTarget, 0, 200),
+                 route(percent(reverbEarlyLate, layer), m, rack::reverbEarlyLateTarget, 0, 1),
                  route(percent(reverbSize, layer), m, rack::reverbSizeTarget, 0, 1),
-                 route(value(reverbDecay, layer), m, rack::reverbDecayTarget, .1f, 60), value(reverbHighpass, layer),
-                 value(reverbLowpass, layer), value(reverbModRate, layer), percent(reverbModDepth, layer), value(reverbSaturation, layer),
+                 route(value(reverbDecay, layer), m, rack::reverbDecayTarget, .1f, 60),
+                 route(value(reverbHighpass, layer), m, rack::reverbHighpassTarget, 10, 500),
+                 route(value(reverbLowpass, layer), m, rack::reverbLowpassTarget, 500, 22000),
+                 route(value(reverbModRate, layer), m, rack::reverbModRateTarget, .1f, 5),
+                 route(percent(reverbModDepth, layer), m, rack::reverbModDepthTarget, 0, 1),
+                 route(value(reverbSaturation, layer), m, rack::reverbSaturationTarget, 0, 12),
                  route(percent(reverbMix, layer), m, rack::reverbMixTarget, 0, 1),
                  juce::jlimit(0, 2, option(reverbType, layer)) };
     }
@@ -1804,8 +1877,8 @@ private:
         c.width = route(percent(grainWidth, layer), m, rack::grainWidthTarget, 0, 1);
         c.window = route(percent(grainWindow, layer), m, rack::grainWindowTarget, 0, 1);
         c.feedback = route(percent(grainFeedback, layer), m, rack::grainFeedbackTarget, 0, 1);
-        c.highpass = value(grainHighpass, layer);
-        c.lowpass = value(grainLowpass, layer);
+        c.highpass = route(value(grainHighpass, layer), m, rack::grainHighpassTarget, 20, 2000);
+        c.lowpass = route(value(grainLowpass, layer), m, rack::grainLowpassTarget, 20, 20000);
         c.offset = route(value(grainOffset, layer), m, rack::grainOffsetTarget, 0, 250);
         c.toneHighpass = route(value(grainToneHighpass, layer), m, rack::grainToneHighpassTarget, 20, 5000);
         c.toneLowpass = route(value(grainToneLowpass, layer), m, rack::grainToneLowpassTarget, 200, 20000);
@@ -1845,9 +1918,10 @@ private:
         c.body = juce::jlimit(0, 4, option(resonatorBody, layer));
         c.decay = route(value(resonatorDecay, layer), m, rack::resonatorDecayTarget, .05f, 8);
         c.tone = route(percent(resonatorTone, layer), m, rack::resonatorToneTarget, 0, 1);
-        c.spread = value(resonatorSpread, layer);
-        c.width = percent(resonatorWidth, layer);
+        c.spread = route(value(resonatorSpread, layer), m, rack::resonatorSpreadTarget, 0, 30);
+        c.width = route(percent(resonatorWidth, layer), m, rack::resonatorWidthTarget, 0, 1);
         c.mix = route(percent(resonatorMix, layer), m, rack::resonatorMixTarget, 0, 1);
+        c.gainDb = route(value(resonatorGain, layer), m, rack::resonatorGainTarget, -24, 12);
         return c;
     }
 
@@ -1855,16 +1929,16 @@ private:
     {
         rack::TonewheelControls c;
         c.lowGainDb = route(value(tonewheelLowGain, layer), m, rack::tonewheelLowGainTarget, -15, 15);
-        c.lowHz = value(tonewheelLowFreq, layer);
+        c.lowHz = route(value(tonewheelLowFreq, layer), m, rack::tonewheelLowFreqTarget, 20, 500);
         c.mid1GainDb = route(value(tonewheelMid1Gain, layer), m, rack::tonewheelMid1GainTarget, -15, 15);
         c.mid1Hz = route(value(tonewheelMid1Freq, layer), m, rack::tonewheelMid1FreqTarget, 100, 8000);
-        c.mid1Q = value(tonewheelMid1Q, layer);
+        c.mid1Q = route(value(tonewheelMid1Q, layer), m, rack::tonewheelMid1QTarget, .2f, 10);
         c.mid2GainDb = route(value(tonewheelMid2Gain, layer), m, rack::tonewheelMid2GainTarget, -15, 15);
         c.mid2Hz = route(value(tonewheelMid2Freq, layer), m, rack::tonewheelMid2FreqTarget, 500, 16000);
-        c.mid2Q = value(tonewheelMid2Q, layer);
+        c.mid2Q = route(value(tonewheelMid2Q, layer), m, rack::tonewheelMid2QTarget, .2f, 10);
         c.highGainDb = route(value(tonewheelHighGain, layer), m, rack::tonewheelHighGainTarget, -15, 15);
-        c.highHz = value(tonewheelHighFreq, layer);
-        c.outputDb = value(tonewheelOutput, layer);
+        c.highHz = route(value(tonewheelHighFreq, layer), m, rack::tonewheelHighFreqTarget, 1000, 20000);
+        c.outputDb = route(value(tonewheelOutput, layer), m, rack::tonewheelOutputTarget, -12, 12);
         return c;
     }
 
@@ -1875,7 +1949,7 @@ private:
         c.cutoffHz = route(value(slurryCutoff, layer), m, rack::slurryCutoffTarget, 20, 20000);
         c.resonance = route(percent(slurryResonance, layer), m, rack::slurryResonanceTarget, 0, 1);
         c.drive = route(percent(slurryDrive, layer), m, rack::slurryDriveTarget, 0, 1);
-        c.mix = percent(slurryMix, layer);
+        c.mix = route(percent(slurryMix, layer), m, rack::slurryMixTarget, 0, 1);
         return c;
     }
 
@@ -1885,11 +1959,11 @@ private:
         c.mode = juce::jlimit(0, 4, option(distortionMode, layer));
         c.drive = route(percent(distortionDrive, layer), m, rack::destructorDriveTarget, 0, 1);
         c.tone = route(percent(distortionTone, layer), m, rack::destructorToneTarget, 0, 1);
-        c.levelDb = value(distortionLevel, layer);
+        c.levelDb = route(value(distortionLevel, layer), m, rack::distortionLevelTarget, -24, 12);
         c.mix = route(percent(distortionMix, layer), m, rack::destructorMixTarget, 0, 1);
-        c.bias = percent(distortionBias, layer);
-        c.tightHz = value(distortionTight, layer);
-        c.gateDb = value(distortionGate, layer);
+        c.bias = route(percent(distortionBias, layer), m, rack::distortionBiasTarget, -1, 1);
+        c.tightHz = route(value(distortionTight, layer), m, rack::distortionTightTarget, 20, 500);
+        c.gateDb = route(value(distortionGate, layer), m, rack::distortionGateTarget, -80, -20);
         return c;
     }
 
@@ -1897,10 +1971,10 @@ private:
     {
         rack::PitchControls c;
         c.semitones = pitchRoute(value(pitchSemitones, layer), m, rack::pitchSemitonesTarget);
-        c.fine = value(pitchFine, layer);
+        c.fine = route(value(pitchFine, layer), m, rack::pitchFineTarget, -100, 100);
         c.formant = pitchRoute(value(pitchFormant, layer), m, rack::pitchFormantTarget);
         c.formantMode = juce::jlimit(0, 1, option(pitchFormantMode, layer));
-        c.glideMs = value(pitchGlide, layer);
+        c.glideMs = route(value(pitchGlide, layer), m, rack::pitchGlideTarget, 0, 2000);
         c.mix = route(percent(pitchMix, layer), m, rack::pitchMixTarget, 0, 1);
         return c;
     }
@@ -1914,8 +1988,8 @@ private:
         c.octave = juce::jlimit(0, 4, option(vocoderOctave, layer)) - 2;
         c.bands = juce::jlimit(0, 2, option(vocoderBands, layer));
         c.formant = pitchRoute(value(vocoderFormant, layer), m, rack::vocoderFormantTarget);
-        c.responseMs = value(vocoderResponse, layer);
-        c.sibilance = percent(vocoderSibilance, layer);
+        c.responseMs = route(value(vocoderResponse, layer), m, rack::vocoderResponseTarget, 2, 200);
+        c.sibilance = route(percent(vocoderSibilance, layer), m, rack::vocoderSibilanceTarget, 0, 1);
         c.mix = route(percent(vocoderMix, layer), m, rack::vocoderMixTarget, 0, 1);
         return c;
     }
@@ -1940,9 +2014,10 @@ private:
 
     rack::StretchControls stretchControls(const rack::ModOffsets& m, int layer = 0) const
     {
-        return { route(value(stretchRatio, layer), m, rack::stretchRatioTarget, 1, 20), percent(stretchStart, layer),
-                 percent(stretchLand, layer), route(value(stretchCycle, layer), m, rack::stretchCycleTarget, 20, 4000),
-                 percent(stretchOverlap, layer), route(percent(stretchMix, layer), m, rack::stretchMixTarget, 0, 1),
+        return { route(value(stretchRatio, layer), m, rack::stretchRatioTarget, 1, 20),
+                 route(percent(stretchStart, layer), m, rack::stretchStartTarget, 0, 1),
+                 route(percent(stretchLand, layer), m, rack::stretchLandTarget, 0, 1), route(value(stretchCycle, layer), m, rack::stretchCycleTarget, 20, 4000),
+                 route(percent(stretchOverlap, layer), m, rack::stretchOverlapTarget, 0, .5f), route(percent(stretchMix, layer), m, rack::stretchMixTarget, 0, 1),
                  juce::jlimit(0, 4, option(stretchLength, layer)), juce::jlimit(0, 4, option(stretchShape, layer)),
                  juce::jlimit(0, 3, option(stretchEngine, layer)) };
     }
@@ -1955,7 +2030,7 @@ private:
     std::array<rack::ShapeTableExchange, 2> shapeExchange;
     std::array<rack::ShapeCurve, 2> shapeModel;
     juce::CriticalSection shapeLock;
-    std::array<std::atomic<bool>, 2> pendingMachine {};
+    std::array<std::atomic<bool>, rack::cartridgeCopies> pendingMachine {};
     std::atomic<unsigned> orderEdit { 0 };
     std::atomic<uint64_t> rackGeneration { 0 };
     std::atomic<rack::PresetIdentity> currentPreset { rack::PresetIdentity{} };
@@ -1976,7 +2051,7 @@ private:
     RackLayout layout;
     juce::SmoothedValue<float> mix, orderFade, bypass;
     // Instances whose cartridge is being pulled out of the rack, one bit each.
-    std::atomic<uint64_t> leavingCartridges { 0 };
+    InstanceMask leavingCartridges;
 
     // Starts `entry` towards `target` from wherever it is now, taking `seconds` for the whole way.
     void rampEntry(juce::SmoothedValue<float>& entry, float target, double seconds)

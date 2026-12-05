@@ -157,7 +157,15 @@ constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "distortion_drive", "distortion_tone", "distortion_mix",
     "tonewheel_low_gain", "tonewheel_mid1_gain", "tonewheel_mid2_gain", "tonewheel_high_gain",
     "tonewheel_mid1_freq", "tonewheel_mid2_freq", "slurry_cutoff", "slurry_resonance", "slurry_drive",
-    "delay_feedback_right" };
+    "delay_feedback_right", "tape_aged_color", "tape_noise_gain", "tape_dropout_rate", "tape_dropout_depth",
+    "chorus_analog", "delay_warp", "delay_time", "delay_time_right", "delay_highpass", "delay_lowpass",
+    "delay_mod_rate", "delay_mod_depth", "reverse_lowpass", "reverb_early_late", "reverb_highpass",
+    "reverb_lowpass", "reverb_mod_rate", "reverb_mod_depth", "reverb_saturation", "stretch_start", "stretch_land",
+    "stretch_overlap", "grain_highpass", "grain_lowpass", "resampler_bits", "resampler_starve", "resampler_skew",
+    "resampler_stutter", "resonator_spread", "resonator_width", "vocoder_response", "vocoder_sibilance",
+    "pitch_fine", "pitch_glide", "distortion_level", "distortion_bias", "distortion_tight", "distortion_gate",
+    "tonewheel_low_freq", "tonewheel_mid1_q", "tonewheel_mid2_q", "tonewheel_high_freq", "tonewheel_output",
+    "slurry_mix", "resonator_gain" };
 
 // The modulation sources in the order of their jacks: parameter prefix and cable colour.
 constexpr std::array<const char*, 9> sourcePrefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_",
@@ -188,7 +196,7 @@ void paintPanelSocket(juce::Graphics& g, juce::Point<float> centre, float size, 
 // Whether a patch cable can drive the knob with this parameter id (either copy of an effect).
 bool isModulationKnob(const juce::String& id)
 {
-    const auto local = id.startsWith("cart2_") ? id.substring(6) : id;
+    const auto local = rack::withoutCopyPrefix(id);
     return std::any_of(modulationKnobs.begin() + 1, modulationKnobs.end(), [&local](const char* knob) { return local == knob; });
 }
 
@@ -1579,8 +1587,7 @@ constexpr int rackTop = headerHeight + flowHeight + 2;
 juce::String effectPrefix(int instance)
 {
     const auto type = static_cast<size_t>(instance) % modules.size();
-    return (instance >= static_cast<int>(modules.size()) ? "cart2_" : "")
-        + juce::String(modules[type].prefix) + "_";
+    return rack::copyPrefix(instance / static_cast<int>(modules.size())) + juce::String(modules[type].prefix) + "_";
 }
 
 struct FeatureKnobs
@@ -1613,9 +1620,9 @@ constexpr std::array<FeatureKnobs, editorModuleCount> featured {{
 juce::String controlName(juce::RangedAudioParameter& parameter, const juce::String& prefix)
 {
     auto name = parameter.getName(100);
-    if (prefix.startsWith("cart2_") && name.endsWith(" 2"))
-        name = name.dropLastCharacters(2);
-    const auto local = prefix.startsWith("cart2_") ? prefix.substring(6) : prefix;
+    if (const auto suffix = rack::copySuffix(rack::copyOfId(prefix)); suffix.isNotEmpty() && name.endsWith(suffix))
+        name = name.dropLastCharacters(suffix.length());
+    const auto local = rack::withoutCopyPrefix(prefix);
     for (const auto& info : modules)
         if (local == juce::String(info.prefix) + "_" && name.startsWith(juce::String(info.name) + " "))
             return name.substring(static_cast<int>(std::strlen(info.name)) + 1);
@@ -3605,7 +3612,7 @@ public:
                 const auto& entry = entries[i];
                 const auto type = entry.instance >= 0 ? static_cast<size_t>(entry.instance) % modules.size() : modules.size();
                 const auto name = entry.instance < 0 ? juce::String("Empty")
-                    : juce::String(modules[type].name) + (entry.instance >= static_cast<int>(modules.size()) ? " 2" : "");
+                    : juce::String(modules[type].name) + rack::copySuffix(entry.instance / static_cast<int>(modules.size()));
                 retro::chainChip(target, chip(static_cast<int>(i)), type, name, entry.on, static_cast<int>(i) == hovered);
             }
         });
@@ -4139,6 +4146,8 @@ public:
         close.setComponentID("close_controls");
         addAndMakeVisible(close);
         addAndMakeVisible(view);
+        // Added after the window's controls so it lies over them, taking the mouse only on a lead's tip.
+        addAndMakeVisible(leadTips);
         if (delayInstance >= 0)
         {
             envelope.setComponentID("echo_envelope");
@@ -4321,8 +4330,8 @@ public:
     juce::Slider* knobFor(const juce::String& id) const
     {
         for (const auto& tile : tiles)
-            for (const auto& name : { id, "cart2_" + id })
-                if (auto* slider = dynamic_cast<juce::Slider*>(tile->findChildWithID(name)))
+            for (int copy = 0; copy < rack::cartridgeCopies; ++copy)
+                if (auto* slider = dynamic_cast<juce::Slider*>(tile->findChildWithID(rack::copyPrefix(copy) + id)))
                     return slider;
         return nullptr;
     }
@@ -4449,6 +4458,8 @@ public:
 
     void resized() override
     {
+        leadTips.setBounds(getLocalBounds());
+        leadTips.toFront(false);
         const auto split = linkTile != nullptr;
         const auto count = static_cast<int>(split ? mainTiles.size() : !arranged.empty() ? arranged.size() : tiles.size());
         // Up to six columns, so most panels fit in two rows without scrolling; a long panel (Grain) gets up to eight,
@@ -4608,10 +4619,21 @@ public:
 private:
     enum class Phase { idle, opening, closing };
 
-    // The knobs in this window that a live route drives, with the colour of its source.
+    // A live route that reaches a knob in this window: which source and route slot it is, to pull it out again.
+    struct Lead { juce::Slider* knob; juce::Colour colour; size_t source; int slot; };
+
     std::vector<std::pair<juce::Slider*, juce::Colour>> routedKnobs() const
     {
         std::vector<std::pair<juce::Slider*, juce::Colour>> result;
+        for (const auto& lead : leads())
+            result.emplace_back(lead.knob, lead.colour);
+        return result;
+    }
+
+    // The knobs in this window that a live route drives, with the colour of its source.
+    std::vector<Lead> leads() const
+    {
+        std::vector<Lead> result;
         for (size_t s = 0; s < sourcePrefixes.size(); ++s)
         {
             const juce::String prefix(sourcePrefixes[s]);
@@ -4629,19 +4651,98 @@ private:
                 const auto t = juce::roundToInt(target->load());
                 if (t <= 0 || t >= static_cast<int>(modulationKnobs.size()))
                     continue;
-                // A route drives one copy of the effect; this window shows the other copy's knobs when it isn't that one.
-                const auto second = copy != nullptr && copy->load() >= .5f;
+                // A route drives one copy of the effect; this window shows the other copies' knobs when it isn't that one.
+                const auto routed = copy != nullptr ? juce::roundToInt(copy->load()) : 0;
                 if (auto* slider = knobFor(modulationKnobs[static_cast<size_t>(t)]);
-                    slider != nullptr && slider->getComponentID().startsWith("cart2_") == second)
-                    result.emplace_back(slider, juce::Colour(sourceColours[s]));
+                    slider != nullptr && rack::copyOfId(slider->getComponentID()) == routed)
+                    result.push_back({ slider, juce::Colour(sourceColours[s]), s, slot });
             }
         }
         return result;
     }
 
+    // Where a lead ends at its knob, in the window's own coordinates, when it is fully run out and in view.
+    std::optional<juce::Point<float>> leadEnd(const Lead& lead, std::map<juce::Slider*, int>& seen) const
+    {
+        const auto* tile = lead.knob->getParentComponent();
+        const auto* parameterTile = dynamic_cast<const ParameterTile*>(tile);
+        if (parameterTile == nullptr)
+            return std::nullopt;
+        auto knob = const_cast<ParameterTile*>(parameterTile)->knob();
+        if (knob.isEmpty())
+            return std::nullopt;
+        const auto end = getLocalPoint(tile, knob.getCentre() + juce::Point<float>(.94f, -.34f) * (knob.getWidth() * .5f + 8.f))
+                       + juce::Point<float>(0, 3.f * static_cast<float>(seen[lead.knob]++));
+        if (!view.getBounds().toFloat().contains(end))
+            return std::nullopt;
+        return end;
+    }
+
+    // Pulls a route's cable out: the route is left patched to nothing, as unplugging it in the rack does.
+    void pullOut(const Lead& lead)
+    {
+        if (auto* parameter = routes.getParameter(juce::String(sourcePrefixes[lead.source]) + "target_" + juce::String(lead.slot)))
+        {
+            parameter->beginChangeGesture();
+            parameter->setValueNotifyingHost(0.f);
+            parameter->endChangeGesture();
+        }
+    }
+
+    // Sits over the whole window but takes the mouse only on the tip of a lead: double-click, or right-click and
+    // Pull out, takes the cable out of its knob.
+    class LeadTips final : public juce::Component
+    {
+    public:
+        explicit LeadTips(CartridgeInspector& owner) : inspector(owner) { setComponentID("lead_tips"); }
+
+        bool hitTest(int x, int y) override { return tipAt({ static_cast<float>(x), static_cast<float>(y) }).has_value(); }
+
+        void mouseMove(const juce::MouseEvent& event) override
+        {
+            setMouseCursor(tipAt(event.position) ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        }
+
+        void mouseDoubleClick(const juce::MouseEvent& event) override
+        {
+            if (const auto lead = tipAt(event.position))
+                inspector.pullOut(*lead);
+        }
+
+        void mouseDown(const juce::MouseEvent& event) override
+        {
+            const auto lead = tipAt(event.position);
+            if (!lead || !event.mods.isPopupMenu())
+                return;
+            juce::PopupMenu menu;
+            menu.addItem(1, "Pull out");
+            menu.setLookAndFeel(&getLookAndFeel());
+            menu.showMenuAsync(juce::PopupMenu::Options().withMousePosition(),
+                [safe = juce::Component::SafePointer<LeadTips>(this), picked = *lead](int id)
+                {
+                    if (safe != nullptr && id == 1)
+                        safe->inspector.pullOut(picked);
+                });
+        }
+
+    private:
+        std::optional<Lead> tipAt(juce::Point<float> at) const
+        {
+            if (inspector.phase != Phase::idle || inspector.presence < .999f)
+                return std::nullopt;
+            std::map<juce::Slider*, int> seen;
+            for (const auto& lead : inspector.leads())
+                if (const auto end = inspector.leadEnd(lead, seen); end && end->getDistanceFrom(at) < 9.f)
+                    return lead;
+            return std::nullopt;
+        }
+
+        CartridgeInspector& inspector;
+    };
+
     static size_t moduleForPrefix(const juce::String& prefix)
     {
-        const auto local = prefix.startsWith("cart2_") ? prefix.substring(6) : prefix;
+        const auto local = rack::withoutCopyPrefix(prefix);
         for (size_t i = 0; i < modules.size(); ++i)
             if (local == juce::String(modules[i].prefix) + "_")
                 return i;
@@ -4757,6 +4858,7 @@ private:
     juce::AffineTransform motion;
     float dimming = 1.f, presence = 1.f;
     std::function<void()> onDismissed;
+    LeadTips leadTips { *this };
     juce::VBlankAttachment frames { this, [this] { tick(); } };
 };
 
@@ -7044,8 +7146,7 @@ public:
     {
         const auto socket = socketOf(knob);
         const auto onPlate = plate().contains(socket);
-        const auto inPanel = host.findPanelKnob && host.findPanelKnob(knob.getComponentID().startsWith("cart2_")
-                                 ? knob.getComponentID().substring(6) : knob.getComponentID()) == &knob;
+        const auto inPanel = host.findPanelKnob && host.findPanelKnob(rack::withoutCopyPrefix(knob.getComponentID())) == &knob;
         return inPanel ? onPlate : host.rackWindow().contains(socket) && !onPlate;
     }
 
@@ -7053,20 +7154,25 @@ public:
     {
         // A hand over a jack's tile or a plug shows they can be clicked and dragged.
         const auto jack = jackAt(event.position);
-        const auto over = jack.has_value() || plugAt(event.position).has_value();
+        const auto plug = plugAt(event.position);
+        const auto over = jack.has_value() || plug.has_value();
         setMouseCursor(over ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
         std::optional<juce::Point<float>> dock;
         for (const auto& cable : cables)
             if (cable.docked && !cable.offscreen && (cable.to.getDistanceFrom(event.position) < 10.f
                     ))
                 dock = cable.to;
-        if (std::exchange(hoveredJack, jack) != jack | std::exchange(hoveredDock, dock) != dock)
+        // The depth tag shows while a plug is hovered, so entering or leaving a plug must repaint: no repaint
+        // is guaranteed otherwise, and the tag would only show (or linger) when something else redraws the cables.
+        if (std::exchange(hoveredJack, jack) != jack | std::exchange(hoveredDock, dock) != dock
+            | std::exchange(hoveredPlug, plug) != plug)
             repaint();
     }
 
     void mouseExit(const juce::MouseEvent&) override
     {
-        if (std::exchange(hoveredJack, std::nullopt).has_value() | std::exchange(hoveredDock, std::nullopt).has_value())
+        if (std::exchange(hoveredJack, std::nullopt).has_value() | std::exchange(hoveredDock, std::nullopt).has_value()
+            | std::exchange(hoveredPlug, std::nullopt).has_value())
             repaint();
     }
 
@@ -7175,7 +7281,7 @@ public:
                 if (knobBounds(*knob) == target->second)
                 {
                     droppedKnob = knob;
-                    copy = knob->getComponentID().startsWith("cart2_") ? 1 : 0;
+                    copy = rack::copyOfId(knob->getComponentID());
                 }
             if (occupied(target->first, copy, *wasCarrying))
             {
@@ -7236,7 +7342,7 @@ public:
             const juce::Colour colour(colours[carrying->source]);
             for (int t = 1; t < static_cast<int>(targetKnobs.size()); ++t)
                 for (auto* knob : dropKnobs(targetKnobs[static_cast<size_t>(t)]))
-                    if (reachable(*knob) && !occupied(t, knob->getComponentID().startsWith("cart2_") ? 1 : 0, *carrying))
+                    if (reachable(*knob) && !occupied(t, rack::copyOfId(knob->getComponentID()), *carrying))
                     {
                         const auto under = hover && hover->first == t && hover->second == knobBounds(*knob);
                         paintInputSocket(g, socketOf(*knob), under ? 1.f : .45f, colour);
@@ -7303,11 +7409,11 @@ private:
         return p != nullptr ? juce::roundToInt(p->convertFrom0to1(p->getValue())) : 0;
     }
 
-    // Which copy of the effect (0 first, 1 second) the route drives.
+    // Which copy of the effect (0 first, 1 second, ...) the route drives.
     int copyOf(Key key) const
     {
         const auto* p = parameter(key, "copy");
-        return p != nullptr && p->getValue() >= .5f ? 1 : 0;
+        return p != nullptr ? juce::jlimit(0, rack::cartridgeCopies - 1, juce::roundToInt(p->convertFrom0to1(p->getValue()))) : 0;
     }
 
     float depth(Key key) const
@@ -7397,7 +7503,7 @@ public:
         if (instance < 0)
             return;
         const auto type = static_cast<size_t>(instance) % modules.size();
-        const auto copy = static_cast<size_t>(instance) >= modules.size() ? 1 : 0;
+        const auto copy = static_cast<int>(static_cast<size_t>(instance) / modules.size());
         const auto effect = juce::String(modules[type].prefix) + "_";
         for (size_t s = 0; s < sourceCount; ++s)
             for (size_t slot = 0; slot < routesPerSource; ++slot)
@@ -7465,8 +7571,8 @@ private:
     juce::Slider* choose(Key key, std::vector<juce::Slider*> knobs) const
     {
         // The route drives only the copy it was dropped on, so only that copy's knob can hold its plug.
-        const auto copy = copyOf(key) == 1;
-        std::erase_if(knobs, [copy](juce::Slider* knob) { return knob->getComponentID().startsWith("cart2_") != copy; });
+        const auto copy = copyOf(key);
+        std::erase_if(knobs, [copy](juce::Slider* knob) { return rack::copyOfId(knob->getComponentID()) != copy; });
         if (knobs.empty())
             return nullptr;
         auto& home = droppedOn[index(key)];
@@ -7858,7 +7964,7 @@ private:
             g.setColour(colour);
             g.fillEllipse(juce::Rectangle<float>(2.6f, 2.6f).withCentre(dot));
         }
-        if (plugAt(getMouseXYRelative().toFloat()) == cable.key)
+        if (hoveredPlug == cable.key)
         {
             // The depth on a small dark tag beside the plug, so it never prints over the card's own lettering.
             const auto text = (cable.amount > 0 ? "+" : "") + juce::String(juce::roundToInt(cable.amount)) + "%";
@@ -8093,6 +8199,7 @@ private:
     std::array<Rope, sourceCount * routesPerSource> ropes;
     std::optional<size_t> hoveredJack;
     std::optional<juce::Point<float>> hoveredDock;
+    std::optional<Key> hoveredPlug;
     mutable std::array<juce::Component::SafePointer<juce::Slider>, sourceCount * routesPerSource> droppedOn;
     std::optional<Key> carrying;
     std::optional<size_t> pressedJack;
@@ -8378,8 +8485,8 @@ public:
             std::vector<juce::Slider*> knobs;
             for (const auto& slot : slots)
                 if (slot->isVisible() && !slot->isLeaving() && slot->drawer != nullptr)
-                    for (const auto& name : { id, "cart2_" + id })
-                        if (auto* knob = dynamic_cast<juce::Slider*>(findById(*slot->drawer, name)))
+                    for (int copy = 0; copy < rack::cartridgeCopies; ++copy)
+                        if (auto* knob = dynamic_cast<juce::Slider*>(findById(*slot->drawer, rack::copyPrefix(copy) + id)))
                             knobs.push_back(knob);
             return knobs;
         };
@@ -8388,7 +8495,7 @@ public:
             // Effect names are single words, so the knob's id starts with its card's prefix: grain_voices on Grain.
             // Only the copy the route drives can take the plug: with that copy gone the cable rests by its jack.
             const auto effect = id.upToFirstOccurrenceOf("_", true, false);
-            const auto wanted = (copy == 1 ? "cart2_" : "") + effect + "controls";
+            const auto wanted = rack::copyPrefix(copy) + effect + "controls";
             for (const auto& slot : slots)
                 if (slot->isVisible() && !slot->isLeaving() && slot->drawer != nullptr)
                 {
@@ -8839,7 +8946,7 @@ private:
         }
         else
         {
-            notice.show("Rack is full", "Use up to two copies of each effect and up to " + juce::String(cartridgeSlots) + " slots.");
+            notice.show("Rack is full", "Each effect fits " + juce::String(rack::cartridgeCopies) + " times, and the rack holds " + juce::String(cartridgeSlots) + " cards.");
         }
     }
 
