@@ -1406,6 +1406,56 @@ void checkSecondCopyPatching()
           "The plug did not stay on the second VHS's Wear knob after scrolling away and back");
 }
 
+// A cable patched to one copy of an effect does not jump to the other copy when its card is removed: it rests by its
+// jack, as it does when the only copy leaves the rack.
+void checkRemovedCopyCable()
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto opened = openEditor(processor);
+    auto& editor = *opened;
+    click(editor, "next_preset");
+    check(presetName(editor) == "Initialize", "Could not reset the rack before the removed copy check");
+    for (const auto* id : { "vhs_cartridge", "vhs_cartridge" })
+    {
+        drag(editor, id, centre(editor, "add_slot"));
+        dispatch();
+    }
+    auto& cables = control<juce::Component>(editor, "patch_cables");
+    auto& knob = control<juce::Slider>(editor, "cart2_vhs_wear");
+    const auto point = editor.getLocalPoint(&knob, juce::Point<int>(knob.getWidth() / 2, (knob.getHeight() - 28) / 2));
+    dragWithin(cables, cables.getLocalPoint(&editor, centre(editor, "env_jack")).toFloat(), cables.getLocalPoint(&editor, point).toFloat());
+    check(value(processor, "env_target_1") == 23 && value(processor, "env_copy_1") == 1,
+          "Could not patch the second VHS's Wear knob");
+    click(editor, "eject_1");
+    for (int i = 0; i < 40; ++i)
+        dispatch();
+    check(find(editor, "cart2_vhs_wear") == nullptr && find(editor, "vhs_wear") != nullptr,
+          "Ejecting the second VHS removed the wrong card");
+    (void) editor.createComponentSnapshot(editor.getLocalBounds());
+    const auto controls = cables.getLocalPoint(&editor, centre(editor, "vhs_controls"));
+    const auto first = plugOf(editor, cables, "vhs_wear");
+    check(!cables.hitTest(controls.x, controls.y) && !cables.hitTest(juce::roundToInt(first.x), juce::roundToInt(first.y)),
+          "The cable of the removed VHS moved to the VHS left in the rack");
+    // The card took its cable with it: putting a second VHS back does not plug the old cable in again.
+    check(value(processor, "env_target_1") == 0, "Removing the second VHS left its cable patched");
+    drag(editor, "vhs_cartridge", centre(editor, "add_slot"));
+    dispatch();
+    check(find(editor, "cart2_vhs_wear") != nullptr && value(processor, "env_target_1") == 0,
+          "A cable plugged itself into the VHS put back in the rack");
+    // A route left over in a saved rack (older versions kept them) does not plug itself into a newly added copy.
+    click(editor, "eject_1");
+    for (int i = 0; i < 40; ++i)
+        dispatch();
+    set(processor, "env_target_1", 23);
+    set(processor, "env_copy_1", 1);
+    set(processor, "env_depth_1", 50);
+    drag(editor, "vhs_cartridge", centre(editor, "add_slot"));
+    dispatch();
+    check(find(editor, "cart2_vhs_wear") != nullptr && value(processor, "env_target_1") == 0,
+          "A leftover route plugged itself into the newly added VHS");
+}
+
 // A patched card scrolled out of the rack keeps its route; its plug leaves the reach of the mouse instead of
 // floating over whatever covers the place, and returns to the knob when the card scrolls back.
 void checkCablesWhileScrolling(int argc, char** argv)
@@ -2042,6 +2092,7 @@ int main(int argc, char** argv)
         stressVocoderPlaying();
         checkTunedPanelsOnScreen();
         checkSecondCopyPatching();
+        checkRemovedCopyCable();
         checkEnvelopeAndSequencer();
         checkModDrawer(argc, argv);
         checkVhsCard(argc, argv);

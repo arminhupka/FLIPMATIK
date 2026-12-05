@@ -4623,12 +4623,16 @@ private:
                 const auto* target = routes.getRawParameterValue(prefix + "target_" + suffix);
                 const auto* depth = routes.getRawParameterValue(prefix + "depth_" + suffix);
                 const auto* active = routes.getRawParameterValue(prefix + "active_" + suffix);
+                const auto* copy = routes.getRawParameterValue(prefix + "copy_" + suffix);
                 if (target == nullptr || depth == nullptr || depth->load() == 0 || (active != nullptr && active->load() < .5f))
                     continue;
                 const auto t = juce::roundToInt(target->load());
                 if (t <= 0 || t >= static_cast<int>(modulationKnobs.size()))
                     continue;
-                if (auto* slider = knobFor(modulationKnobs[static_cast<size_t>(t)]))
+                // A route drives one copy of the effect; this window shows the other copy's knobs when it isn't that one.
+                const auto second = copy != nullptr && copy->load() >= .5f;
+                if (auto* slider = knobFor(modulationKnobs[static_cast<size_t>(t)]);
+                    slider != nullptr && slider->getComponentID().startsWith("cart2_") == second)
                     result.emplace_back(slider, juce::Colour(sourceColours[s]));
             }
         }
@@ -6977,8 +6981,9 @@ public:
     {
         // Every knob in the rack for a parameter: both copies of an effect when two are seated.
         std::function<std::vector<juce::Slider*>(const juce::String& id)> findKnobs;
-        // Where a seated card keeps its key to the full controls, for knobs that live only in that panel.
-        std::function<std::optional<juce::Point<float>>(const juce::String& id)> findControlsKey;
+        // Where a seated card keeps its key to the full controls, for knobs that live only in that panel; copy picks
+        // the first (0) or second (1) copy of the effect.
+        std::function<std::optional<juce::Point<float>>(const juce::String& id, int copy)> findControlsKey;
         // The knob for a parameter in the open controls window, and that window's plate (empty when none is open).
         std::function<juce::Slider*(const juce::String& id)> findPanelKnob;
         std::function<juce::Rectangle<float>()> panelPlate;
@@ -7384,6 +7389,29 @@ private:
         wake();
     }
 
+public:
+    // Pulls out every cable going to one card (an instance: its effect and which copy of it), so a card that leaves
+    // the rack takes its cables with it and a card put in starts with none.
+    void unplug(int instance)
+    {
+        if (instance < 0)
+            return;
+        const auto type = static_cast<size_t>(instance) % modules.size();
+        const auto copy = static_cast<size_t>(instance) >= modules.size() ? 1 : 0;
+        const auto effect = juce::String(modules[type].prefix) + "_";
+        for (size_t s = 0; s < sourceCount; ++s)
+            for (size_t slot = 0; slot < routesPerSource; ++slot)
+            {
+                const Key key { s, slot };
+                const auto t = target(key);
+                if (t > 0 && t < static_cast<int>(targetKnobs.size()) && copyOf(key) == copy
+                    && juce::String(targetKnobs[static_cast<size_t>(t)]).startsWith(effect))
+                    disconnect(key);
+            }
+    }
+
+private:
+
     void disconnect(Key key)
     {
         write(parameter(key, "target"), 0.f);
@@ -7437,8 +7465,7 @@ private:
     juce::Slider* choose(Key key, std::vector<juce::Slider*> knobs) const
     {
         // The route drives only the copy it was dropped on, so only that copy's knob can hold its plug.
-        const auto* copyParameter = parameter(key, "copy");
-        const auto copy = copyParameter != nullptr && copyParameter->getValue() >= .5f;
+        const auto copy = copyOf(key) == 1;
         std::erase_if(knobs, [copy](juce::Slider* knob) { return knob->getComponentID().startsWith("cart2_") != copy; });
         if (knobs.empty())
             return nullptr;
@@ -7508,13 +7535,13 @@ private:
                     if (!window.contains(cable.to))
                         cable.offscreen = true;
                 }
-                else if (const auto key = host.findControlsKey ? host.findControlsKey(targetKnobs[static_cast<size_t>(cable.target)])
+                else if (const auto controls = host.findControlsKey ? host.findControlsKey(targetKnobs[static_cast<size_t>(cable.target)], copyOf(key))
                                                                : std::nullopt)
                 {
                     // The knob is on the card but only in its full controls: the plug goes into the card's key to
                     // that panel.
                     cable.docked = true;
-                    cable.to = *key;
+                    cable.to = *controls;
                     cable.offscreen = !host.rackWindow().contains(cable.to);
                     cable.stack = static_cast<int>(std::count_if(next.begin(), next.end(), [&cable](const Cable& other)
                         { return other.docked && other.to.getDistanceFrom(cable.to) < 1.f; }));
@@ -8334,16 +8361,17 @@ public:
                             knobs.push_back(knob);
             return knobs;
         };
-        host.findControlsKey = [this](const juce::String& id) -> std::optional<juce::Point<float>>
+        host.findControlsKey = [this](const juce::String& id, int copy) -> std::optional<juce::Point<float>>
         {
             // Effect names are single words, so the knob's id starts with its card's prefix: grain_voices on Grain.
+            // Only the copy the route drives can take the plug: with that copy gone the cable rests by its jack.
             const auto effect = id.upToFirstOccurrenceOf("_", true, false);
+            const auto wanted = (copy == 1 ? "cart2_" : "") + effect + "controls";
             for (const auto& slot : slots)
                 if (slot->isVisible() && !slot->isLeaving() && slot->drawer != nullptr)
                 {
                     const auto& key = slot->drawer->details;
-                    const auto& keyId = key.getComponentID();
-                    if (keyId == effect + "controls" || keyId == "cart2_" + effect + "controls")
+                    if (key.getComponentID() == wanted)
                         return getLocalArea(&key, key.getLocalBounds()).toFloat().getCentre();
                 }
             return std::nullopt;
@@ -8770,8 +8798,13 @@ private:
 
     void insertAt(int type, int position)
     {
+        const auto before = model.cartridges();
         if (model.insertCartridge(type, position))
         {
+            // A cable left over from an earlier copy of this card (an older version kept them) must not plug itself in.
+            if (const auto now = model.cartridges(); position < static_cast<int>(now.size()) && cables != nullptr
+                && std::find(before.begin(), before.end(), now[static_cast<size_t>(position)]) == before.end())
+                cables->unplug(now[static_cast<size_t>(position)]);
             animatePosition = position;
             refresh();
             if (position < static_cast<int>(slots.size()))
@@ -8911,7 +8944,11 @@ private:
                     // The slot plays its way out first, its sound fading with it; eject only if the rack hasn't changed
                     // meanwhile, and otherwise bring the sound back.
                     if (instance >= 0)
+                    {
                         model.fadeOutCartridge(instance, true);
+                        if (cables != nullptr)
+                            cables->unplug(instance);
+                    }
                     // Captures the model itself, not this surface: the completion may run from the slot's destructor.
                     // Cartridges are found by instance, since an earlier eject may have shifted their positions.
                     safe->remove([&rackModel = model, index, instance, revision = model.rackRevision()]
