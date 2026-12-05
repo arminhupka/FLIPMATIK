@@ -126,6 +126,12 @@ if(DEFINED PS_LICENSE_BASE_URL)
   target_compile_definitions(FLIPMATIK PRIVATE PS_LICENSE_BASE_URL="${PS_LICENSE_BASE_URL}")
   message(STATUS "license: base url = ${PS_LICENSE_BASE_URL}")
 endif()
+# Every build gets the Producersources secret, on Mac and Windows, test builds included: build/windows-x64 and
+# build/test as much as the release folders. A secret given with -D or through the PS_LICENSE_SECRET environment
+# variable (the release presets pass it on) wins over this default.
+if(NOT PS_LICENSE_SECRET)
+  set(PS_LICENSE_SECRET "flip-ps-ps-matik-1990" CACHE STRING "Producersources licence secret" FORCE)
+endif()
 if(DEFINED PS_LICENSE_SECRET)
   target_compile_definitions(FLIPMATIK PRIVATE PS_LICENSE_SECRET="${PS_LICENSE_SECRET}")
   message(STATUS "license: legacy-fallback secret set")
