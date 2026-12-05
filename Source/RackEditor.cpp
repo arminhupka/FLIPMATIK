@@ -8119,6 +8119,27 @@ juce::Component* findById(juce::Component& root, const juce::String& id)
     return nullptr;
 }
 
+// The Producersources badge left of the logo (header() draws it): a click opens the maker's site.
+class MakerLink final : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    MakerLink()
+    {
+        setComponentID("maker_link");
+        setTitle("Producersources: open producersources.com");
+        setTooltip("producersources.com");
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    }
+
+    void place(Area header) { setBounds(retro::makerBadgeBounds(header)); }
+
+    void mouseUp(const juce::MouseEvent& event) override
+    {
+        if (event.mouseWasClicked() && getLocalBounds().contains(event.getPosition()))
+            juce::URL("https://producersources.com/").launchInDefaultBrowser();
+    }
+};
+
 // The header's logo: FLIPMATIK on a split-flap display. Every so often, and whenever it is clicked, every flap runs
 // through a few random characters and settles back on its letter, one after another from left to right like a
 // departures board.
@@ -8269,6 +8290,7 @@ public:
         generate.setComponentID("generate");
         options.setComponentID("options");
         addAndMakeVisible(badge);
+        addAndMakeVisible(maker);
         for (auto* button : { &previous, &next, &preset, &generate, &options })
             addAndMakeVisible(*button);
         previous.onClick = [this] { stepPreset(-1); };
@@ -8490,6 +8512,7 @@ public:
         if (std::exchange(laidOutWidth, getWidth()) != getWidth())
             background.clear();
         badge.place(getLocalBounds().removeFromTop(headerHeight));
+        maker.place(getLocalBounds().removeFromTop(headerHeight));
         auto header = getLocalBounds().removeFromTop(headerHeight).reduced(19, 5);
         options.setBounds(header.removeFromRight(40));
         header.removeFromRight(10);
@@ -9520,6 +9543,7 @@ private:
     BypassKey bypassKey;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment;
     HeaderBadge badge;
+    MakerLink maker;
     RackTray rack;
     juce::Viewport viewport;
     RackEdgeShade edgeShade { viewport };

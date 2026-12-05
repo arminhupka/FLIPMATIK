@@ -1406,6 +1406,21 @@ void checkSecondCopyPatching()
           "The plug did not stay on the second VHS's Wear knob after scrolling away and back");
 }
 
+// The Producersources badge sits left of the FLIPMATIK logo, clear of it, and takes clicks (they open the maker's site).
+void checkMakerBadge()
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    const auto opened = openEditor(*owner);
+    auto& editor = *opened;
+    auto& maker = control<juce::Component>(editor, "maker_link");
+    auto& logo = control<juce::Component>(editor, "header_badge");
+    check(maker.isVisible() && !maker.getBounds().isEmpty() && maker.getRight() < logo.getX() + 4,
+          "The Producersources badge is not left of the FLIPMATIK logo");
+    const auto middle = maker.getBounds().getCentre();
+    auto* hit = maker.getParentComponent()->getComponentAt(middle);
+    check(hit == &maker, ("The Producersources badge does not take clicks (" + (hit != nullptr ? hit->getComponentID() + " " + hit->getName() : juce::String("nothing")) + ")").toRawUTF8());
+}
+
 // A cable patched to one copy of an effect does not jump to the other copy when its card is removed: it rests by its
 // jack, as it does when the only copy leaves the rack.
 void checkRemovedCopyCable()
@@ -2093,6 +2108,7 @@ int main(int argc, char** argv)
         checkTunedPanelsOnScreen();
         checkSecondCopyPatching();
         checkRemovedCopyCable();
+        checkMakerBadge();
         checkEnvelopeAndSequencer();
         checkModDrawer(argc, argv);
         checkVhsCard(argc, argv);

@@ -935,7 +935,48 @@ void deck(juce::Graphics& g, Area area)
 
 namespace
 {
-// The FLIPMATIK split-flap display in the header's left corner, sized from the header's height: a bezel with a
+// The Producersources mark: seven rounded bars standing in a red square, as left, top and bottom of each bar in
+// fractions of the square (from the brand artwork).
+constexpr std::array<std::array<float, 3>, 7> makerBars { {
+    { .163f, .457f, .745f }, { .262f, .529f, .767f }, { .360f, .359f, .810f }, { .459f, .181f, .781f },
+    { .562f, .359f, .810f }, { .660f, .529f, .767f }, { .758f, .457f, .745f } } };
+
+// The maker's enamel badge in the header's left corner, left of the FLIPMATIK display.
+AreaF makerBadgeArea(Area area)
+{
+    const auto bounds = area.toFloat();
+    const auto size = juce::jmin(26.f, bounds.getHeight() - 14.f);
+    return { bounds.getX() + 12.f, bounds.getCentreY() - size * .5f, size * 1.14f, size };
+}
+
+void makerBadge(juce::Graphics& g, Area area)
+{
+    const auto badge = makerBadgeArea(area);
+    const auto corner = badge.getHeight() * .2f;
+    // Pressed into the panel: a soft shadow under it, then the enamel with a darker rim and lamp light from above.
+    g.setColour(Colours::black.withAlpha(.55f));
+    g.fillRoundedRectangle(badge.translated(0, 1.5f).expanded(.5f), corner);
+    verticalFill(g, badge, Colour(0xffe8433b), Colour(0xffb8241f));
+    g.fillRoundedRectangle(badge, corner);
+    g.setGradientFill(ColourGradient(Colours::white.withAlpha(.28f), 0, badge.getY(),
+                                     Colours::white.withAlpha(0.f), 0, badge.getCentreY(), false));
+    g.fillRoundedRectangle(badge.reduced(1.f).withHeight(badge.getHeight() * .5f), corner * .8f);
+    g.setColour(Colour(0xff6e1210).withAlpha(.8f));
+    g.drawRoundedRectangle(badge.reduced(.5f), corner, 1.f);
+
+    const auto barWidth = badge.getWidth() * .083f;
+    for (const auto& bar : makerBars)
+    {
+        const AreaF face(badge.getX() + badge.getWidth() * bar[0], badge.getY() + badge.getHeight() * bar[1], barWidth,
+                         badge.getHeight() * (bar[2] - bar[1]));
+        g.setColour(Colour(0xff7a1412).withAlpha(.55f));
+        g.fillRoundedRectangle(face.translated(0, .6f), barWidth * .5f);
+        g.setColour(Colour(0xfffbf6ee));
+        g.fillRoundedRectangle(face, barWidth * .5f);
+    }
+}
+
+// The FLIPMATIK split-flap display right of the maker's badge, sized from the header's height: a bezel with a
 // screw at each end around a dark window holding one flap unit per letter.
 struct FlapLayout
 {
@@ -953,7 +994,7 @@ FlapLayout flapLayout(Area area)
     const auto flapWidth = 5.2f * u, flapHeight = 7.8f * u, gap = .45f * u;
     const auto count = static_cast<float>(logoWord.size());
     const auto windowWidth = count * flapWidth + (count - 1.f) * gap + 1.2f * u;
-    layout.device = { bounds.getX() + 12.f, bounds.getCentreY() - height * .5f, windowWidth + 3.2f * u, height };
+    layout.device = { makerBadgeArea(area).getRight() + 12.f, bounds.getCentreY() - height * .5f, windowWidth + 3.2f * u, height };
     layout.window = layout.device.reduced(1.6f * u, 1.2f * u);
     for (size_t i = 0; i < layout.flaps.size(); ++i)
         layout.flaps[i] = { layout.window.getX() + .6f * u + static_cast<float>(i) * (flapWidth + gap),
@@ -1085,6 +1126,12 @@ void header(juce::Graphics& g, Area area)
     g.setColour(Colours::black);
     g.drawHorizontalLine(area.getBottom() - 1, bounds.getX(), bounds.getRight());
 
+    makerBadge(g, area);
+}
+
+Area makerBadgeBounds(Area area)
+{
+    return makerBadgeArea(area).getSmallestIntegerContainer();
 }
 
 Area headerBadgeArea(Area area)

@@ -65,6 +65,8 @@ struct BadgeState
 
 // The part of the header the badge (with its glow) covers, and the badge itself drawn over header().
 Area headerBadgeArea(Area);
+// The Producersources badge left of the logo, drawn by header() in the same header area.
+Area makerBadgeBounds(Area);
 void headerBadge(juce::Graphics&, Area, const BadgeState&);
 void rackFrame(juce::Graphics&, Area);
 void shelf(juce::Graphics&, Area);
