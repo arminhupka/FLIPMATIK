@@ -5,6 +5,8 @@
 #include "RetroArt.h"
 #include "Modulation.h"
 #include "TimeStretch.h"
+#include "Tonewheel.h"
+#include "Slurry.h"
 
 #include <algorithm>
 #include <cmath>
@@ -152,7 +154,10 @@ constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "grain_tone_lowpass", "grain_tone_highpass", "spectral_amount", "spectral_tone", "spectral_mix",
     "convolution_width", "convolution_mix", "resonator_decay", "resonator_tone", "resonator_mix", "vocoder_formant",
     "vocoder_mix", "convolution_dry", "pitch_semitones", "pitch_formant", "pitch_mix",
-    "distortion_drive", "distortion_tone", "distortion_mix", "delay_feedback_right" };
+    "distortion_drive", "distortion_tone", "distortion_mix",
+    "tonewheel_low_gain", "tonewheel_mid1_gain", "tonewheel_mid2_gain", "tonewheel_high_gain",
+    "tonewheel_mid1_freq", "tonewheel_mid2_freq", "slurry_cutoff", "slurry_resonance", "slurry_drive",
+    "delay_feedback_right" };
 
 // The modulation sources in the order of their jacks: parameter prefix and cable colour.
 constexpr std::array<const char*, 9> sourcePrefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_",
@@ -976,6 +981,8 @@ public:
             case 14: // Vocoder
             case 15: // Pitch
             case 16: // Destructor
+            case 17: // Tonewheel
+            case 18: // Slurry
                 return cream;
             default:
                 return metalInk;
@@ -1598,7 +1605,9 @@ constexpr std::array<FeatureKnobs, editorModuleCount> featured {{
     {{ "decay", "tone", "width", "mix" }},
     {{ "formant", "response", "sibilance", "mix" }},
     {{ "semitones", "formant", "fine", "mix" }},
-    {{ "drive", "tone", "level", "mix" }}
+    {{ "drive", "tone", "level", "mix" }},
+    {{ "low_gain", "mid1_gain", "mid2_gain", "high_gain" }},
+    {{ "cutoff", "resonance", "drive", "mix" }}
 }};
 
 juce::String controlName(juce::RangedAudioParameter& parameter, const juce::String& prefix)
@@ -2647,7 +2656,7 @@ public:
                 : prefix.endsWith("vhs_") ? "speed" : prefix.endsWith("grain_") ? "scale" : prefix.endsWith("spectral_") ? "mode"
                 : prefix.endsWith("convolution_") ? "ir" : prefix.endsWith("resonator_") ? "chord"
                 : prefix.endsWith("vocoder_") ? "carrier" : prefix.endsWith("pitch_") ? "formant_mode"
-                : prefix.endsWith("distortion_") ? "mode"
+                : prefix.endsWith("distortion_") ? "mode" : prefix.endsWith("slurry_") ? "type"
                 : prefix.endsWith("chorus_") ? "stereo" : prefix.endsWith("tape_") ? "noise_type" : nullptr;
             if (quickParameter != nullptr)
             {
@@ -3035,7 +3044,8 @@ public:
         {
             drawer->power.setBounds(Area(16, 16).withCentre({ 16, ejectKey.getCentreY() }));
             drawer->details.setBounds(ejectKey.translated(-23, 0));
-            drawer->randomise.setBounds(ejectKey.translated(-46, 0));
+            // The dice sits beside the power lamp, on the left, where the dock bar has room.
+            drawer->randomise.setBounds(Area(30, ejectKey.getY(), ejectKey.getWidth(), ejectKey.getHeight()));
         }
         drawerWindow.setBounds(4, slotHeight - drawerOverlap, getWidth() - 8, drawerHeight);
         placeDrawer();
@@ -3991,6 +4001,126 @@ private:
     bool linked = true;
 };
 
+// The frequency response of the Tonewheel or Slurry card, drawn from its knobs as they turn: the gain at each pitch
+// from 20 Hz to 20 kHz, so the curve is the sound's change, not a guess.
+class ResponseScreen final : public juce::Component
+{
+public:
+    ResponseScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix, bool equaliser)
+        : eq(equaliser), active(state.getRawParameterValue(prefix + "active"))
+    {
+        for (const auto* id : eq ? std::vector<const char*> { "low_freq", "low_gain", "mid1_freq", "mid1_gain", "mid1_q", "mid2_freq",
+                                                              "mid2_gain", "mid2_q", "high_freq", "high_gain" }
+                                 : std::vector<const char*> { "type", "cutoff", "resonance" })
+            values.push_back(state.getRawParameterValue(prefix + id));
+        setComponentID(prefix + "response");
+        setTitle(eq ? "Frequency response of the Tonewheel card" : "Frequency response of the Slurry card");
+        setInterceptsMouseClicks(false, false);
+    }
+
+    // Redraws when a knob has moved.
+    void update()
+    {
+        auto signature = active->load(std::memory_order_relaxed) * 7.f;
+        for (const auto* value : values)
+            signature = signature * 1.37f + value->load(std::memory_order_relaxed);
+        if (std::exchange(last, signature) != signature)
+            repaint();
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        const auto graph = tunedScreenWell(g, area, eq ? juce::Colour(0xff150d07) : juce::Colour(0xff0b1507))
+                               .withTrimmedTop(-8).withTrimmedBottom(0).reduced(10, 4);
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        const auto ink = eq ? juce::Colour(0xffffb347) : juce::Colour(0xffb6e04a);
+        const auto lowest = eq ? -18.f : -42.f, highest = eq ? 18.f : 18.f;
+        const auto xOf = [&](double hertz)
+        {
+            return graph.getX() + graph.getWidth() * static_cast<float>(std::log2(hertz / 20.0) / std::log2(1000.0));
+        };
+        const auto yOf = [&](double decibels)
+        {
+            const auto u = juce::jlimit(0.f, 1.f, (static_cast<float>(decibels) - lowest) / (highest - lowest));
+            return graph.getBottom() - graph.getHeight() * u;
+        };
+        g.setFont(readoutFont(9.f));
+        for (const auto hertz : { 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0 })
+        {
+            const auto major = hertz == 100.0 || hertz == 1000.0 || hertz == 10000.0;
+            g.setColour(ink.withAlpha(major ? .22f : .1f));
+            g.drawVerticalLine(juce::roundToInt(xOf(hertz)), graph.getY(), graph.getBottom());
+            if (major)
+            {
+                g.setColour(ink.withAlpha(.6f));
+                g.drawText(hertz >= 1000 ? juce::String(juce::roundToInt(static_cast<float>(hertz / 1000))) + "k"
+                                         : juce::String(juce::roundToInt(static_cast<float>(hertz))),
+                           juce::Rectangle<float>(34.f, 10.f).withCentre({ xOf(hertz) + 1.f, graph.getBottom() - 5.f }),
+                           juce::Justification::centred);
+            }
+        }
+        for (const auto decibels : eq ? std::vector<float> { -12.f, -6.f, 0.f, 6.f, 12.f } : std::vector<float> { -36.f, -24.f, -12.f, 0.f })
+        {
+            g.setColour(ink.withAlpha(decibels == 0.f ? .4f : .12f));
+            g.drawHorizontalLine(juce::roundToInt(yOf(decibels)), graph.getX(), graph.getRight());
+            g.setColour(ink.withAlpha(.55f));
+            g.drawText(juce::String(juce::roundToInt(decibels)), juce::Rectangle<float>(26.f, 10.f).withPosition(graph.getX() + 1.f, yOf(decibels) - 10.f),
+                       juce::Justification::centredLeft);
+        }
+
+        const auto plain = [this](size_t i) { return values[i]->load(std::memory_order_relaxed); };
+        juce::Path line;
+        constexpr int steps = 160;
+        for (int i = 0; i <= steps; ++i)
+        {
+            const auto hertz = 20.0 * std::pow(1000.0, static_cast<double>(i) / steps);
+            double decibels;
+            if (eq)
+            {
+                TonewheelControls c;
+                c.lowHz = plain(0);  c.lowGainDb = plain(1);
+                c.mid1Hz = plain(2); c.mid1GainDb = plain(3); c.mid1Q = plain(4);
+                c.mid2Hz = plain(5); c.mid2GainDb = plain(6); c.mid2Q = plain(7);
+                c.highHz = plain(8); c.highGainDb = plain(9);
+                decibels = Tonewheel::responseDb(c, hertz);
+            }
+            else
+            {
+                SlurryControls c;
+                c.type = juce::roundToInt(plain(0));
+                c.cutoffHz = plain(1);
+                c.resonance = plain(2) * .01f;
+                decibels = Slurry::responseDb(c, hertz);
+            }
+            const juce::Point<float> p(xOf(hertz), yOf(decibels));
+            i == 0 ? line.startNewSubPath(p) : line.lineTo(p);
+        }
+        auto fill = line;
+        fill.lineTo(graph.getRight(), yOf(0));
+        fill.lineTo(graph.getX(), yOf(0));
+        fill.closeSubPath();
+        const auto alpha = on ? 1.f : .35f;
+        g.saveState();
+        g.reduceClipRegion(graph.expanded(2, 4).toNearestInt());
+        g.setColour(ink.withAlpha(.16f * alpha));
+        if (eq)
+            g.fillPath(fill);
+        g.setColour(ink.withAlpha(.3f * alpha));
+        g.strokePath(line, juce::PathStrokeType(4.f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour(ink.withAlpha(.95f * alpha));
+        g.strokePath(line, juce::PathStrokeType(1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.restoreState();
+        retro::crtGlass(g, area, 5);
+    }
+
+private:
+    const bool eq;
+    const std::atomic<float>* active;
+    std::vector<const std::atomic<float>*> values;
+    float last = -1.f;
+};
+
 class CartridgeInspector final : public juce::Component
 {
 public:
@@ -4045,6 +4175,34 @@ public:
         }
         if (delayInstance >= 0)
             arrangeSides(state, prefix);
+        if (!global && (type == 17 || type == 18))
+        {
+            response = std::make_unique<ResponseScreen>(state, prefix, type == 17);
+            addAndMakeVisible(*response);
+            // The Tonewheel runs one column per band; the Slurry's five controls run in one row.
+            const auto find = [&](const char* id) -> ParameterTile*
+            {
+                for (auto& tile : tiles)
+                    if (tile->parameterId() == prefix + id)
+                        return tile.get();
+                return nullptr;
+            };
+            if (type == 17)
+            {
+                // One column per band, low to high: Gain over Freq over Q, with Output closing the top row.
+                customColumns = 5;
+                arranged = { find("low_gain"), find("mid1_gain"), find("mid2_gain"), find("high_gain"), find("output"),
+                             find("low_freq"), find("mid1_freq"), find("mid2_freq"), find("high_freq"), nullptr,
+                             nullptr, find("mid1_q"), find("mid2_q"), nullptr, nullptr };
+            }
+            else
+            {
+                customColumns = 5;
+                arranged = { find("type"), find("cutoff"), find("resonance"), find("drive"), find("mix") };
+            }
+            if (std::count(arranged.begin(), arranged.end(), nullptr) > (type == 17 ? 5 : 0))
+                arranged.clear(), customColumns = 0;
+        }
     }
 
     void paint(juce::Graphics& g) override
@@ -4292,20 +4450,23 @@ public:
     void resized() override
     {
         const auto split = linkTile != nullptr;
-        const auto count = static_cast<int>(split ? mainTiles.size() : tiles.size());
+        const auto count = static_cast<int>(split ? mainTiles.size() : !arranged.empty() ? arranged.size() : tiles.size());
         // Up to six columns, so most panels fit in two rows without scrolling; a long panel (Grain) gets up to eight,
-        // on a wider plate.
-        const auto columns = count > 18 ? juce::jlimit(6, 8, (count + 2) / 3) : juce::jlimit(3, 6, (count + 1) / 2);
+        // on a wider plate. A card with a layout of its own (Tonewheel, Slurry) keeps it.
+        const auto columns = !arranged.empty() ? customColumns
+                           : count > 18 ? juce::jlimit(6, 8, (count + 2) / 3) : juce::jlimit(3, 6, (count + 1) / 2);
         const auto rows = (count + columns - 1) / columns;
-        constexpr int rowHeight = 108, rowSpacing = 15;
+        // Three rows (Tonewheel) sit a little closer so the panel still fits without scrolling.
+        const auto dense = arranged.size() > 10;
+        const int rowHeight = dense ? 92 : 108, rowSpacing = dense ? 8 : 15;
         // The two sides' blocks: a title row, then two rows of controls (see arrangeSides).
-        constexpr int sidesHeight = 24 + 2 * rowHeight + 4 + 4;
+        const int sidesHeight = 24 + 2 * rowHeight + 4 + 4;
         const auto gridHeight = (split ? sidesHeight + rowSpacing : 0) + rows * rowHeight + juce::jmax(0, rows - 1) * rowSpacing;
         plateArt.clear();
         const auto room = getLocalBounds().reduced(17, 11);
         // The plate keeps its proportions for short panels and grows taller, up to the room it has, for long ones.
         const auto plateWidth = juce::jmin(room.getWidth(), 640 + 105 * juce::jmax(0, columns - 6));
-        const auto extras = (delayInstance >= 0 ? 60 : 0) + (stretchInstance >= 0 ? 84 : 0);
+        const auto extras = (delayInstance >= 0 ? 60 : 0) + (stretchInstance >= 0 ? 84 : 0) + (response != nullptr ? responseHeight(dense) : 0);
         const auto needed = 16 + 64 + 4 + extras + 8 + gridHeight + 5 + 21;
         plate = art.fitInspector(room.withSizeKeepingCentre(plateWidth, juce::jmin(369, room.getHeight())), type);
         if (needed > plate.getHeight())
@@ -4329,6 +4490,8 @@ public:
             envelope.setBounds(area.removeFromTop(96).reduced(4, 3));
         if (stretchInstance >= 0)
             map.setBounds(area.removeFromTop(84).reduced(4, 3));
+        if (response != nullptr)
+            response->setBounds(area.removeFromTop(responseHeight(dense)).reduced(4, 3));
         area.removeFromTop(wellRim);
         // A scrolling window also keeps clear of the trim along the plate's bottom edge.
         if (gridHeight >= area.getHeight())
@@ -4347,7 +4510,7 @@ public:
             const auto blockWidth = (width - linkWidth - 2 * gap) / 2;
             const auto leftArea = juce::Rectangle<int>(0, 0, blockWidth, sidesHeight);
             const auto rightArea = juce::Rectangle<int>(width - blockWidth, 0, blockWidth, sidesHeight);
-            const auto place = [](const std::array<ParameterTile*, 4>& block, juce::Rectangle<int> area)
+            const auto place = [rowHeight](const std::array<ParameterTile*, 4>& block, juce::Rectangle<int> area)
             {
                 const auto inner = area.reduced(6, 0).withTrimmedTop(24);
                 for (size_t k = 0; k < block.size(); ++k)
@@ -4370,9 +4533,11 @@ public:
             showLinked();
             top = sidesHeight + rowSpacing;
         }
-        const auto& laid = split ? mainTiles : plainTiles();
+        const auto laid = split ? mainTiles : !arranged.empty() ? arranged : plainTiles();
         for (size_t i = 0; i < laid.size(); ++i)
         {
+            if (laid[i] == nullptr)
+                continue;
             const auto index = static_cast<int>(i);
             const auto column = index % columns;
             const auto left = grid.getWidth() * column / columns;
@@ -4381,6 +4546,8 @@ public:
                                right - left - 6, rowHeight);
         }
     }
+
+    static int responseHeight(bool dense) { return dense ? 90 : 118; }
 
     // Every tile, for a panel that has no blocks of its own.
     std::vector<ParameterTile*> plainTiles() const
@@ -4428,6 +4595,8 @@ public:
         }
         if (stretchInstance >= 0)
             map.update(model.stretchPreview(stretchInstance));
+        if (response != nullptr)
+            response->update();
         if (active != nullptr)
         {
             const auto newState = active->load(std::memory_order_relaxed) >= .5f;
@@ -4563,6 +4732,9 @@ private:
     bool engaged = false;
     Area plate, captionArea, lampArea, source;
     EchoEnvelope envelope;
+    std::unique_ptr<ResponseScreen> response;
+    std::vector<ParameterTile*> arranged;
+    int customColumns = 0;
     StretchMap map { false };
     PaintCache plateArt;
     juce::Component grid;
@@ -4727,6 +4899,55 @@ public:
         inner.removeFromLeft(5);
         g.setFont(font(11.5f, true));
         g.drawText(stopped ? "START" : "STOP", inner, juce::Justification::centredLeft);
+    }
+};
+
+// The Bypass key: a latching key with an amber lamp beside the Tape Stop key. Pressed, the effects step aside for the
+// dry signal (a short crossfade, not the tape slowing down).
+class BypassKey final : public juce::Button
+{
+public:
+    BypassKey() : juce::Button("Bypass")
+    {
+        setComponentID("bypass");
+        setClickingTogglesState(true);
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        setMouseClickGrabsKeyboardFocus(false);
+    }
+
+    void paintButton(juce::Graphics& g, bool over, bool down) override
+    {
+        const auto engaged = getToggleState();
+        auto area = getLocalBounds().toFloat().reduced(1.f);
+        const auto sink = engaged || down ? 1.5f : 0.f;
+        g.setColour(juce::Colours::black.withAlpha(.55f));
+        g.fillRoundedRectangle(area.translated(0, 2.f), 5);
+        area = area.withTrimmedBottom(2.f).translated(0, sink);
+        juce::ColourGradient face(juce::Colour(over ? 0xff4a4e53 : 0xff3d4146), 0, area.getY(),
+                                  juce::Colour(0xff1b1d20), 0, area.getBottom(), false);
+        g.setGradientFill(face);
+        g.fillRoundedRectangle(area, 5);
+        g.setColour(juce::Colours::white.withAlpha(engaged ? .06f : .16f));
+        g.drawHorizontalLine(juce::roundToInt(area.getY() + 1), area.getX() + 4, area.getRight() - 4);
+        g.setColour(juce::Colours::black.withAlpha(.8f));
+        g.drawRoundedRectangle(area, 5, 1);
+
+        auto inner = area.reduced(8, 5);
+        const auto lamp = inner.removeFromLeft(9).withSizeKeepingCentre(9, 9);
+        const juce::Colour amber(0xffffb347);
+        if (engaged)
+        {
+            g.setColour(amber.withAlpha(.3f));
+            g.fillEllipse(lamp.expanded(3));
+        }
+        g.setColour(engaged ? amber : juce::Colour(0xff40301b));
+        g.fillEllipse(lamp);
+        g.setColour(juce::Colours::white.withAlpha(engaged ? .6f : .15f));
+        g.fillEllipse(lamp.withSizeKeepingCentre(3, 3).translated(-1, -1.5f));
+        inner.removeFromLeft(6);
+        g.setFont(font(11.5f, true));
+        g.setColour(cream.withAlpha(engaged ? .95f : .8f));
+        g.drawText("BYPASS", inner, juce::Justification::centredLeft);
     }
 };
 
@@ -8032,6 +8253,9 @@ public:
         stopKey.setTitle("Tape Stop");
         addAndMakeVisible(stopKey);
         stopAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(state, "transport_stop", stopKey);
+        bypassKey.setTitle("Bypass the effects");
+        addAndMakeVisible(bypassKey);
+        bypassAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(state, "global_bypass", bypassKey);
 
         addAndMakeVisible(chain);
         chain.onSelect = [this](int position) { showSlot(position); };
@@ -8242,6 +8466,8 @@ public:
         options.setBounds(header.removeFromRight(40));
         header.removeFromRight(10);
         stopKey.setBounds(header.removeFromRight(72).reduced(0, 3));
+        header.removeFromRight(8);
+        bypassKey.setBounds(header.removeFromRight(86).reduced(0, 3));
         header.removeFromRight(18);
         generate.setBounds(header.removeFromRight(115));
         // The preset browser sits centred in the gap between the wordmark and Generate.
@@ -9254,6 +9480,8 @@ private:
     juce::TextButton preset, generate { "Generate" }, options { juce::String::fromUTF8("•••") };
     TransportKey stopKey;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> stopAttachment;
+    BypassKey bypassKey;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment;
     HeaderBadge badge;
     RackTray rack;
     juce::Viewport viewport;

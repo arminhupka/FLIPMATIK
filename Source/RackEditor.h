@@ -16,7 +16,7 @@
 
 namespace rack
 {
-inline constexpr size_t editorModuleCount = 17;
+inline constexpr size_t editorModuleCount = 19;
 inline constexpr int cartridgeSlots = 30;
 
 // Whether the plug-in opens with its sign-in window. The window now shows for as long as the licence is not active,

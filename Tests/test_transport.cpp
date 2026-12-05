@@ -7,6 +7,8 @@
 #include "Vocoder.h"
 #include "PitchShifter.h"
 #include "Destructor.h"
+#include "Tonewheel.h"
+#include "Slurry.h"
 #include "TimeStretch.h"
 
 #include <cmath>
@@ -960,6 +962,150 @@ void verifyDestructor()
             throw std::runtime_error("The Destructor aliased: " + std::to_string(between) + " Hz");
 }
 
+std::vector<float> sineWave(double hertz, double seconds = 1.0, float level = .3f)
+{
+    std::vector<float> wave(static_cast<size_t>(sampleRate * seconds));
+    for (size_t i = 0; i < wave.size(); ++i)
+        wave[i] = level * static_cast<float>(std::sin(2 * juce::MathConstants<double>::pi * hertz * static_cast<double>(i) / sampleRate));
+    return wave;
+}
+
+double decibelsBetween(const std::vector<float>& output, const std::vector<float>& input, double hertz)
+{
+    const auto from = static_cast<size_t>(sampleRate * .5);
+    return 20 * std::log10(strength(output, from, output.size(), hertz) / strength(input, from, input.size(), hertz));
+}
+
+// The Tonewheel boosts and cuts the band it is set to and leaves the rest; at flat gains it is transparent.
+void verifyTonewheel()
+{
+    const auto fail = [](const char* what) { throw std::runtime_error(std::string("Tonewheel: ") + what); };
+    const auto one = sineWave(1000), low = sineWave(60), high = sineWave(8000);
+    rack::TonewheelControls flat;
+    if (std::abs(decibelsBetween(play<rack::Tonewheel>(flat, one), one, 1000)) > .1)
+        fail("flat gains changed the level");
+
+    rack::TonewheelControls boost;
+    boost.mid1GainDb = 12;
+    boost.mid1Hz = 1000;
+    const auto lifted = decibelsBetween(play<rack::Tonewheel>(boost, one), one, 1000);
+    if (lifted < 11 || lifted > 13)
+        fail("a +12 dB peak did not lift its centre by 12 dB");
+    if (std::abs(decibelsBetween(play<rack::Tonewheel>(boost, low), low, 60)) > 1)
+        fail("a mid peak moved the lows");
+
+    rack::TonewheelControls shelf;
+    shelf.lowGainDb = 12;
+    shelf.lowHz = 120;
+    if (decibelsBetween(play<rack::Tonewheel>(shelf, low), low, 60) < 10)
+        fail("the low shelf did not lift 60 Hz");
+    if (std::abs(decibelsBetween(play<rack::Tonewheel>(shelf, high), high, 8000)) > 1)
+        fail("the low shelf moved 8 kHz");
+
+    rack::TonewheelControls cut;
+    cut.highGainDb = -12;
+    cut.highHz = 4000;
+    if (decibelsBetween(play<rack::Tonewheel>(cut, high), high, 8000) > -10)
+        fail("the high shelf did not cut 8 kHz");
+
+    // The curve the editor draws is the curve the filter has.
+    rack::TonewheelControls curve;
+    curve.lowGainDb = 6;  curve.mid1GainDb = -9; curve.mid1Hz = 700; curve.mid2GainDb = 8; curve.mid2Hz = 3000;
+    curve.highGainDb = -5;
+    for (const auto hertz : { 80.0, 700.0, 1500.0, 3000.0, 9000.0 })
+    {
+        const auto tone = sineWave(hertz);
+        const auto heard = decibelsBetween(play<rack::Tonewheel>(curve, tone), tone, hertz);
+        if (std::abs(heard - rack::Tonewheel::responseDb(curve, hertz)) > .3)
+            fail("the drawn response differs from the heard one");
+    }
+
+    rack::TonewheelControls louder;
+    louder.outputDb = 6;
+    const auto trimmed = decibelsBetween(play<rack::Tonewheel>(louder, one), one, 1000);
+    if (trimmed < 5.5 || trimmed > 6.5)
+        fail("Output did not trim the level");
+}
+
+// The Slurry's five shapes, its stability at full resonance and its Mix.
+void verifySlurry()
+{
+    const auto fail = [](const char* what) { throw std::runtime_error(std::string("Slurry: ") + what); };
+    const auto hundred = sineWave(100), one = sineWave(1000), five = sineWave(5000);
+    rack::SlurryControls lowpass;
+    lowpass.type = 0;
+    lowpass.cutoffHz = 500;
+    lowpass.resonance = 0;
+    if (decibelsBetween(play<rack::Slurry>(lowpass, five), five, 5000) > -20)
+        fail("the low pass let 5 kHz through");
+    if (std::abs(decibelsBetween(play<rack::Slurry>(lowpass, hundred), hundred, 100)) > 1)
+        fail("the low pass changed 100 Hz");
+
+    auto steep = lowpass;
+    steep.type = 1;
+    if (decibelsBetween(play<rack::Slurry>(steep, five), five, 5000)
+        > decibelsBetween(play<rack::Slurry>(lowpass, five), five, 5000) - 10)
+        fail("the 24 dB low pass was not steeper than the 12 dB one");
+
+    auto highpass = lowpass;
+    highpass.type = 2;
+    if (decibelsBetween(play<rack::Slurry>(highpass, hundred), hundred, 100) > -20)
+        fail("the high pass let 100 Hz through");
+    if (std::abs(decibelsBetween(play<rack::Slurry>(highpass, five), five, 5000)) > 1)
+        fail("the high pass changed 5 kHz");
+
+    auto notch = lowpass;
+    notch.type = 4;
+    notch.cutoffHz = 1000;
+    if (decibelsBetween(play<rack::Slurry>(notch, one), one, 1000) > -20)
+        fail("the notch did not cut its centre");
+    auto band = notch;
+    band.type = 3;
+    band.resonance = .6f;
+    if (decibelsBetween(play<rack::Slurry>(band, one), one, 1000) < -1.5
+        || decibelsBetween(play<rack::Slurry>(band, five), five, 5000) > -15)
+        fail("the band pass did not pass its centre and cut far away");
+
+    // Full resonance at the cutoff extremes on loud noise stays finite and bounded (`play` rejects NaN and > 4).
+    juce::Random random(11);
+    std::vector<float> noise(static_cast<size_t>(sampleRate));
+    for (auto& sample : noise)
+        sample = random.nextFloat() - .5f;
+    for (const auto hertz : { 20.0f, 200.0f, 5000.0f, 20000.0f })
+        for (int type = 0; type < 5; ++type)
+        {
+            rack::SlurryControls extreme;
+            extreme.type = type;
+            extreme.cutoffHz = hertz;
+            extreme.resonance = 1;
+            extreme.drive = 1;
+            play<rack::Slurry>(extreme, noise);
+        }
+
+    // The curve the editor draws is the curve the filter has, for every shape.
+    for (int type = 0; type < 5; ++type)
+        for (const auto hertz : { 150.0, 700.0, 900.0, 1400.0, 4000.0 })
+        {
+            rack::SlurryControls shape;
+            shape.type = type;
+            shape.cutoffHz = 1000;
+            shape.resonance = .5f;
+            const auto tone = sineWave(hertz, 1.0, .05f);
+            const auto heard = decibelsBetween(play<rack::Slurry>(shape, tone), tone, hertz);
+            if (std::abs(heard - rack::Slurry::responseDb(shape, hertz)) > .5)
+                fail(("the drawn response differs from the heard one: type " + std::to_string(type) + " at "
+                      + std::to_string(hertz) + " Hz heard " + std::to_string(heard) + " drawn "
+                      + std::to_string(rack::Slurry::responseDb(shape, hertz))).c_str());
+        }
+
+    auto dry = lowpass;
+    dry.mix = 0;
+    const auto passed = play<rack::Slurry>(dry, five);
+    for (size_t i = 100; i < passed.size(); i += 97)
+        if (std::abs(passed[i] - five[i]) > 1e-4f)
+            fail("Mix 0 did not pass the input through");
+}
+
 void verifyVocoder()
 {
     // A pulsing noise through the Robot carrier sings at the carrier's pitch (A3, 220 Hz) and goes quiet between
@@ -1054,7 +1200,9 @@ int main()
         verifyVocoder();
         verifyPitchShifter();
         verifyDestructor();
-        std::cout << "Host BPM, PPQ, LFO meter/seek, Tremolo, Delay, Reverse timing, Stretch, Resampler, Convolution, Resonator, Vocoder, Pitch and Destructor passed.\n";
+        verifyTonewheel();
+        verifySlurry();
+        std::cout << "Host BPM, PPQ, LFO meter/seek, Tremolo, Delay, Reverse timing, Stretch, Resampler, Convolution, Resonator, Vocoder, Pitch, Destructor, Tonewheel and Slurry passed.\n";
         return 0;
     }
     catch (const std::exception& error)

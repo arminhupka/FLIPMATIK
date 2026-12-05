@@ -30,6 +30,8 @@ enum ModTarget
     resonatorDecayTarget, resonatorToneTarget, resonatorMixTarget, vocoderFormantTarget, vocoderMixTarget,
     convolutionDryTarget, pitchSemitonesTarget, pitchFormantTarget, pitchMixTarget,
     destructorDriveTarget, destructorToneTarget, destructorMixTarget,
+    tonewheelLowGainTarget, tonewheelMid1GainTarget, tonewheelMid2GainTarget, tonewheelHighGainTarget,
+    tonewheelMid1FreqTarget, tonewheelMid2FreqTarget, slurryCutoffTarget, slurryResonanceTarget, slurryDriveTarget,
     delayFeedbackRightTarget,
     modTargetCount
 };
@@ -399,7 +401,9 @@ private:
                  "Postcard Width", "Postcard Wet",
                  "Windharp Decay", "Windharp Tone", "Windharp Mix", "Choirbot Formant", "Choirbot Mix",
                  "Postcard Dry", "Shifty Pitch", "Shifty Formant", "Shifty Mix",
-                 "Destructor Drive", "Destructor Tone", "Destructor Mix" };
+                 "Destructor Drive", "Destructor Tone", "Destructor Mix",
+                 "Tonewheel Low Gain", "Tonewheel Mid 1 Gain", "Tonewheel Mid 2 Gain", "Tonewheel High Gain",
+                 "Tonewheel Mid 1 Freq", "Tonewheel Mid 2 Freq", "Slurry Cutoff", "Slurry Resonance", "Slurry Drive" };
     }
 
     static float raw(const Value* p) { return p->load(std::memory_order_relaxed); }

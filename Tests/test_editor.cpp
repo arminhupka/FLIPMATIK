@@ -897,6 +897,129 @@ std::pair<float, float> runTone(juce::AudioProcessor& processor, int blocks, flo
     return { peak, stray };
 }
 
+// The Tonewheel and Slurry cartridges seat like any other with their four knobs, power on when inserted, and open
+// their full panels; Slurry's header selector lists its five filter types.
+void checkEqAndFilterCards()
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto opened = openEditor(processor);
+    auto& editor = *opened;
+    click(editor, "next_preset");
+    check(presetName(editor) == "Initialize", "Could not reset the rack before testing Tonewheel and Slurry");
+    for (const auto& [card, knobs] : std::vector<std::pair<juce::String, std::vector<const char*>>> {
+             { "tonewheel", { "low_gain", "mid1_gain", "mid2_gain", "high_gain" } },
+             { "slurry", { "cutoff", "resonance", "drive", "mix" } } })
+    {
+        drag(editor, (card + "_cartridge").toRawUTF8(), centre(editor, "add_slot"));
+        dispatch();
+        for (const auto* knob : knobs)
+            check(find(editor, card + "_" + knob) != nullptr, ("The " + card + " card is missing " + knob).toRawUTF8());
+        check(value(processor, (card + "_active").toRawUTF8()) == 1, ("Inserting " + card + " did not power it").toRawUTF8());
+        if (card == "slurry")
+        {
+            auto& header = control<juce::ComboBox>(editor, "slurry_quick_mode");
+            check(header.getNumItems() == 5, "The Slurry header selector lists the wrong filter types");
+            header.setSelectedId(3, juce::sendNotificationSync);
+            check(value(processor, "slurry_type") == 2, "The Slurry header selector missed its parameter");
+        }
+        // The four knobs on the card are the same size.
+        const auto first = control<juce::Slider>(editor, card + "_" + knobs.front()).getBounds();
+        for (const auto* knob : knobs)
+            check(control<juce::Slider>(editor, card + "_" + knob).getWidth() == first.getWidth()
+                  && control<juce::Slider>(editor, card + "_" + knob).getHeight() == first.getHeight(),
+                  ("The " + card + " card's knobs are not all the same size").toRawUTF8());
+        click(editor, (card + "_controls").toRawUTF8());
+        dispatch();
+        // The full panel has a response screen above its knobs.
+        auto& response = control<juce::Component>(editor, card + "_response");
+        const auto screen = editor.getLocalArea(response.getParentComponent(), response.getBounds());
+        check(!screen.isEmpty() && editor.getLocalBounds().contains(screen), (card + " response screen is clipped").toRawUTF8());
+        const auto parameterKnob = card == "tonewheel" ? "tonewheel_mid2_freq" : "slurry_type";
+        auto& lower = control<juce::Component>(editor, parameterKnob);
+        check(!screen.intersects(editor.getLocalArea(lower.getParentComponent(), lower.getBounds())),
+              (card + " response screen overlaps the knobs").toRawUTF8());
+        for (int i = 0; i < 20; ++i)
+        {
+            dispatch();
+            (void) editor.createComponentSnapshot(editor.getLocalBounds());
+        }
+        click(editor, "close_controls");
+        dispatch();
+        click(editor, "eject_0");
+        dispatch();
+    }
+}
+
+// Through the whole processor the Tonewheel lifts its band and the Slurry's low pass takes the tone away; the settings
+// of both copies survive a session save and restore.
+void checkEqAndFilterAudio()
+{
+    {
+        const std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        set(*processor, "tape_active", 0);
+        set(*processor, "tonewheel_active", 1);
+        set(*processor, "tonewheel_mid1_freq", 300);
+        set(*processor, "tonewheel_mid1_gain", 12);
+        processor->prepareToPlay(48000, 480);
+        check(runTone(*processor, 60).first > .8f, "The Tonewheel did not lift its band through the processor");
+        processor->releaseResources();
+    }
+    {
+        const std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        set(*processor, "tape_active", 0);
+        set(*processor, "slurry_active", 1);
+        set(*processor, "slurry_type", 0);
+        set(*processor, "slurry_cutoff", 60);
+        set(*processor, "slurry_resonance", 0);
+        processor->prepareToPlay(48000, 480);
+        check(runTone(*processor, 60).first < .08f, "The Slurry low pass did not take the tone away through the processor");
+        set(*processor, "slurry_resonance", 100);
+        set(*processor, "slurry_drive", 100);
+        const auto loud = runTone(*processor, 60);
+        check(std::isfinite(loud.first) && loud.first < 4.f, "The Slurry at full resonance and drive ran away");
+        processor->releaseResources();
+    }
+    const std::unique_ptr<juce::AudioProcessor> original(createPluginFilter());
+    set(*original, "tonewheel_mid1_gain", 5);
+    set(*original, "cart2_tonewheel_mid2_gain", -7);
+    set(*original, "slurry_cutoff", 777);
+    set(*original, "cart2_slurry_type", 3);
+    const auto block = save(*original);
+    const std::unique_ptr<juce::AudioProcessor> reopened(createPluginFilter());
+    restore(*reopened, block);
+    check(std::abs(value(*reopened, "tonewheel_mid1_gain") - 5) < .05f
+              && std::abs(value(*reopened, "cart2_tonewheel_mid2_gain") + 7) < .05f
+              && std::abs(value(*reopened, "slurry_cutoff") - 777) < 1.f && value(*reopened, "cart2_slurry_type") == 3,
+          "Tonewheel and Slurry settings did not survive a saved session");
+}
+
+// The header's Bypass key steps the effects aside for the dry signal and never winds the tape down.
+void checkBypass()
+{
+    const std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    set(*processor, "tape_active", 0);
+    set(*processor, "saturation_active", 1);
+    set(*processor, "saturation_drive", 30);
+    set(*processor, "saturation_mix", 100);
+    processor->prepareToPlay(48000, 480);
+    check(runTone(*processor, 40).second > .01f, "The driven Saturation did not change the signal before testing Bypass");
+    set(*processor, "global_bypass", 1);
+    check(runTone(*processor, 40).second < 1e-3f, "Bypass did not pass the dry signal through");
+    check(runTone(*processor, 10).first > .2f, "Bypass slowed or silenced the tape");
+    set(*processor, "global_bypass", 0);
+    check(runTone(*processor, 40).second > .01f, "Switching Bypass off did not bring the effects back");
+    processor->releaseResources();
+
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    const auto editor = openEditor(*owner);
+    auto& key = control<juce::Button>(*editor, "bypass");
+    key.setToggleState(true, juce::sendNotificationSync);
+    check(value(*owner, "global_bypass") == 1, "The Bypass key did not set its parameter");
+    key.setToggleState(false, juce::sendNotificationSync);
+    check(value(*owner, "global_bypass") == 0, "The Bypass key did not release its parameter");
+}
+
 // Tape Stop winds the whole output down to silence; starting again spins it back up and lands on the live signal
 // with nothing left behind. A held MIDI note stops it too.
 void checkTapeTransport()
@@ -1007,7 +1130,9 @@ void checkEveryKnobPatches()
         { "reverb", { "size", "decay", "pre_delay", "mix" } },
         { "stretch", { "ratio", "cycle", "mix" } },
         { "vhs", { "wear", "tracking", "wobble" } },
-        { "grain", { "size", "density", "pitch", "mix" } }
+        { "grain", { "size", "density", "pitch", "mix" } },
+        { "tonewheel", { "low_gain", "mid1_gain", "mid2_gain", "high_gain" } },
+        { "slurry", { "cutoff", "resonance", "drive" } }
     };
     auto& cables = control<juce::Component>(editor, "patch_cables");
     auto* targets = dynamic_cast<juce::AudioParameterChoice*>(&parameter(processor, "lfo_1_target_1"));
@@ -1528,8 +1653,9 @@ void checkFullRack(int argc, char** argv)
     restore(*processor, full);
     const auto editor = openEditor(*processor);
     dispatch();
-    // Thirty slots: every effect once, then the first thirteen again (the last four effects have no second copy here).
-    check(find(*editor, "tape_power") != nullptr && find(*editor, "cart2_convolution_power") != nullptr,
+    // Thirty slots: every effect once, then the first eleven again (the last eight effects have no second copy here).
+    check(find(*editor, "tape_power") != nullptr && find(*editor, "cart2_grain_power") != nullptr
+              && find(*editor, "tonewheel_power") != nullptr && find(*editor, "slurry_power") != nullptr,
           "A 30-card rack did not show its first and last cards");
     check(!control<juce::Component>(*editor, "add_slot").isVisible(), "A full rack still offered to add a card");
     if (argc >= 29)
@@ -1901,6 +2027,9 @@ int main(int argc, char** argv)
         checkCardLayouts();
         checkRackMigration();
         checkTapeTransport();
+        checkBypass();
+        checkEqAndFilterAudio();
+        checkEqAndFilterCards();
         checkGenerations();
         checkPatchCables(argc, argv);
         checkCablesWhileScrolling(argc, argv);

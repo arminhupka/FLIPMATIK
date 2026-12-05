@@ -84,13 +84,14 @@ struct CartridgeIds
     const char* active;
 };
 
-inline constexpr std::array<CartridgeIds, 17> cartridgeIds {{
+inline constexpr std::array<CartridgeIds, 19> cartridgeIds {{
     { "tape", "tape_active" }, { "tremolo", "tremolo_active" }, { "saturation", "saturation_active" },
     { "resampler", "resampler_active" }, { "chorus", "chorus_active" }, { "delay", "delay_active" },
     { "reverse", "reverse_active" }, { "reverb", "reverb_active" }, { "stretch", "stretch_active" },
     { "vhs", "vhs_active" }, { "grain", "grain_active" }, { "spectral", "spectral_active" },
     { "convolution", "convolution_active" }, { "resonator", "resonator_active" }, { "vocoder", "vocoder_active" },
-    { "pitch", "pitch_active" }, { "distortion", "distortion_active" } }};
+    { "pitch", "pitch_active" }, { "distortion", "distortion_active" },
+    { "tonewheel", "tonewheel_active" }, { "slurry", "slurry_active" } }};
 
 inline std::string cartridgeOf(const char* id)
 {
@@ -134,9 +135,9 @@ inline float impulseIndex(const char* name)
 
 // Settings for the cartridges no factory preset uses, so Generate can reach every effect in the rack. They are not
 // listed in the preset menu.
-inline const std::array<Preset, 16>& generatorExtras()
+inline const std::array<Preset, 18>& generatorExtras()
 {
-    static const std::array<Preset, 16> extras {{
+    static const std::array<Preset, 18> extras {{
         { "Stretch Swell", 2, {{ "stretch_active", 1 }, { "stretch_engine", 0 }, { "stretch_length", 2 },
             { "stretch_shape", 3 }, { "stretch_ratio", 3, 1 }, { "stretch_start", 0 }, { "stretch_land", 70, 15 },
             { "stretch_mix", 55, 10 }} },
@@ -172,7 +173,11 @@ inline const std::array<Preset, 16>& generatorExtras()
         { "Destructor Fuzz Face", 2, {{ "distortion_active", 1 }, { "distortion_mode", 2 }, { "distortion_drive", 65, 10 },
             { "distortion_tone", 55, 8 }, { "distortion_gate", -52, 5 }, { "distortion_mix", 85, 8 }} },
         { "Destructor Folded Bell", 2, {{ "distortion_active", 1 }, { "distortion_mode", 3 }, { "distortion_drive", 55, 12 },
-            { "distortion_tone", 60, 10 }, { "distortion_mix", 60, 10 }} }
+            { "distortion_tone", 60, 10 }, { "distortion_mix", 60, 10 }} },
+        { "Tonewheel Smile", 1, {{ "tonewheel_active", 1 }, { "tonewheel_low_gain", 5, 2 }, { "tonewheel_mid1_gain", -3, 2 },
+            { "tonewheel_mid1_freq", 800, 200 }, { "tonewheel_high_gain", 5, 2 }, { "tonewheel_high_freq", 8000, 1500 }} },
+        { "Slurry Squelch", 2, {{ "slurry_active", 1 }, { "slurry_type", 1 }, { "slurry_cutoff", 700, 250 },
+            { "slurry_resonance", 70, 10 }, { "slurry_drive", 30, 10 }, { "slurry_mix", 100 }} }
     }};
     return extras;
 }

@@ -19,6 +19,8 @@
 #include "Vocoder.h"
 #include "PitchShifter.h"
 #include "Destructor.h"
+#include "Tonewheel.h"
+#include "Slurry.h"
 #include "TapeTransport.h"
 #include "GenerationLoss.h"
 
@@ -67,6 +69,10 @@ enum Parameter
     distortionActive, distortionMode, distortionDrive, distortionTone, distortionLevel, distortionMix, distortionBias,
     distortionTight, distortionGate,
     delayLink, delayTimeRight, delayNoteRight, delayTimingRight, delayFeedbackRight,
+    tonewheelActive, tonewheelLowFreq, tonewheelLowGain, tonewheelMid1Freq, tonewheelMid1Gain, tonewheelMid1Q,
+    tonewheelMid2Freq, tonewheelMid2Gain, tonewheelMid2Q, tonewheelHighFreq, tonewheelHighGain, tonewheelOutput,
+    slurryActive, slurryType, slurryCutoff, slurryResonance, slurryDrive, slurryMix,
+    globalBypass,
     parameterCount
 };
 
@@ -112,14 +118,19 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "pitch_active", "pitch_semitones", "pitch_fine", "pitch_formant", "pitch_formant_mode", "pitch_glide", "pitch_mix",
     "distortion_active", "distortion_mode", "distortion_drive", "distortion_tone", "distortion_level", "distortion_mix",
     "distortion_bias", "distortion_tight", "distortion_gate",
-    "delay_link", "delay_time_right", "delay_note_right", "delay_timing_right", "delay_feedback_right"
+    "delay_link", "delay_time_right", "delay_note_right", "delay_timing_right", "delay_feedback_right",
+    "tonewheel_active", "tonewheel_low_freq", "tonewheel_low_gain", "tonewheel_mid1_freq", "tonewheel_mid1_gain",
+    "tonewheel_mid1_q", "tonewheel_mid2_freq", "tonewheel_mid2_gain", "tonewheel_mid2_q", "tonewheel_high_freq",
+    "tonewheel_high_gain", "tonewheel_output",
+    "slurry_active", "slurry_type", "slurry_cutoff", "slurry_resonance", "slurry_drive", "slurry_mix",
+    "global_bypass"
 };
 
 enum Module
 {
     tapeModule, tremoloModule, saturationModule, resamplerModule, chorusModule, delayModule,
     reverseModule, reverbModule, stretchModule, vhsModule, grainModule, spectralModule, convolutionModule, resonatorModule,
-    vocoderModule, pitchModule, destructorModule, moduleCount
+    vocoderModule, pitchModule, destructorModule, tonewheelModule, slurryModule, moduleCount
 };
 using ChainOrder = std::array<Module, moduleCount>;
 // The chain as it runs. A custom rack holds at most cartridgeSlots cards, but a preset's fixed rack runs every effect
@@ -129,11 +140,13 @@ static_assert(moduleCount == rack::editorModuleCount);
 static_assert(moduleCount * rack::cartridgeCopies <= 64, "leavingCartridges keeps one bit per instance");
 constexpr std::array cartridgePrefixes { "tape_", "tremolo_", "saturation_", "resampler_", "chorus_",
                                          "delay_", "reverse_", "reverb_", "stretch_", "vhs_", "grain_", "spectral_",
-                                         "convolution_", "resonator_", "vocoder_", "pitch_", "distortion_" };
+                                         "convolution_", "resonator_", "vocoder_", "pitch_", "distortion_",
+                                         "tonewheel_", "slurry_" };
 constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationActive, resamplerActive,
                                         chorusActive, delayActive, reverseActive, reverbActive, stretchActive,
                                         vhsActive, grainActive, spectralActive, convolutionActive,
-                                        resonatorActive, vocoderActive, pitchActive, distortionActive };
+                                        resonatorActive, vocoderActive, pitchActive, distortionActive,
+                                        tonewheelActive, slurryActive };
 // Sessions saved before version 11 packed a custom rack of up to 12 cards into one 64-bit word: 5 bits per slot
 // (instance + 2; 0 ends the list, 1 is an empty slot), with the top bit marking the rack as custom.
 constexpr uint64_t legacyCustomRack = uint64_t{1} << 63;
@@ -225,6 +238,8 @@ struct EffectBank
     rack::VocoderBank vocoderEffect;
     rack::PitchShifter pitchEffect;
     rack::Destructor destructorEffect;
+    rack::Tonewheel tonewheelEffect;
+    rack::Slurry slurryEffect;
     rack::AnalogMotion analogMotion;
     std::array<juce::SmoothedValue<float>, moduleCount> moduleWet;
     // A cartridge just put into the rack swells in from silence while its card drops out of the dock, instead of
@@ -518,6 +533,26 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     choice(delayNoteRight, "Echolot Note R", { "1/64", "1/32", "1/16", "1/8", "1/4", "1/2", "1/1" }, 3);
     choice(delayTimingRight, "Echolot Timing R", { "Straight", "Triplet", "Dotted" }, 0);
     number(delayFeedbackRight, "Echolot Feedback R", "%", 0, 200, .1f, 50);
+    // The Tonewheel and Slurry cartridges, then the header's Bypass. Registered last so no earlier parameter moves.
+    toggle(tonewheelActive, "Tonewheel Active", false);
+    number(tonewheelLowFreq, "Tonewheel Low Freq", "Hz", 20, 500, 1, 100, 100);
+    number(tonewheelLowGain, "Tonewheel Low Gain", "dB", -15, 15, .1f, 0);
+    number(tonewheelMid1Freq, "Tonewheel Mid 1 Freq", "Hz", 100, 8000, 1, 400, 800);
+    number(tonewheelMid1Gain, "Tonewheel Mid 1 Gain", "dB", -15, 15, .1f, 0);
+    number(tonewheelMid1Q, "Tonewheel Mid 1 Q", "", .2f, 10, .01f, 1, 1);
+    number(tonewheelMid2Freq, "Tonewheel Mid 2 Freq", "Hz", 500, 16000, 1, 2500, 3000);
+    number(tonewheelMid2Gain, "Tonewheel Mid 2 Gain", "dB", -15, 15, .1f, 0);
+    number(tonewheelMid2Q, "Tonewheel Mid 2 Q", "", .2f, 10, .01f, 1, 1);
+    number(tonewheelHighFreq, "Tonewheel High Freq", "Hz", 1000, 20000, 1, 8000, 6000);
+    number(tonewheelHighGain, "Tonewheel High Gain", "dB", -15, 15, .1f, 0);
+    number(tonewheelOutput, "Tonewheel Output", "dB", -12, 12, .1f, 0);
+    toggle(slurryActive, "Slurry Active", false);
+    choice(slurryType, "Slurry Type", { "LP 12", "LP 24", "HP", "BP", "Notch" }, 0);
+    number(slurryCutoff, "Slurry Cutoff", "Hz", 20, 20000, 1, 1000, 800);
+    number(slurryResonance, "Slurry Resonance", "%", 0, 100, .1f, 30);
+    number(slurryDrive, "Slurry Drive", "%", 0, 100, .1f, 0);
+    number(slurryMix, "Slurry Mix", "%", 0, 100, .1f, 100);
+    toggle(globalBypass, "Bypass", false);
     for (auto& parameter : secondary)
         layout.add(std::move(parameter));
     return layout;
@@ -596,6 +631,8 @@ public:
             bank.vocoderEffect.prepare(sampleRate, vocoderControls(routed, layer));
             bank.pitchEffect.prepare(sampleRate, pitchControls(routed, layer));
             bank.destructorEffect.prepare(sampleRate, destructorControls(routed, layer));
+            bank.tonewheelEffect.prepare(sampleRate, tonewheelControls(routed, layer));
+            bank.slurryEffect.prepare(sampleRate, slurryControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 rack::initialise(bank.moduleWet[i], sampleRate, value(enabledParameters[i], layer), powerSeconds);
@@ -604,6 +641,8 @@ public:
             }
         }
         rack::initialise(mix, sampleRate, percent(globalMix));
+        // Bypass crossfades to the dry path in about 20 ms; it never touches the transport, so the tape does not slow.
+        rack::initialise(bypass, sampleRate, value(globalBypass) > .5f ? 1.0f : 0.0f, .02);
         transport.prepare(sampleRate, channels);
         generationLoss.prepare(sampleRate, value(globalGenerations));
         heldNotes = 0;
@@ -710,12 +749,15 @@ public:
             bank.vocoderEffect.setTargets(vocoderControls(routed, layer));
             bank.pitchEffect.setTargets(pitchControls(routed, layer));
             bank.destructorEffect.setTargets(destructorControls(routed, layer));
+            bank.tonewheelEffect.setTargets(tonewheelControls(routed, layer));
+            bank.slurryEffect.setTargets(slurryControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
                 bank.moduleWet[i].setTargetValue(value(enabledParameters[i], layer));
         }
         displayTempo.store(static_cast<float>(banks[0].delayEffect.currentTempo()), std::memory_order_relaxed);
         globals.setTargets(globalControls());
         mix.setTargetValue(percent(globalMix));
+        bypass.setTargetValue(value(globalBypass) > .5f ? 1.0f : 0.0f);
         generationLoss.setTarget(value(globalGenerations));
         transport.setControls({ value(transportStop) > .5f || heldNotes > 0, scrubbing.load(std::memory_order_relaxed),
                                 scrubSpeed.load(std::memory_order_relaxed), value(transportStopTime) * .001f,
@@ -822,7 +864,7 @@ public:
                 renderChainFrame(chained, channelCount, motion);
                 rack::mixFrames(frame, chained, channelCount, orderLevel);
                 generationLoss.process(frame, channelCount);
-                blendBuffer[static_cast<size_t>(j)] = mix.getNextValue();
+                blendBuffer[static_cast<size_t>(j)] = mix.getNextValue() * (1.0f - bypass.getNextValue());
                 for (int c = 0; c < channelCount; ++c)
                     wet[c][j] = frame[static_cast<size_t>(c)];
             }
@@ -907,7 +949,7 @@ public:
     void getStateInformation(juce::MemoryBlock& output) override
     {
         auto updated = state.copyState();
-        updated.setProperty("stateVersion", 13, nullptr);
+        updated.setProperty("stateVersion", 14, nullptr);
         if (const auto [order, custom] = layout.load(); custom)
             updated.setProperty("cartridges", cartridgeList(order), nullptr);
         updated.setProperty("shapeCurve", shapeCurve(0).toText(), nullptr);
@@ -980,7 +1022,7 @@ private:
         {
             const auto restored = juce::ValueTree::fromXml(*xml);
             const auto version = static_cast<int>(restored.getProperty("stateVersion", 1));
-            if (version < 1 || version > 13)
+            if (version < 1 || version > 14)
                 return false;
 
             rackGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -1012,11 +1054,15 @@ private:
                 custom = restored.hasProperty("cartridges");
                 if (custom)
                     order = parseCartridges(restored.getProperty("cartridges").toString());
-                // Racks saved before the Pitch cartridge numbered second copies from 15; they now start at moduleCount.
-                if (version <= 12)
+                // Racks saved before the Pitch cartridge numbered second copies from 15, before Destructor from 16 and
+                // before Tonewheel and Slurry from 17; they now start at moduleCount.
+                if (version <= 13)
+                {
+                    const auto previous = version == 11 ? pitchModule : version == 12 ? destructorModule : tonewheelModule;
                     for (auto& item : order)
-                        if (item >= (version == 11 ? pitchModule : destructorModule))
-                            item += moduleCount - (version == 11 ? pitchModule : destructorModule);
+                        if (item >= previous)
+                            item += moduleCount - previous;
+                }
             }
             else
             {
@@ -1542,6 +1588,8 @@ private:
                 case vocoderModule: bank.vocoderEffect.process(frame, channelCount, wet); break;
                 case pitchModule: bank.pitchEffect.process(frame, channelCount, wet); break;
                 case destructorModule: bank.destructorEffect.process(frame, channelCount, wet); break;
+                case tonewheelModule: bank.tonewheelEffect.process(frame, channelCount, wet); break;
+                case slurryModule: bank.slurryEffect.process(frame, channelCount, wet); break;
                 case moduleCount: jassertfalse; break;
             }
         }
@@ -1590,6 +1638,8 @@ private:
         bank.vocoderEffect.setTargets(vocoderControls(routed, layer));
         bank.pitchEffect.setTargets(pitchControls(routed, layer));
         bank.destructorEffect.setTargets(destructorControls(routed, layer));
+        bank.tonewheelEffect.setTargets(tonewheelControls(routed, layer));
+        bank.slurryEffect.setTargets(slurryControls(routed, layer));
     }
     float globalPitchAmount() const { return value(globalPitch) + .01f * value(globalDetune); }
 
@@ -1627,6 +1677,8 @@ private:
         result[vocoderModule] = vocoderModule;
         result[pitchModule] = pitchModule;
         result[destructorModule] = destructorModule;
+        result[tonewheelModule] = tonewheelModule;
+        result[slurryModule] = slurryModule;
         return result;
     }
 
@@ -1799,6 +1851,34 @@ private:
         return c;
     }
 
+    rack::TonewheelControls tonewheelControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::TonewheelControls c;
+        c.lowGainDb = route(value(tonewheelLowGain, layer), m, rack::tonewheelLowGainTarget, -15, 15);
+        c.lowHz = value(tonewheelLowFreq, layer);
+        c.mid1GainDb = route(value(tonewheelMid1Gain, layer), m, rack::tonewheelMid1GainTarget, -15, 15);
+        c.mid1Hz = route(value(tonewheelMid1Freq, layer), m, rack::tonewheelMid1FreqTarget, 100, 8000);
+        c.mid1Q = value(tonewheelMid1Q, layer);
+        c.mid2GainDb = route(value(tonewheelMid2Gain, layer), m, rack::tonewheelMid2GainTarget, -15, 15);
+        c.mid2Hz = route(value(tonewheelMid2Freq, layer), m, rack::tonewheelMid2FreqTarget, 500, 16000);
+        c.mid2Q = value(tonewheelMid2Q, layer);
+        c.highGainDb = route(value(tonewheelHighGain, layer), m, rack::tonewheelHighGainTarget, -15, 15);
+        c.highHz = value(tonewheelHighFreq, layer);
+        c.outputDb = value(tonewheelOutput, layer);
+        return c;
+    }
+
+    rack::SlurryControls slurryControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::SlurryControls c;
+        c.type = juce::jlimit(0, 4, option(slurryType, layer));
+        c.cutoffHz = route(value(slurryCutoff, layer), m, rack::slurryCutoffTarget, 20, 20000);
+        c.resonance = route(percent(slurryResonance, layer), m, rack::slurryResonanceTarget, 0, 1);
+        c.drive = route(percent(slurryDrive, layer), m, rack::slurryDriveTarget, 0, 1);
+        c.mix = percent(slurryMix, layer);
+        return c;
+    }
+
     rack::DestructorControls destructorControls(const rack::ModOffsets& m, int layer = 0) const
     {
         rack::DestructorControls c;
@@ -1894,7 +1974,7 @@ private:
     std::array<std::array<const std::atomic<float>*, parameterCount>, rack::cartridgeCopies> values {};
     std::array<EffectBank, rack::cartridgeCopies> banks;
     RackLayout layout;
-    juce::SmoothedValue<float> mix, orderFade;
+    juce::SmoothedValue<float> mix, orderFade, bypass;
     // Instances whose cartridge is being pulled out of the rack, one bit each.
     std::atomic<uint64_t> leavingCartridges { 0 };
 

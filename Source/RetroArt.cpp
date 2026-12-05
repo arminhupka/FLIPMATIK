@@ -34,12 +34,12 @@ struct Theme
 };
 
 // Panel colours follow the original hand-painted finishes.
-constexpr std::array<juce::uint32, 17> faceColours {
+constexpr std::array<juce::uint32, 19> faceColours {
     0xffc8b38c, 0xff8a3a2c, 0xff9c7040, 0xff44515b, 0xffc2581c, 0xff4e3444, 0xff5a613d, 0xff3c5a5f, 0xff2d2b52,
-    0xff2b2e33, 0xff1f4a3b, 0xff2b2a5c, 0xff5b2e1c, 0xffd8c8a2, 0xff1f3d4a, 0xff4b1d3f, 0xff1b1b1f };
-constexpr std::array<juce::uint32, 17> inspectorColours {
+    0xff2b2e33, 0xff1f4a3b, 0xff2b2a5c, 0xff5b2e1c, 0xffd8c8a2, 0xff1f3d4a, 0xff4b1d3f, 0xff1b1b1f, 0xff4a2f1e, 0xff26361a };
+constexpr std::array<juce::uint32, 19> inspectorColours {
     0xff4c443f, 0xff4d393a, 0xff4a3c31, 0xff384044, 0xff4f3e30, 0xff403742, 0xff3e4238, 0xff2f4044, 0xff2c2a42,
-    0xff2a2d31, 0xff233a32, 0xff29284a, 0xff3e2a22, 0xff4a4237, 0xff22343c, 0xff3a2233, 0xff2a2224 };
+    0xff2a2d31, 0xff233a32, 0xff29284a, 0xff3e2a22, 0xff4a4237, 0xff22343c, 0xff3a2233, 0xff2a2224, 0xff33221a, 0xff1d2a14 };
 // The VHS sleeve's rainbow, red through blue.
 constexpr std::array<juce::uint32, 5> vhsRainbow { 0xffe8362f, 0xfff28c1c, 0xfff5cf1d, 0xff3fb24c, 0xff2c7fd6 };
 const Colour stretchAmber { 0xffffb347 };
@@ -63,12 +63,17 @@ const Colour pitchBlush { 0xffffb3d9 };
 // The Distortion card's blood red and hot orange on black.
 const Colour destructorRed { 0xffe0283c };
 const Colour destructorFire { 0xffff6a3d };
+// The Tonewheel card's amber and ivory on walnut, and the Slurry card's acid lime on swamp green.
+const Colour tonewheelAmber { 0xffffb347 };
+const Colour tonewheelIvory { 0xfff2e6c8 };
+const Colour slurryLime { 0xffb6e04a };
+const Colour slurryMoss { 0xff5e8a2a };
 
 // Cards with a quick selector keep a header strip for it; the others give the whole face to their controls.
 bool hasHeader(size_t effect)
 {
     return effect == 0 || effect == 4 || effect == 5 || effect == 7 || effect == 8 || effect == 9 || effect == 10 || effect == 11
-        || effect == 12 || effect == 13 || effect == 14 || effect == 15 || effect == 16;
+        || effect == 12 || effect == 13 || effect == 14 || effect == 15 || effect == 16 || effect == 18;
 }
 
 // Card layouts are written for controls between y = 44 and 226. Cards without a header stretch that range
@@ -689,6 +694,61 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
                                 a.getWidth() * .04f, height);
                 g.setGradientFill(ColourGradient(vocoderAmber, 0, bar.getCentreY(), vocoderOrange.withAlpha(.7f), 0, bar.getY(), true));
                 g.fillRect(bar);
+            }
+            break;
+        }
+        case 17: // Tonewheel: four ivory faders at different heights over a glowing amber curve, on walnut.
+        {
+            verticalFill(g, a, Colour(0xff3a2416), Colour(0xff160d07));
+            g.fillRect(a);
+            juce::Path curve;
+            constexpr int fader = 4;
+            for (int i = 0; i < fader; ++i)
+            {
+                const auto x = a.getX() + a.getWidth() * (.2f + .2f * static_cast<float>(i));
+                const auto level = .5f + .28f * std::sin(1.9f * static_cast<float>(i) + .6f);
+                const auto y = a.getY() + a.getHeight() * (1.f - level);
+                g.setColour(Colours::black.withAlpha(.5f));
+                g.fillRect(AreaF(x - h * .012f, a.getY() + h * .12f, h * .024f, h * .76f));
+                g.setColour(tonewheelIvory);
+                g.fillRoundedRectangle(AreaF(x - h * .07f, y - h * .035f, h * .14f, h * .07f), h * .015f);
+                i == 0 ? curve.startNewSubPath(x, y) : curve.lineTo(x, y);
+            }
+            g.setColour(tonewheelAmber.withAlpha(.3f));
+            g.strokePath(curve, juce::PathStrokeType(h * .07f, juce::PathStrokeType::curved));
+            g.setColour(tonewheelAmber);
+            g.strokePath(curve, juce::PathStrokeType(h * .028f, juce::PathStrokeType::curved));
+            break;
+        }
+        case 18: // Slurry: a lime resonance peak with a bubbling blob under it, on swamp green.
+        {
+            verticalFill(g, a, Colour(0xff1f3014), Colour(0xff070d04));
+            g.fillRect(a);
+            juce::Path peak;
+            constexpr int samples = 80;
+            for (int i = 0; i <= samples; ++i)
+            {
+                const auto u = static_cast<float>(i) / samples;
+                const auto bump = std::exp(-std::pow((u - .62f) / .07f, 2.f));
+                const auto y = a.getBottom() - a.getHeight() * (.2f + .12f * (1.f - u) + .5f * bump);
+                const Point p(a.getX() + a.getWidth() * (.05f + .9f * u), y);
+                i == 0 ? peak.startNewSubPath(p) : peak.lineTo(p);
+            }
+            auto fill = peak;
+            fill.lineTo(a.getRight() - a.getWidth() * .05f, a.getBottom());
+            fill.lineTo(a.getX() + a.getWidth() * .05f, a.getBottom());
+            fill.closeSubPath();
+            g.setColour(slurryMoss.withAlpha(.45f));
+            g.fillPath(fill);
+            g.setColour(slurryLime.withAlpha(.3f));
+            g.strokePath(peak, juce::PathStrokeType(h * .07f));
+            g.setColour(slurryLime);
+            g.strokePath(peak, juce::PathStrokeType(h * .028f));
+            for (int i = 0; i < 5; ++i)
+            {
+                g.setColour(slurryLime.withAlpha(.5f));
+                const auto radius = h * (.02f + .012f * static_cast<float>(i % 3));
+                g.drawEllipse(circle(at(.14f + .15f * static_cast<float>(i), .78f - .09f * static_cast<float>(i % 2)), radius), h * .01f);
             }
             break;
         }
@@ -1533,6 +1593,59 @@ void redRule(juce::Graphics& g, float x0, float x1, float y)
     g.drawLine(x0, y, x1, y, 1.8f);
 }
 
+// An amber rule, the Tonewheel card's divider under its header.
+void amberRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.6f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    g.setGradientFill(ColourGradient(tonewheelAmber.darker(.5f), x0, y, tonewheelIvory, (x0 + x1) * .5f, y, false));
+    g.drawLine(x0, y, x1, y, 1.8f);
+}
+
+// A lime rule, the Slurry card's divider under its header.
+void limeRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.6f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    g.setGradientFill(ColourGradient(slurryMoss, x0, y, slurryLime, (x0 + x1) * .5f, y, false));
+    g.drawLine(x0, y, x1, y, 1.8f);
+}
+
+// A row of small faders at different heights, the Tonewheel card's ornament.
+void faderRow(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto count = juce::jmax(6, static_cast<int>(band.getWidth() / 14.f));
+    const auto slot = band.getWidth() / static_cast<float>(count);
+    for (int i = 0; i < count; ++i)
+    {
+        const auto x = band.getX() + slot * (static_cast<float>(i) + .5f);
+        g.setColour(Colours::black.withAlpha(.55f));
+        g.fillRect(AreaF(x - .8f, band.getY(), 1.6f, band.getHeight()));
+        const auto y = band.getY() + band.getHeight() * (.15f + .7f * random.nextFloat());
+        g.setGradientFill(ColourGradient(tonewheelIvory, x - 3.f, y, tonewheelAmber.darker(.4f), x + 3.f, y + 3.f, false));
+        g.fillRoundedRectangle(AreaF(x - 3.f, y - 1.6f, 6.f, 3.2f), 1.f);
+    }
+}
+
+// A row of drips hanging from a rule, the Slurry card's ornament.
+void dripRow(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto count = juce::jmax(6, static_cast<int>(band.getWidth() / 11.f));
+    const auto slot = band.getWidth() / static_cast<float>(count);
+    for (int i = 0; i < count; ++i)
+    {
+        const auto length = band.getHeight() * (.35f + .65f * random.nextFloat());
+        const auto x = band.getX() + slot * (static_cast<float>(i) + .5f);
+        juce::Path drip;
+        drip.startNewSubPath(x - 2.f, band.getY());
+        drip.lineTo(x + 2.f, band.getY());
+        drip.lineTo(x + 1.f, band.getY() + length - 2.f);
+        drip.addEllipse(x - 2.f, band.getY() + length - 4.f, 4.f, 4.f);
+        g.setGradientFill(ColourGradient(slurryLime, 0, band.getY(), slurryMoss.darker(.3f), 0, band.getBottom(), false));
+        g.fillPath(drip);
+    }
+}
+
 // An orange rule, the Vocoder card's divider under its header.
 void orangeRule(juce::Graphics& g, float x0, float x1, float y)
 {
@@ -1611,7 +1724,7 @@ void tapeWindow(juce::Graphics& g, Area card, float leftTurn, float rightTurn)
 
 void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
 {
-    static constexpr std::array<float, 17> corners { 8.f, 14.f, 12.f, 5.f, 24.f, 10.f, 6.f, 16.f, 11.f, 7.f, 13.f, 9.f, 15.f, 10.f, 12.f, 9.f, 6.f };
+    static constexpr std::array<float, 19> corners { 8.f, 14.f, 12.f, 5.f, 24.f, 10.f, 6.f, 16.f, 11.f, 7.f, 13.f, 9.f, 15.f, 10.f, 12.f, 9.f, 6.f, 11.f, 9.f };
     const auto e = safeEffect(effect);
     const auto whole = area.toFloat().reduced(.5f);
     const auto sx = whole.getWidth() / 240.f, sy = whole.getHeight() / 242.f;
@@ -1893,6 +2006,27 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
                 vocoderBars(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
                 break;
             }
+            case 17: // Tonewheel: walnut-brown metal-flake paint, a thin amber-ruled trim and a row of small faders.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff24150c), Colour(0xff0e0804));
+                g.fillRect(header);
+                amberRule(g, face.getX(), face.getRight(), split);
+                faderRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
+                break;
+            }
+            case 18: // Slurry: swamp-green metal-flake paint under a smoked header, a lime rule and a row of drips.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff0f1a09), Colour(0xff050802));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.07f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                limeRule(g, face.getX(), face.getRight(), split);
+                dripRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
+                break;
+            }
             case 16: // Distortion: black metal-flake paint under a smoked header, a red rule and a row of saw teeth.
             {
                 metalFlake(g, body, colour, random, 900);
@@ -2165,6 +2299,34 @@ void title(juce::Graphics& g, Area area, const juce::String& text, size_t effect
             }
             break;
         }
+        case 17: // Cream letters followed by three little faders.
+        {
+            print(Colours::black.withAlpha(.7f), 0, 1.2f);
+            print(palette::cream);
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto x = ink.getRight() + 5.f + static_cast<float>(i) * 5.f;
+                g.setColour(Colours::black.withAlpha(.6f));
+                g.drawLine(x, ink.getY(), x, ink.getBottom(), 1.f);
+                g.setColour(tonewheelAmber.withAlpha(.95f));
+                g.fillRect(AreaF(x - 1.8f, ink.getY() + ink.getHeight() * (.2f + .3f * static_cast<float>((i * 2) % 3)), 3.6f, 2.2f));
+            }
+            break;
+        }
+        case 18: // Cream letters followed by a few lime drips.
+        {
+            print(Colours::black.withAlpha(.7f), 0, 1.2f);
+            print(palette::cream);
+            for (int i = 0; i < 4; ++i)
+            {
+                const auto x = ink.getRight() + 5.f + static_cast<float>(i) * 4.5f;
+                const auto length = ink.getHeight() * (.4f + .2f * static_cast<float>((i * 3) % 4) * .5f);
+                g.setColour((i % 2 == 0 ? slurryLime : slurryMoss).withAlpha(.95f));
+                g.fillRect(AreaF(x - .9f, ink.getY(), 1.8f, length));
+                g.fillEllipse(circle(Point(x, ink.getY() + length), 1.7f));
+            }
+            break;
+        }
         case 16: // Cream letters followed by a few red saw teeth.
         {
             print(Colours::black.withAlpha(.7f), 0, 1.2f);
@@ -2264,7 +2426,9 @@ std::array<CardTile, 4> cardLayout(size_t effect)
         case 3: return { hero(60, 128, 120, 98), small(6, 46, 76, 82), small(158, 46, 76, 82), small(82, 46, 76, 82) };
         case 4: return { small(82, 44, 76, 82), small(8, 94, 74, 84), small(158, 94, 74, 84), small(82, 144, 76, 82) };
         case 5:
-        case 16: return { small(7, 44, 113, 90), small(120, 44, 113, 90), small(7, 136, 113, 90), small(120, 136, 113, 90) };
+        case 16:
+        case 17:
+        case 18: return { small(7, 44, 113, 90), small(120, 44, 113, 90), small(7, 136, 113, 90), small(120, 136, 113, 90) };
         case 6: return { hero(60, 46, 120, 98), small(6, 144, 76, 82), small(82, 144, 76, 82), small(158, 144, 76, 82) };
         // Stretch: the map screen fills the top (see cardScreen); three knobs share the row below and the
         // fourth tile is left empty.
@@ -2434,7 +2598,7 @@ void electricBloom(juce::Graphics& g, AreaF frame, float intensity)
 void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
 {
     // The expanded panel of a card: the same finish, header and trim as the card, spread over a larger plate.
-    static constexpr std::array<float, 17> corners { 10.f, 16.f, 14.f, 7.f, 26.f, 12.f, 8.f, 18.f, 13.f, 9.f, 15.f, 11.f, 17.f, 12.f, 14.f, 11.f, 8.f };
+    static constexpr std::array<float, 19> corners { 10.f, 16.f, 14.f, 7.f, 26.f, 12.f, 8.f, 18.f, 13.f, 9.f, 15.f, 11.f, 17.f, 12.f, 14.f, 11.f, 8.f, 13.f, 11.f };
     const auto e = safeEffect(effect);
     const auto whole = area.toFloat().reduced(1);
     const auto radius = corners[e];
@@ -2655,6 +2819,20 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
                 g.fillRect(header);
                 orangeRule(g, face.getX(), face.getRight(), split);
                 vocoderBars(g, bottomBand.reduced(14, 1), random);
+                break;
+            case 17: // Tonewheel: walnut flake, an amber rule and a row of small faders.
+                metalFlake(g, body, colour, random, 2600);
+                verticalFill(g, header, Colour(0xff24150c), Colour(0xff0e0804));
+                g.fillRect(header);
+                amberRule(g, face.getX(), face.getRight(), split);
+                faderRow(g, bottomBand.reduced(14, 1), random);
+                break;
+            case 18: // Slurry: swamp-green flake under a smoked header, a lime rule and a row of drips.
+                metalFlake(g, body, colour, random, 2600);
+                verticalFill(g, header, Colour(0xff0f1a09), Colour(0xff050802));
+                g.fillRect(header);
+                limeRule(g, face.getX(), face.getRight(), split);
+                dripRow(g, bottomBand.reduced(14, 1), random);
                 break;
             case 16: // Distortion: black flake under a smoked header, a red rule and a row of saw teeth.
                 metalFlake(g, body, colour, random, 2600);
@@ -2983,6 +3161,30 @@ void knob(juce::Graphics& g, Point c, float diameter, float angle, size_t effect
             indexLine(g, c, angle, r * .6f, r * .92f, line, vocoderOrange);
             capShadow(g, c, r * .52f);
             turned(g, c, r * .52f, Colour(0xff2c3e44), Colour(0xff9fb8bf), 1.1f);
+            break;
+        }
+
+        case 17: // Tonewheel: a walnut skirt with an ivory index under a brass cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xff3d2616));
+            matte(g, c, r - 1.5f, Colour(0xff1d1109));
+            edgeLight(g, c, r);
+            indexLine(g, c, angle, r * .6f, r * .92f, line, tonewheelIvory);
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff7a5a22), Colour(0xffe9cf86), 1.1f);
+            break;
+        }
+
+        case 18: // Slurry: a swamp-green skirt with a lime index under a dark steel cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xff2c3d1c));
+            matte(g, c, r - 1.5f, Colour(0xff111a0b));
+            edgeLight(g, c, r);
+            indexLine(g, c, angle, r * .6f, r * .92f, line, slurryLime);
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff39402f), Colour(0xffb8c2a6), 1.1f);
             break;
         }
 
