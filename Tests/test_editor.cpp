@@ -30,6 +30,13 @@ void check(bool condition, const char* failure)
         throw std::runtime_error(failure);
 }
 
+// The same, for a message that has to carry a number the test measured.
+void check(bool condition, const std::string& failure)
+{
+    if (!condition)
+        throw std::runtime_error(failure);
+}
+
 auto openEditor(juce::AudioProcessor& processor)
 {
     const auto close = [&processor](juce::AudioProcessorEditor* editor)
@@ -1785,7 +1792,70 @@ void checkPigmentCard()
     check(dna.loaded, "The dropped photograph's DNA did not read back");
     // The picture is red, so the low bands must carry it: the same claim the DSP tests make, through the editor.
     check(dna.hue[0] > dna.hue[8], "A red photograph dropped on the card did not weight the low bands");
+    // The thumbnail travels with the DNA, so the card can still show the picture once the file is gone.
+    check(dna.hasThumb(), "The dropped photograph left no thumbnail in the DNA");
+    check(dna.thumbWide == 32 && dna.thumbHigh == 24,
+          "The thumbnail did not keep the photograph's four-by-three shape: "
+              + std::to_string(dna.thumbWide) + "x" + std::to_string(dna.thumbHigh));
+    const auto first = dna.thumbIndex(0, 0);
+    check(dna.thumb[first] > 150 && dna.thumb[first + 1] < 90,
+          "The thumbnail of a red photograph did not come back red");
     file.deleteFile();
+}
+
+// Every card whose face carries a screen has to give that screen a size. A screen that is built and made visible
+// but never laid out is a component of zero by zero: it costs nothing, throws nothing, and draws nothing, so the
+// card simply comes up blank. That is what happened to Pigment, Sonic Cell and Riptide, and nothing caught it.
+void checkCardScreens(int argc, char** argv, int rackSnapshot, int panelSnapshot)
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto opened = openEditor(processor);
+    auto& editor = *opened;
+    click(editor, "next_preset");
+    check(presetName(editor) == "Initialize", "Could not reset the rack before testing the card screens");
+
+    for (const auto* card : { "stretch", "vhs", "grain", "spectral", "compressor", "convolution", "resonator",
+                              "vocoder", "pitch", "pigment", "cell", "riptide" })
+    {
+        const std::string name = card;
+        drag(editor, (name + "_cartridge").c_str(), centre(editor, "add_slot"));
+        dispatch();
+        const auto id = name + (name == "stretch" ? "_map_screen" : "_screen");
+        auto* screen = find(editor, id.c_str());
+        check(screen != nullptr, "The " + name + " card has no screen on its face");
+        check(screen->isVisible(), "The " + name + " card's screen is not visible");
+        const auto bounds = screen->getBounds();
+        check(bounds.getWidth() > 40 && bounds.getHeight() > 20,
+              "The " + name + " card's screen was never given a size, so the face comes up blank: "
+                  + std::to_string(bounds.getWidth()) + "x" + std::to_string(bounds.getHeight()));
+    }
+    // Pigment with a picture in it, so the snapshot shows the panel it draws rather than the empty mount.
+    {
+        const auto file = juce::File::createTempFile("png");
+        juce::Image image(juce::Image::ARGB, 64, 40, true);
+        for (int y = 0; y < image.getHeight(); ++y)
+            for (int x = 0; x < image.getWidth(); ++x)
+                image.setPixelAt(x, y, juce::Colour::fromHSV(static_cast<float>(x) / image.getWidth(), .85f,
+                                                             .35f + .6f * static_cast<float>(y) / image.getHeight(), 1.f));
+        juce::FileOutputStream out(file);
+        check(out.openedOk() && juce::PNGImageFormat().writeImageToStream(image, out), "Could not write a test photograph");
+        out.flush();
+        auto& screen = control<juce::Component>(editor, "pigment_screen");
+        dynamic_cast<juce::FileDragAndDropTarget&>(screen).filesDropped({ file.getFullPathName() }, 0, 0);
+        dispatch();
+        file.deleteFile();
+    }
+    if (argc > rackSnapshot)
+        snapshot(editor, argv[rackSnapshot]);
+
+    // The open panel of a card, which is where the plate's corner radius shows. A radius read from past the end of
+    // the table rounded the last cards into an ellipse, and nothing but an eye on the panel would catch it.
+    click(editor, "cell_controls");
+    dispatch();
+    check(find(editor, "effects_inspector") != nullptr, "The Sonic Cell card did not open its panel");
+    if (argc > panelSnapshot)
+        snapshot(editor, argv[panelSnapshot]);
 }
 
 void checkPatchBay(int argc, char** argv, int snapshotIndex)
@@ -2270,7 +2340,8 @@ int main(int argc, char** argv)
         checkSpectralCard(argc, argv);
         checkConvolutionCard(argc, argv);
         checkFullRack(argc, argv);
-        checkPatchBay(argc, argv, 29);
+        checkCardScreens(argc, argv, 34, 35);
+        checkPatchBay(argc, argv, 33);
         checkPigmentCard();
         checkLogoFlip(argc, argv);
         checkShapePage(argc, argv);

@@ -2044,7 +2044,11 @@ void tapeWindow(juce::Graphics& g, Area card, float leftTurn, float rightTurn)
 
 void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
 {
-    static constexpr std::array<float, 19> corners { 8.f, 14.f, 12.f, 5.f, 24.f, 10.f, 6.f, 16.f, 11.f, 7.f, 13.f, 9.f, 15.f, 10.f, 12.f, 9.f, 6.f, 11.f, 9.f };
+    // One per effect, so it has to grow with faceColours: a short array here is read past its end, and the
+    // radius that comes back rounds the plate into an ellipse.
+    static constexpr std::array<float, faceColours.size()> corners { 8.f, 14.f, 12.f, 5.f, 24.f, 10.f, 6.f, 16.f,
+                                                                     11.f, 7.f, 13.f, 9.f, 15.f, 10.f, 12.f, 9.f,
+                                                                     6.f, 11.f, 9.f, 10.f, 7.f, 13.f, 15.f };
     const auto e = safeEffect(effect);
     const auto whole = area.toFloat().reduced(.5f);
     const auto sx = whole.getWidth() / 240.f, sy = whole.getHeight() / 242.f;
@@ -3027,7 +3031,11 @@ void electricBloom(juce::Graphics& g, AreaF frame, float intensity)
 void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
 {
     // The expanded panel of a card: the same finish, header and trim as the card, spread over a larger plate.
-    static constexpr std::array<float, 19> corners { 10.f, 16.f, 14.f, 7.f, 26.f, 12.f, 8.f, 18.f, 13.f, 9.f, 15.f, 11.f, 17.f, 12.f, 14.f, 11.f, 8.f, 13.f, 11.f };
+    // One per effect, as on the card itself (see face): this table was four short of the effect count, so Clutch,
+    // Pigment, Sonic Cell and Riptide read a radius from past its end and their panels came up as ellipses.
+    static constexpr std::array<float, faceColours.size()> corners { 10.f, 16.f, 14.f, 7.f, 26.f, 12.f, 8.f, 18.f,
+                                                                     13.f, 9.f, 15.f, 11.f, 17.f, 12.f, 14.f, 11.f,
+                                                                     8.f, 13.f, 11.f, 12.f, 9.f, 15.f, 17.f };
     const auto e = safeEffect(effect);
     const auto whole = area.toFloat().reduced(1);
     const auto radius = corners[e];

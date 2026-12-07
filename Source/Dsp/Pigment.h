@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 
 namespace rack
 {
@@ -32,6 +33,21 @@ struct PigmentDna
     float edges = 0;          // share of neighbouring pixels whose luminance jumps sharply
     juce::uint32 accent = 0xff9aa3ad;  // the dominant saturated colour, for the card's screen
     bool loaded = false;
+
+    // A thumbnail of the photograph, so the card can show what it is listening to. It is kept here, in the DNA,
+    // for the same reason the numbers are: the file can be moved or deleted after a session is saved, and a card
+    // that showed a picture it could no longer hear would be lying about where its sound comes from.
+    //
+    // The longer side is thumbBox and the shorter one keeps the picture's proportions, so nothing is ever squeezed
+    // or stretched to fit -- the screen letterboxes whatever shape arrives. The audio thread never reads any of
+    // this: PigmentDnaExchange carries only the numbers above.
+    static constexpr int thumbBox = 32;
+    juce::uint8 thumbWide = 0, thumbHigh = 0;
+    std::array<juce::uint8, thumbBox * thumbBox * 3> thumb {};
+
+    // Where pixel (x, y) of the thumbnail starts in `thumb`.
+    size_t thumbIndex(int x, int y) const { return (static_cast<size_t>(y) * thumbWide + static_cast<size_t>(x)) * 3; }
+    bool hasThumb() const { return thumbWide > 0 && thumbHigh > 0; }
 
     // A flat, even DNA: what the card holds before a picture is dropped on it. All twelve bands ring equally and
     // the scan sits in the middle, so the card is a plain twelve-band resonant filter until a photograph arrives.
@@ -58,6 +74,13 @@ struct PigmentDna
         std::array<double, pigmentBands> reds {}, greens {}, blues {};
         std::array<double, pigmentColumns> columnSum {};
         std::array<int, pigmentColumns> columnCount {};
+        // The thumbnail is averaged out of the same sampling grid, so a forty-megapixel photograph costs no more
+        // to shrink than it does to analyse.
+        const auto ratio = static_cast<double>(image.getWidth()) / juce::jmax(1, image.getHeight());
+        const auto wide = ratio >= 1.0 ? thumbBox : juce::jmax(1, juce::roundToInt(thumbBox * ratio));
+        const auto high = ratio >= 1.0 ? juce::jmax(1, juce::roundToInt(thumbBox / ratio)) : thumbBox;
+        std::array<double, thumbBox * thumbBox> thumbRed {}, thumbGreen {}, thumbBlue {};
+        std::array<int, thumbBox * thumbBox> thumbCount {};
         auto luminanceSum = 0.0, luminanceSquared = 0.0, saturationSum = 0.0;
         auto jumps = 0, comparisons = 0, samples = 0;
 
@@ -92,6 +115,14 @@ struct PigmentDna
                                       column * pigmentColumns / juce::jmax(1, across)));
                 columnSum[slot] += luminance;
                 ++columnCount[slot];
+
+                const auto cell = static_cast<size_t>(juce::jlimit(0, high - 1, row * high / juce::jmax(1, down)))
+                                      * static_cast<size_t>(wide)
+                                + static_cast<size_t>(juce::jlimit(0, wide - 1, column * wide / juce::jmax(1, across)));
+                thumbRed[cell] += r;
+                thumbGreen[cell] += g;
+                thumbBlue[cell] += b;
+                ++thumbCount[cell];
 
                 if (previous >= 0)
                 {
@@ -141,6 +172,19 @@ struct PigmentDna
             if (columnCount[c] > 0)
                 dna.scan[c] = juce::jlimit(0.0f, 1.0f, static_cast<float>(columnSum[c] / columnCount[c]));
 
+        dna.thumbWide = static_cast<juce::uint8>(wide);
+        dna.thumbHigh = static_cast<juce::uint8>(high);
+        const auto byteOf = [](double value, int count)
+        {
+            return static_cast<juce::uint8>(juce::jlimit(0, 255, juce::roundToInt(value / juce::jmax(1, count) * 255.0)));
+        };
+        for (size_t cell = 0; cell < static_cast<size_t>(wide) * static_cast<size_t>(high); ++cell)
+        {
+            dna.thumb[cell * 3 + 0] = byteOf(thumbRed[cell], thumbCount[cell]);
+            dna.thumb[cell * 3 + 1] = byteOf(thumbGreen[cell], thumbCount[cell]);
+            dna.thumb[cell * 3 + 2] = byteOf(thumbBlue[cell], thumbCount[cell]);
+        }
+
         dna.loaded = true;
         return dna;
     }
@@ -160,6 +204,15 @@ struct PigmentDna
         items.add(juce::String(contrast, 3));
         items.add(juce::String(edges, 3));
         items.add(juce::String::toHexString(static_cast<int>(accent)));
+        // The thumbnail last, so a session written before the card carried one still reads (see fromText).
+        items.add(juce::String(static_cast<int>(thumbWide)));
+        items.add(juce::String(static_cast<int>(thumbHigh)));
+        const auto bytes = static_cast<size_t>(thumbWide) * static_cast<size_t>(thumbHigh) * 3;
+        juce::MemoryOutputStream encoded;
+        if (bytes > 0 && juce::Base64::convertToBase64(encoded, thumb.data(), bytes))
+            items.add(encoded.toString());
+        else
+            items.add("-");
         return items.joinIntoString(",");
     }
 
@@ -184,7 +237,23 @@ struct PigmentDna
         dna.saturation = number(at++);
         dna.contrast = number(at++);
         dna.edges = number(at++);
-        dna.accent = static_cast<juce::uint32>(fields[at].getHexValue64()) | 0xff000000u;
+        dna.accent = static_cast<juce::uint32>(fields[at++].getHexValue64()) | 0xff000000u;
+        // Everything below was added after the card shipped: a session without it simply has no picture to show,
+        // and the sound, which comes from the numbers above, is unchanged.
+        if (fields.size() >= at + 3)
+        {
+            const auto wide = juce::jlimit(0, thumbBox, fields[at++].getIntValue());
+            const auto high = juce::jlimit(0, thumbBox, fields[at++].getIntValue());
+            const auto bytes = static_cast<size_t>(wide) * static_cast<size_t>(high) * 3;
+            juce::MemoryOutputStream decoded;
+            if (bytes > 0 && juce::Base64::convertFromBase64(decoded, fields[at])
+                && decoded.getDataSize() >= bytes)
+            {
+                std::memcpy(dna.thumb.data(), decoded.getData(), bytes);
+                dna.thumbWide = static_cast<juce::uint8>(wide);
+                dna.thumbHigh = static_cast<juce::uint8>(high);
+            }
+        }
         dna.loaded = true;
         return dna;
     }

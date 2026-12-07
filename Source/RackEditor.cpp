@@ -2392,6 +2392,14 @@ public:
         g.setColour(bone.withAlpha(.14f * alpha));
         g.drawHorizontalLine(juce::roundToInt(middle), graph.getX(), graph.getRight());
         const auto slot = graph.getWidth() / static_cast<float>(cellBands);
+        // A tick every fourth band along the zero line. Without them the screen is a blank pane until the card has
+        // heard something, which reads as broken rather than as waiting.
+        for (int b = 0; b <= cellBands; b += 4)
+        {
+            const auto x = graph.getX() + slot * static_cast<float>(b);
+            g.setColour(bone.withAlpha(.1f * alpha));
+            g.fillRect(juce::Rectangle<float>(x, middle - 2.f, .8f, 4.f));
+        }
         for (int b = 0; b < cellBands; ++b)
         {
             const auto db = juce::jlimit(-18.f, 12.f, picture.field[static_cast<size_t>(b)]);
@@ -2409,6 +2417,11 @@ public:
         for (int i = 0; i < static_cast<int>(picture.cells.size()); ++i)
         {
             const auto level = picture.cells[static_cast<size_t>(i)];
+            // The slot itself, drawn whether or not anything is in it, so the memory reads as somewhere events are
+            // collecting and a producer can see how much of it is full.
+            g.setColour(bone.withAlpha(.07f * alpha));
+            g.fillRect(juce::Rectangle<float>(strip.getX() + cellSlot * static_cast<float>(i) + 1.f, strip.getY(),
+                                              juce::jmax(2.f, cellSlot - 2.f), strip.getHeight()));
             const auto cell = juce::Rectangle<float>(strip.getX() + cellSlot * static_cast<float>(i) + 1.f,
                                                      strip.getBottom() - juce::jmax(1.5f, strip.getHeight() * level),
                                                      juce::jmax(2.f, cellSlot - 2.f),
@@ -2457,20 +2470,30 @@ private:
     juce::VBlankAttachment frames { this, [this] { tick(); } };
 };
 
-// The Pigment card's screen, and the only place in the plug-in where a file is dropped: the twelve hue bars of the
-// photograph the card holds, lit at the levels they are ringing at, with the scan position running across them.
+// The Pigment card's screen, and the only place in the plug-in where a file is dropped: the photograph on the left,
+// the twelve hue bars it was reduced to on the right, both lit by what the card is doing to the sound right now.
 //
-// It draws the DNA rather than the photograph. A thumbnail would be prettier, but the file can be moved or deleted
-// after the session is saved, and a screen that shows a picture the sound no longer comes from would be a lie.
-class PigmentScreen final : public juce::Component, public juce::FileDragAndDropTarget
+// The picture comes from the thumbnail inside the DNA, never from the file, so it keeps showing after the file has
+// been moved or deleted -- a card that showed a picture it could no longer hear would be lying. It is letterboxed
+// into its panel, so a tall photograph stays tall and a wide one stays wide; nothing is ever squeezed to fit.
+//
+// What the parameters do to the sound is what they do to the picture. Each pixel is lit by the band its own colour
+// belongs to, so a photograph full of red goes dark except where the lowest band is ringing, and Depth -- which
+// decides how much of the hue histogram shapes the bands -- is visible as the picture breaking apart into the
+// colours that are sounding. The bright column is where the scan has reached, and it is as wide as Focus leaves it.
+class PigmentScreen final : public juce::Component, public juce::FileDragAndDropTarget,
+                            public juce::SettableTooltipClient
 {
 public:
     PigmentScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
-        : active(state.getRawParameterValue(prefix + "active"))
+        : active(state.getRawParameterValue(prefix + "active")),
+          focusValue(state.getRawParameterValue(prefix + "focus")),
+          depthValue(state.getRawParameterValue(prefix + "depth"))
     {
         setComponentID(prefix + "screen");
         setTitle("Colour bands of the Pigment card");
         setHelpText("Drop a photograph here, or click to choose one, to shape the twelve bands.");
+        setTooltip("Drop a photograph here, or click to choose one");
         // It has to take clicks for a dropped file to land on it. That costs the card being dragged by its screen,
         // the same as a knob does.
         setInterceptsMouseClicks(true, false);
@@ -2538,9 +2561,19 @@ public:
         g.setColour(juce::Colours::black.withAlpha(.7f));
         g.drawRoundedRectangle(area, 5, 1);
 
-        const auto graph = area.reduced(9, 0).withTrimmedTop(17).withTrimmedBottom(7);
         const auto alpha = on ? 1.f : .35f;
         const auto picture = on && source ? source() : PigmentPicture {};
+        const auto focus = focusValue != nullptr ? focusValue->load(std::memory_order_relaxed) : .5f;
+        const auto depth = depthValue != nullptr ? depthValue->load(std::memory_order_relaxed) : 1.f;
+
+        auto inner = area.reduced(7, 3);
+        const auto status = inner.removeFromTop(12);
+        // The picture takes a little over a quarter of the glass; the bars it was reduced to take the rest.
+        auto panel = inner.withTrimmedTop(2).withTrimmedBottom(2);
+        const auto frame = panel.removeFromLeft(juce::jmin(62.f, panel.getWidth() * .3f));
+        drawPhoto(g, frame, held, picture, on, focus, depth, alpha);
+
+        const auto graph = panel.withTrimmedLeft(8);
         const auto slot = graph.getWidth() / static_cast<float>(pigmentBands);
         for (int k = 0; k < pigmentBands; ++k)
         {
@@ -2568,7 +2601,6 @@ public:
             g.fillRect(juce::Rectangle<float>(x - .6f, graph.getY(), 1.2f, graph.getHeight()));
         }
 
-        const auto status = area.reduced(7, 3).removeFromTop(12);
         g.setFont(readoutFont(10.5f));
         g.setColour((held.loaded ? accent.withSaturation(.5f).brighter(.6f) : juce::Colour(0xff9aa3ad)).withAlpha(.9f * alpha));
         g.drawText(held.loaded ? "PICTURE" : "DROP A PHOTO", status, juce::Justification::centredLeft);
@@ -2586,6 +2618,128 @@ public:
     }
 
 private:
+    // The photograph panel. With no picture it is the drop target, drawn as an empty slide mount; with one it is
+    // the picture itself, letterboxed to its own proportions and lit by the sound.
+    void drawPhoto(juce::Graphics& g, juce::Rectangle<float> frame, const PigmentDna& held,
+                   const PigmentPicture& picture, bool on, float focus, float depth, float alpha)
+    {
+        g.setColour(juce::Colour(0xff05070b));
+        g.fillRoundedRectangle(frame, 3);
+
+        if (! held.hasThumb())
+        {
+            // No picture: a dashed mount with a plus in it, so it reads as somewhere to put something.
+            const juce::Path dashed = [&frame]
+            {
+                juce::Path outline;
+                outline.addRoundedRectangle(frame.reduced(2.5f), 3.f);
+                juce::Path strokedPath;
+                const float dashes[] { 3.f, 3.f };
+                juce::PathStrokeType(1.f).createDashedStroke(strokedPath, outline, dashes, 2);
+                return strokedPath;
+            }();
+            g.setColour(juce::Colours::white.withAlpha(hovering ? .75f : .3f));
+            g.fillPath(dashed);
+            const auto centre = frame.getCentre();
+            const auto arm = juce::jmin(7.f, frame.getHeight() * .18f);
+            g.setColour(juce::Colours::white.withAlpha(hovering ? .85f : .45f));
+            g.fillRect(juce::Rectangle<float>(centre.x - arm, centre.y - .9f, arm * 2, 1.8f));
+            g.fillRect(juce::Rectangle<float>(centre.x - .9f, centre.y - arm, 1.8f, arm * 2));
+            return;
+        }
+
+        refreshPhoto(held, picture, on, focus, depth);
+        const juce::Graphics::ScopedSaveState state(g);
+        g.reduceClipRegion(frame.getSmallestIntegerContainer());
+        g.setOpacity(alpha);
+        // Letterboxed, never stretched: the photograph keeps the shape it arrived in.
+        g.drawImageWithin(photo, juce::roundToInt(frame.getX()), juce::roundToInt(frame.getY()),
+                          juce::roundToInt(frame.getWidth()), juce::roundToInt(frame.getHeight()),
+                          juce::RectanglePlacement::centred, false);
+        g.setOpacity(1.f);
+        g.setColour(juce::Colours::black.withAlpha(.55f));
+        g.drawRoundedRectangle(frame.reduced(.5f), 3, 1);
+    }
+
+    // Rebuilds the lit picture. The colour of each pixel decides which band it belongs to, exactly as it did when
+    // the photograph was analysed, and that band's level is how brightly the pixel burns; a grey pixel belongs to
+    // no band in particular, so it follows the card's overall energy instead. Depth is how far the card is letting
+    // the picture shape the bands at all, so at Depth 0 the picture lights evenly and at Depth 1 it breaks apart
+    // into whichever colours are sounding.
+    void refreshPhoto(const PigmentDna& held, const PigmentPicture& picture, bool on, float focus, float depth)
+    {
+        if (bins.size() != static_cast<size_t>(held.thumbWide) * held.thumbHigh || held.thumb != binsFrom)
+            mapBins(held);
+        if (! photo.isValid() || photo.getWidth() != held.thumbWide || photo.getHeight() != held.thumbHigh)
+            photo = juce::Image(juce::Image::ARGB, held.thumbWide, held.thumbHigh, false);
+
+        auto mean = 0.f;
+        for (const auto level : picture.bands)
+            mean += level;
+        mean /= static_cast<float>(pigmentBands);
+
+        // The lit column: where the scan has reached, as wide as Focus leaves the window.
+        const auto width = juce::jlimit(.06f, 1.4f, .08f + 1.1f * (1.f - focus));
+        const auto position = juce::jlimit(0.f, 1.f, picture.position);
+        const juce::Image::BitmapData pixels(photo, juce::Image::BitmapData::writeOnly);
+        for (int y = 0; y < held.thumbHigh; ++y)
+        {
+            for (int x = 0; x < held.thumbWide; ++x)
+            {
+                const auto i = static_cast<size_t>(y) * held.thumbWide + static_cast<size_t>(x);
+                const auto at = held.thumbIndex(x, y);
+                auto light = .55f;
+                if (on)
+                {
+                    const auto band = juce::jlimit(0.f, 1.f, picture.bands[bins[i]]);
+                    const auto grey = greys[i];
+                    const auto level = grey * mean + (1.f - grey) * band;
+                    const auto u = (static_cast<float>(x) + .5f) / static_cast<float>(held.thumbWide);
+                    const auto distance = (u - position) / width;
+                    const auto window = std::exp(-distance * distance);
+                    const auto shaped = juce::jlimit(0.f, 1.f, (1.f - depth) * .55f + depth * level);
+                    // The picture is always legible and the sound lifts it, rather than the sound being the only
+                    // thing that lights it: a rack sitting idle would otherwise show a dropped photograph as a
+                    // black rectangle, and it would read as broken rather than as quiet.
+                    light = .5f + 1.f * shaped * (.35f + .65f * window);
+                }
+                // Scaled in RGB rather than through withMultipliedBrightness, which converts to HSB and back: this
+                // runs on every pixel of every visible Pigment card, every frame.
+                const auto scale = juce::jlimit(.05f, 1.9f, light);
+                const auto channel = [scale](juce::uint8 value)
+                {
+                    return static_cast<juce::uint8>(juce::jlimit(0, 255, juce::roundToInt(value * scale)));
+                };
+                pixels.setPixelColour(x, y, juce::Colour::fromRGB(channel(held.thumb[at]),
+                                                                  channel(held.thumb[at + 1]),
+                                                                  channel(held.thumb[at + 2])));
+            }
+        }
+    }
+
+    // Which of the twelve bands each thumbnail pixel belongs to, and how grey it is. Worked out once per picture:
+    // the same reading of hue the analysis used, so the screen and the sound agree.
+    void mapBins(const PigmentDna& held)
+    {
+        const auto count = static_cast<size_t>(held.thumbWide) * held.thumbHigh;
+        bins.assign(count, 0);
+        greys.assign(count, 0.f);
+        for (size_t i = 0; i < count; ++i)
+        {
+            const auto at = i * 3;
+            const auto colour = juce::Colour::fromRGB(held.thumb[at], held.thumb[at + 1], held.thumb[at + 2]);
+            bins[i] = static_cast<juce::uint8>(juce::jlimit(0, pigmentBands - 1,
+                          static_cast<int>(colour.getHue() * pigmentBands)));
+            greys[i] = juce::jlimit(0.f, 1.f, 1.f - colour.getSaturation() * 1.6f);
+        }
+        binsFrom = held.thumb;
+    }
+
+    std::vector<juce::uint8> bins;
+    std::vector<float> greys;
+    std::array<juce::uint8, PigmentDna::thumbBox * PigmentDna::thumbBox * 3> binsFrom {};
+    juce::Image photo;
+
     bool take(const juce::File& file)
     {
         const auto image = juce::ImageFileFormat::loadFrom(file);
@@ -2606,6 +2760,8 @@ private:
     }
 
     const std::atomic<float>* active;
+    const std::atomic<float>* focusValue;
+    const std::atomic<float>* depthValue;
     std::unique_ptr<juce::FileChooser> chooser;
     bool wasOn = true, hovering = false;
     juce::VBlankAttachment frames { this, [this] { tick(); } };
@@ -3455,6 +3611,12 @@ public:
             vocoderScreen->setBounds(retro::cardScreen(type));
         if (pitchScreen)
             pitchScreen->setBounds(retro::cardScreen(type));
+        if (pigmentScreen)
+            pigmentScreen->setBounds(retro::cardScreen(type));
+        if (cellScreen)
+            cellScreen->setBounds(retro::cardScreen(type));
+        if (riptideScreen)
+            riptideScreen->setBounds(retro::cardScreen(type));
         if (!tapeValues.empty())
             reels.setBounds(retro::tapeWindowBounds(getLocalBounds()).getSmallestIntegerContainer());
     }
@@ -7765,10 +7927,15 @@ public:
         g.setColour(juce::Colours::white.withAlpha(.08f));
         g.drawRoundedRectangle(area.reduced(1.4f), 7, 1);
         retro::title(g, headerArea.toNearestInt(), "PATCH BAY", modules.size(), 20.f);
+        // Two short lines in a band of their own. They used to be drawn in the header's own rectangle pushed down
+        // a little, which reached into the caption row below and printed over CARD, TAP and FEED.
         g.setFont(readoutFont(10.f));
         g.setColour(juce::Colour(0xff8fa3ad));
-        g.drawText("TAP sends what a card adds to a bus. FEED reads a card's input from one.",
-                   headerArea.translated(0, 18).toNearestInt(), juce::Justification::centred);
+        const auto note = noteArea.toNearestInt();
+        g.drawText("TAP copies a card's wet output onto bus A or bus B.",
+                   note.withHeight(note.getHeight() / 2), juce::Justification::centred);
+        g.drawText("FEED makes a card listen to a bus instead of the card before it.",
+                   note.withTrimmedTop(note.getHeight() / 2), juce::Justification::centred);
         // The column captions sit over the scroll view.
         g.setFont(readoutFont(10.5f));
         g.setColour(juce::Colour(0xffb9c8d0));
@@ -7790,8 +7957,9 @@ public:
     {
         auto area = getLocalBounds().reduced(14, 12);
         close.setBounds(area.removeFromTop(0).withSize(18, 18).withX(getWidth() - 32).withY(12));
-        headerArea = area.removeFromTop(34).toFloat();
-        captionArea = area.removeFromTop(16).toFloat();
+        headerArea = area.removeFromTop(26).toFloat();
+        noteArea = area.removeFromTop(28).toFloat();
+        captionArea = area.removeFromTop(18).toFloat();
         auto footer = area.removeFromBottom(74);
         view.setBounds(area.withTrimmedBottom(6));
         rows.setSize(view.getWidth() - 10, juce::jmax(view.getHeight(), static_cast<int>(list.size()) * rowHeight + 4));
@@ -7866,7 +8034,7 @@ private:
     std::vector<std::unique_ptr<ParameterTile>> returns;
     juce::Viewport view;
     Rows rows;
-    juce::Rectangle<float> headerArea, captionArea;
+    juce::Rectangle<float> headerArea, noteArea, captionArea;
 };
 
 // Patch cables from the master section's jacks to the knobs on the cards. Each cable is one of the four routes of
