@@ -24,6 +24,11 @@ struct SpectralControls
     float tone = .5f;      // 0 dark, .5 flat, 1 bright
     float mix = .5f;       // 0 to 1
     int division = 18;     // Freeze recapture, see GranularCloud::divisionNames (18 is one bar)
+    // Smear only. Every one of the three is neutral at its default, so a preset saved before they existed
+    // plays back exactly as it did.
+    float smearTilt = 0;   // -1 lows hold longest, 0 the whole band alike, 1 highs hold longest
+    float smearBlur = 0;   // 0 to 1; how far the held magnitudes spread across neighbouring bins
+    float smearShimmer = 0;// 0 to 1; how much of an octave-up copy of the tail folds back into the tail
 };
 
 // What the card's screen shows: the output spectrum as log-spaced bars, and the window in use.
@@ -298,7 +303,7 @@ private:
         {
             std::vector<float> out, time;
             std::vector<float> mag, ph, prevPh, inst, held, acc, adv, chase, frozenTarget, frozenCurrent, frozenPhase,
-                outMag, outPhase, sorted;
+                outMag, outPhase, sorted, blurred;
             int64_t nextStart = 0;
             bool capture = false;
             int lastMode = -1;
@@ -315,9 +320,10 @@ private:
                 c.out.assign(static_cast<size_t>(2 * largest), 0.0f);
                 c.time.assign(static_cast<size_t>(2 * largest), 0.0f);
                 for (auto* v : { &c.mag, &c.ph, &c.prevPh, &c.inst, &c.held, &c.acc, &c.adv, &c.chase, &c.frozenTarget,
-                                 &c.frozenCurrent, &c.frozenPhase, &c.outMag, &c.outPhase, &c.sorted })
+                                 &c.frozenCurrent, &c.frozenPhase, &c.outMag, &c.outPhase, &c.sorted, &c.blurred })
                     v->assign(bins, 0.0f);
             }
+            logPos.assign(bins, 0.0f);
         }
 
         // Starts this engine over at `at` with a new window. Frames are computed from the shared input history, so
@@ -332,6 +338,17 @@ private:
             win = hann;
             fftScale = scale;
             readyPos = -1;
+            // Where each bin sits on the log axis the card's screen draws, 40 Hz to 18 kHz. Computed here, once per
+            // window, because Smear's tilt needs it on every bin of every frame.
+            {
+                const auto bins = n / 2 + 1;
+                const auto span = std::log(18000.0f / 40.0f);
+                for (int k = 0; k < bins; ++k)
+                {
+                    const auto hz = static_cast<float>(k) * static_cast<float>(sampleRateForBars) / static_cast<float>(n);
+                    logPos[static_cast<size_t>(k)] = juce::jlimit(0.0f, 1.0f, std::log(juce::jmax(40.0f, hz) / 40.0f) / span);
+                }
+            }
             for (int c = 0; c < 2; ++c)
             {
                 auto& channel = ch[static_cast<size_t>(c)];
@@ -392,6 +409,25 @@ private:
 
         static float wrap(float x) { return x - 2.0f * pi * std::round(x / (2.0f * pi)); }
 
+        // Spreads the held magnitudes sideways with repeated three-tap [a, 1-2a, a] passes. The phases are left
+        // as they are: diffuse magnitudes over singing phases is what turns a held note into a band of cloud
+        // instead of a chorus of itself. At blur 0 nothing runs at all, so the output is bit for bit the old one.
+        void smear(Channel& c, int bins)
+        {
+            const auto blur = juce::jlimit(0.0f, 1.0f, params->smearBlur);
+            if (blur <= 0.0f || bins < 3)
+                return;
+            const auto a = .25f * blur;
+            const auto passes = 1 + static_cast<int>(blur * 3.0f);
+            const auto top = static_cast<size_t>(bins - 1);
+            for (int pass = 0; pass < passes; ++pass)
+            {
+                std::copy(c.outMag.begin(), c.outMag.begin() + bins, c.blurred.begin());
+                for (size_t k = 1; k < top; ++k)
+                    c.outMag[k] = c.blurred[k] * (1.0f - 2.0f * a) + (c.blurred[k - 1] + c.blurred[k + 1]) * a;
+            }
+        }
+
         void frame(Channel& c, const float* input, int64_t mask, int64_t start, bool picture)
         {
             const auto bins = n / 2 + 1;
@@ -432,23 +468,36 @@ private:
                 case SpectralMode::smear:
                 {
                     const auto decay = .80f + .195f * amount;
+                    const auto tilt = juce::jlimit(-1.0f, 1.0f, params->smearTilt);
+                    const auto shimmer = juce::jlimit(0.0f, 1.0f, params->smearShimmer);
+                    // The release is held *= decay, so its time constant is -1 / ln(decay) hops. Scaling the
+                    // exponent per bin scales that time: 1 leaves the bin alone, 4 shortens it fourfold, .25
+                    // lengthens it fourfold. At tilt 0 the scale is 1 across the band and this is the old loop.
+                    const auto logDecay = std::log(decay);
                     for (int k = 0; k < bins; ++k)
                     {
                         const auto ks = static_cast<size_t>(k);
-                        if (c.mag[ks] >= c.held[ks] * decay)
+                        const auto bin = tilt == 0.0f
+                                       ? decay
+                                       : std::exp(logDecay * std::pow(4.0f, -tilt * (logPos[ks] - .5f) * 2.0f));
+                        if (c.mag[ks] >= c.held[ks] * bin)
                         {
                             c.held[ks] = c.mag[ks];
                             c.acc[ks] = c.ph[ks];
                             c.adv[ks] = c.inst[ks];
+                            c.outMag[ks] = c.held[ks];
                         }
                         else
                         {
-                            c.held[ks] *= decay;
+                            c.held[ks] *= bin;
                             c.acc[ks] = wrap(c.acc[ks] + c.adv[ks]);
+                            // Only a releasing bin takes the octave fold, so the hit itself stays clean and the
+                            // shimmer grows in behind it.
+                            c.outMag[ks] = c.held[ks] + (shimmer > 0.0f ? c.held[ks / 2] * shimmer * .7f : 0.0f);
                         }
-                        c.outMag[ks] = c.held[ks];
                         c.outPhase[ks] = c.acc[ks];
                     }
+                    smear(c, bins);
                     break;
                 }
                 case SpectralMode::drift:
@@ -562,6 +611,7 @@ private:
         }
 
         std::array<Channel, 2> ch;
+        std::vector<float> logPos;
         std::array<std::atomic<float>, barCount> display {};
         juce::dsp::FFT* fft = nullptr;
         const float* win = nullptr;

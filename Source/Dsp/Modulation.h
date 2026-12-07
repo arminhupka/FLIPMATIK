@@ -47,6 +47,7 @@ enum ModTarget
     distortionTightTarget, distortionGateTarget, tonewheelLowFreqTarget, tonewheelMid1QTarget,
     tonewheelMid2QTarget, tonewheelHighFreqTarget, tonewheelOutputTarget, slurryMixTarget,
     resonatorGainTarget,
+    spectralSmearTiltTarget, spectralSmearBlurTarget, spectralSmearShimmerTarget,
     modTargetCount
 };
 using ModOffsets = std::array<float, modTargetCount>;

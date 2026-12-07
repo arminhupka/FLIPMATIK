@@ -34,7 +34,13 @@ struct ResonatorPicture
 class ResonatorBank
 {
 public:
-    static juce::StringArray bodyNames() { return { "Strings", "Bell", "Kalimba", "Glass", "Pipe" }; }
+    // APPEND ONLY. The host parameter is a choice built from this list and sessions save the index, so
+    // inserting a name would retune every saved preset to a different body.
+    static juce::StringArray bodyNames()
+    {
+        return { "Strings", "Bell", "Kalimba", "Glass", "Pipe",
+                 "Marimba", "Steel", "Tube", "Gamelan", "Can" };
+    }
 
     void prepare(double sampleRate, ResonatorControls controls)
     {
@@ -156,14 +162,27 @@ private:
 
     static const std::vector<Partial>& partials(int body)
     {
-        static const std::array<std::vector<Partial>, 5> all {{
-            { { 1, 1 }, { 2, .55f }, { 3, .3f }, { 4, .15f } },
-            { { 1, 1 }, { 2.76f, .7f }, { 5.40f, .5f }, { 8.93f, .35f }, { 13.3f, .2f } },
-            { { 1, 1 }, { 4, .25f } },
-            { { 1, 1 }, { 2.32f, .6f }, { 4.25f, .4f }, { 6.63f, .25f } },
-            { { 1, 1 }, { 3, .45f }, { 5, .25f }, { 7, .12f } }
+        // Ratio, then level. A ratio is the partial's frequency against the note: whole numbers ring
+        // harmonic and musical, anything between them reads as struck metal, wood or glass.
+        static const std::array<std::vector<Partial>, 10> all {{
+            { { 1, 1 }, { 2, .55f }, { 3, .3f }, { 4, .15f } },                                     // Strings
+            { { 1, 1 }, { 2.76f, .7f }, { 5.40f, .5f }, { 8.93f, .35f }, { 13.3f, .2f } },          // Bell
+            { { 1, 1 }, { 4, .25f } },                                                              // Kalimba
+            { { 1, 1 }, { 2.32f, .6f }, { 4.25f, .4f }, { 6.63f, .25f } },                          // Glass
+            { { 1, 1 }, { 3, .45f }, { 5, .25f }, { 7, .12f } },                                    // Pipe
+            // A wooden bar: a strong partial near four times the note and a faint one near ten, which is
+            // what makes a marimba read as wood rather than metal.
+            { { 1, 1 }, { 3.90f, .42f }, { 9.20f, .14f } },                                         // Marimba
+            // Tuned steel: clusters sitting just off the harmonics, so the note beats against itself.
+            { { 1, 1 }, { 2, .6f }, { 2.40f, .45f }, { 3.60f, .3f }, { 4.80f, .18f } },             // Steel
+            // Octaves only. Hollow and clean, and the one body that stays usable far down in the bass.
+            { { 1, 1 }, { 2, .5f }, { 4, .22f }, { 8, .08f } },                                     // Tube
+            // Stretched well past harmonic, the shimmering mistuned ring of struck bronze.
+            { { 1, 1 }, { 2.40f, .66f }, { 4.90f, .46f }, { 7.30f, .3f }, { 10.1f, .16f } },        // Gamelan
+            // Dense and barely tuned at all: struck junk metal. Percussive input turns to hollow clank.
+            { { 1, 1 }, { 1.59f, .72f }, { 2.14f, .55f }, { 2.92f, .4f }, { 3.50f, .26f } }         // Can
         }};
-        return all[static_cast<size_t>(juce::jlimit(0, 4, body))];
+        return all[static_cast<size_t>(juce::jlimit(0, bodyNames().size() - 1, body))];
     }
 
     // Lays out the bank: every note of the chord times every partial of the body. Each resonator keeps its ringing

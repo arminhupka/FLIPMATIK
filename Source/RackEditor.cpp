@@ -165,7 +165,8 @@ constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "resampler_stutter", "resonator_spread", "resonator_width", "vocoder_response", "vocoder_sibilance",
     "pitch_fine", "pitch_glide", "distortion_level", "distortion_bias", "distortion_tight", "distortion_gate",
     "tonewheel_low_freq", "tonewheel_mid1_q", "tonewheel_mid2_q", "tonewheel_high_freq", "tonewheel_output",
-    "slurry_mix", "resonator_gain" };
+    "slurry_mix", "resonator_gain",
+    "spectral_smear_tilt", "spectral_smear_blur", "spectral_smear_shimmer" };
 
 // The modulation sources in the order of their jacks: parameter prefix and cable colour.
 constexpr std::array<const char*, 9> sourcePrefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_",

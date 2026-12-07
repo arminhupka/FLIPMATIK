@@ -75,6 +75,7 @@ enum Parameter
     slurryActive, slurryType, slurryCutoff, slurryResonance, slurryDrive, slurryMix,
     globalBypass,
     resonatorGain,
+    spectralSmearTilt, spectralSmearBlur, spectralSmearShimmer,
     parameterCount
 };
 
@@ -125,7 +126,8 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "tonewheel_mid1_q", "tonewheel_mid2_freq", "tonewheel_mid2_gain", "tonewheel_mid2_q", "tonewheel_high_freq",
     "tonewheel_high_gain", "tonewheel_output",
     "slurry_active", "slurry_type", "slurry_cutoff", "slurry_resonance", "slurry_drive", "slurry_mix",
-    "global_bypass", "resonator_gain"
+    "global_bypass", "resonator_gain",
+    "spectral_smear_tilt", "spectral_smear_blur", "spectral_smear_shimmer"
 };
 
 enum Module
@@ -504,6 +506,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(spectralTone, "Prism Tone", "%", 0, 100, .1f, 50);
     number(spectralMix, "Prism Mix", "%", 0, 100, .1f, 50);
     choice(spectralRate, "Prism Rate", rack::GranularCloud::divisionNames(), 18);
+    // Smear only, and all three neutral at their defaults: a session saved before they existed loads them at 0
+    // and sounds exactly as it did. See docs/superpowers/specs/2026-12-07-smear-expansion-design.md.
+    number(spectralSmearTilt, "Prism Smear Tilt", "%", -100, 100, .1f, 0);
+    number(spectralSmearBlur, "Prism Smear Blur", "%", 0, 100, .1f, 0);
+    number(spectralSmearShimmer, "Prism Smear Shimmer", "%", 0, 100, .1f, 0);
     toggle(transportStop, "Tape Stop", false);
     number(transportStopTime, "Tape Stop Time", "ms", 50, 4000, 1, 900, 700);
     number(transportStartTime, "Tape Start Time", "ms", 20, 2000, 1, 350, 300);
@@ -2009,6 +2016,9 @@ private:
         c.tone = route(percent(spectralTone, layer), m, rack::spectralToneTarget, 0, 1);
         c.mix = route(percent(spectralMix, layer), m, rack::spectralMixTarget, 0, 1);
         c.division = juce::jlimit(0, 25, option(spectralRate, layer));
+    c.smearTilt = route(value(spectralSmearTilt, layer) * .01f, m, rack::spectralSmearTiltTarget, -1, 1);
+    c.smearBlur = route(percent(spectralSmearBlur, layer), m, rack::spectralSmearBlurTarget, 0, 1);
+    c.smearShimmer = route(percent(spectralSmearShimmer, layer), m, rack::spectralSmearShimmerTarget, 0, 1);
         return c;
     }
 

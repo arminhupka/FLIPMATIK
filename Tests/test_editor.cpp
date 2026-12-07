@@ -1,4 +1,6 @@
 ﻿#include "PresetFile.h"
+#include "Dsp/Tuned.h"
+#include "Dsp/Vocoder.h"
 #include "EffectNames.h"
 #include "RackEditor.h"
 #include "RackPresets.h"
@@ -2169,8 +2171,10 @@ int main(int argc, char** argv)
         checkFullRack(argc, argv);
         checkLogoFlip(argc, argv);
         checkShapePage(argc, argv);
-        checkTunedCard("Resonator", { "decay", "tone", "width", "mix" }, "chord", 12, argc, argv, 26);
-        checkTunedCard("Vocoder", { "formant", "response", "sibilance", "mix" }, "carrier", 5, argc, argv, 27);
+        checkTunedCard("Resonator", { "decay", "tone", "width", "mix" }, "chord",
+                       rack::Harmony::chordNames().size(), argc, argv, 26);
+        checkTunedCard("Vocoder", { "formant", "response", "sibilance", "mix" }, "carrier",
+                       rack::VocoderBank::carrierNames().size(), argc, argv, 27);
         checkStretchCard(argc, argv);
         checkUniformScaling(argc, argv);
         const std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());

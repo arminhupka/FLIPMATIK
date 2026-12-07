@@ -35,7 +35,12 @@ struct VocoderPicture
 class VocoderBank
 {
 public:
-    static juce::StringArray carrierNames() { return { "Choir", "Robot", "Buzz", "Whisper", "Organ" }; }
+    // APPEND ONLY. The host parameter is a choice built straight from this list and saved sessions store the
+    // index, so inserting a name would repoint every preset's carrier to a different sound.
+    static juce::StringArray carrierNames()
+    {
+        return { "Choir", "Robot", "Buzz", "Whisper", "Organ", "Glass", "Reed", "Sub", "Metal" };
+    }
     static juce::StringArray bandNames() { return { "8", "16", "24" }; }
 
     void prepare(double sampleRate, VocoderControls controls)
@@ -51,6 +56,9 @@ public:
         sibilant = {};
         attack = static_cast<float>(1.0 - std::exp(-1.0 / (rate * .002)));
         carrierFollow = static_cast<float>(1.0 - std::exp(-1.0 / (rate * .01)));
+        auxPhase = {};
+        pwmPhase = 0;
+        pwmStep = .3 / rate;   // Reed's pulse width breathes at 0.3 Hz
         match.prepare(rate);
         const auto corner = std::tan(juce::MathConstants<double>::pi * std::min(5500.0, .45 * rate) / rate);
         sibilantCoefficients = BiquadCoefficients::pass(corner, .7071, true);
@@ -63,7 +71,7 @@ public:
     // Audio thread, once per block.
     void setTargets(VocoderControls controls)
     {
-        carrier = juce::jlimit(0, 4, controls.carrier);
+        carrier = juce::jlimit(0, carrierNames().size() - 1, controls.carrier);
         release = static_cast<float>(1.0 - std::exp(-1.0 / (rate * juce::jlimit(2.0f, 200.0f, controls.responseMs) * .001)));
         formant.setTargetValue(juce::jlimit(-12.0f, 12.0f, controls.formant));
         sibilance.setTargetValue(controls.sibilance);
@@ -274,7 +282,63 @@ private:
                 advance(single);
                 break;
             }
-            default: // Whisper: noise.
+            case 5: // Glass: a sine with odd partials over it, hollow and bell-like. Integer ratios only, so a
+                    // partial stays continuous across a phase wrap without needing its own accumulator.
+                for (int v = 0; v < voiceCount; ++v)
+                {
+                    auto& voice = voices[static_cast<size_t>(v)];
+                    const auto angle = juce::MathConstants<double>::twoPi * voice.phase;
+                    const auto limit = .5 / std::max(voice.step, 1.0e-9);   // highest harmonic below Nyquist
+                    auto sample = std::sin(angle);
+                    if (3.0 < limit) sample += .30 * std::sin(3.0 * angle);
+                    if (5.0 < limit) sample += .12 * std::sin(5.0 * angle);
+                    out[voice.pan < 0 ? 0 : 1] += static_cast<float>(.8 * sample);
+                    advance(voice);
+                }
+                break;
+            case 6: // Reed: a pulse whose width breathes, built as the difference of two saws so it stays
+                    // band-limited by the same polyBLEP edges.
+            {
+                pwmPhase += pwmStep;
+                pwmPhase -= std::floor(pwmPhase);
+                const auto width = .5 + .35 * std::sin(juce::MathConstants<double>::twoPi * pwmPhase);
+                for (int v = 0; v < voiceCount; ++v)
+                {
+                    auto& voice = voices[static_cast<size_t>(v)];
+                    auto shifted = voice.phase + width;
+                    shifted -= std::floor(shifted);
+                    const auto sample = .5 * (saw(voice.phase, voice.step) - saw(shifted, voice.step));
+                    out[voice.pan < 0 ? 0 : 1] += static_cast<float>(sample);
+                    advance(voice);
+                }
+                break;
+            }
+            case 7: // Sub: a sine an octave under the root with the root itself over it, so the input sings
+                    // as bass instead of as a voice.
+            {
+                single.step = .5 * rootStep;
+                const auto angle = juce::MathConstants<double>::twoPi * single.phase;
+                const auto sample = static_cast<float>(std::sin(angle) + .35 * std::sin(2.0 * angle));
+                out = { sample, sample };
+                advance(single);
+                break;
+            }
+            case 8: // Metal: every note ring-modulated by an inharmonic partner a tritone-ish ratio above, which
+                    // turns the chord tuned-metallic. Needs its own accumulator because the ratio is irrational.
+                for (int v = 0; v < voiceCount; ++v)
+                {
+                    auto& voice = voices[static_cast<size_t>(v)];
+                    auto& aux = auxPhase[static_cast<size_t>(v)];
+                    aux += std::min(voice.step * 1.4142135623730951, .49);
+                    aux -= std::floor(aux);
+                    const auto sample = std::sin(juce::MathConstants<double>::twoPi * voice.phase)
+                                      * std::sin(juce::MathConstants<double>::twoPi * aux);
+                    out[voice.pan < 0 ? 0 : 1] += static_cast<float>(sample);
+                    advance(voice);
+                }
+                break;
+            case 3:  // Whisper: noise. Also the safe landing for a carrier index from a newer session.
+            default:
                 out = { random.nextFloat() * 2.0f - 1.0f, random.nextFloat() * 2.0f - 1.0f };
                 break;
         }
@@ -287,9 +351,13 @@ private:
         modulatorLevels = {};
         carrierLevels = {};
         sibilant = {};
+        auxPhase = {};
+        pwmPhase = 0;
     }
 
     std::array<Voice, maxVoices> voices;
+    std::array<double, maxVoices> auxPhase {};   // Metal's inharmonic partner, one per voice
+    double pwmPhase = 0, pwmStep = 0;            // Reed's pulse-width LFO
     Voice single;
     int voiceCount = 0, carrier = 0, bandCount = 16;
     double rootStep = 0, q = 4;
