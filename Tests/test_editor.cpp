@@ -2,6 +2,7 @@
 #include "Dsp/Tuned.h"
 #include "Dsp/Vocoder.h"
 #include "EffectNames.h"
+#include "ModulationTargets.h"
 #include "RackEditor.h"
 #include "RackPresets.h"
 #include "RetroArt.h"
@@ -1198,6 +1199,72 @@ void checkEveryKnobPatches()
     }
 }
 
+// Every modulation target names the knob it drives, and names it in the host's own target list at the same index.
+//
+// These are two separate tables: the ids the editor drops cables on (rack::modulationKnobs) and the names the
+// host shows in a route's Target list (Modulator::destinations()). They are indexed by the same enum, so one
+// shorter than the other -- or one entry out of step -- silently points cables at the wrong knob. The names list
+// had in fact stopped at Windharp Gain and was 83 entries short, so a cable dropped on anything appended after it
+// set an index the choice parameter could not hold and clamped to the last name: every knob of Prism's Smear,
+// Clutch, Pigment, SONIC CELL and Riptide, and both dots on every card, patched Windharp Gain instead.
+void checkEveryTargetNamesItsKnob()
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto* targets = dynamic_cast<const juce::AudioParameterChoice*>(&parameter(processor, "lfo_1_target_1"));
+    check(targets != nullptr, "LFO 1 has no target list");
+    check(targets->choices.size() == static_cast<int>(rack::modTargetCount),
+          ("The target list holds " + juce::String(targets->choices.size()) + " names for "
+           + juce::String(static_cast<int>(rack::modTargetCount)) + " targets").toRawUTF8());
+    for (int t = 1; t < static_cast<int>(rack::modTargetCount); ++t)
+    {
+        const juce::String id(rack::modulationKnobs[static_cast<size_t>(t)]);
+        check(id.isNotEmpty(), ("Target " + juce::String(t) + " drives no parameter").toRawUTF8());
+        const auto expected = parameter(processor, id).getName(100);
+        check(targets->choices[t] == expected,
+              ("Target " + juce::String(t) + " drives " + id + " (" + expected + ") but the host's list calls it "
+               + targets->choices[t]).toRawUTF8());
+    }
+}
+
+// The Dry and Wet dots on a card's dock bar are two more patchable knobs, and the cable layer has to be able to
+// find them. They are mounted on the slot rather than on the drawer's face, and while the search for a knob
+// started at the drawer a cable patched to a dot had no knob to end in: it hung loose by its own jack, could not
+// be unplugged at the card, and the two dots read as sockets that did nothing while plainly being heard.
+void checkCardDotsTakeCables()
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto opened = openEditor(processor);
+    auto& editor = *opened;
+    click(editor, "next_preset");
+    check(presetName(editor) == "Initialize", "Could not reset the rack before the dot check");
+    drag(editor, "delay_cartridge", centre(editor, "add_slot"));
+    dispatch();
+    auto& cables = control<juce::Component>(editor, "patch_cables");
+    auto* targets = dynamic_cast<juce::AudioParameterChoice*>(&parameter(processor, "lfo_1_target_1"));
+    check(targets != nullptr, "LFO 1 has no target list");
+    for (const auto* id : { "delay_dry_dot", "delay_wet_dot" })
+    {
+        auto& dot = control<juce::Slider>(editor, id);
+        // The ring is the square at the left of the dot's bounds; the room beside it is its socket.
+        const auto ring = static_cast<float>(juce::jmin(dot.getWidth(), dot.getHeight()));
+        const auto at = juce::Point<float>(ring * .5f, static_cast<float>(dot.getHeight()) * .5f);
+        dragWithin(cables, cables.getLocalPoint(&editor, centre(editor, "lfo_1_jack")).toFloat(),
+                   cables.getLocalPoint(&dot, at));
+        const auto chosen = juce::roundToInt(value(processor, "lfo_1_target_1"));
+        check(chosen > 0, (juce::String("The ") + id + " dot would not take a patch cable").toRawUTF8());
+        check(targets->choices[chosen].equalsIgnoreCase(parameter(processor, id).getName(100)),
+              (juce::String("A cable on ") + id + " patched " + targets->choices[chosen] + " instead").toRawUTF8());
+        // And the plug lands in the dot's own socket, where a hand can reach it and pull it back out.
+        (void) editor.createComponentSnapshot(editor.getLocalBounds());
+        const auto socket = cables.getLocalPoint(&dot, at + juce::Point<float>(ring * .5f + 7.5f, 0.f));
+        check(cables.hitTest(juce::roundToInt(socket.x), juce::roundToInt(socket.y)),
+              (juce::String("The cable on ") + id + " left no plug at the dot to pull out").toRawUTF8());
+        set(processor, "lfo_1_target_1", 0);
+    }
+}
+
 // Every cartridge's host parameters carry the cartridge's own name ("Halo Decay"), so the knob captions, which
 // drop that name, and the host's parameter list agree, and every modulation target names a real parameter. The IDs
 // keep the old effect names, so sessions and presets saved before the rename still load.
@@ -2350,7 +2417,9 @@ int main(int argc, char** argv)
         checkCablesWhileScrolling(argc, argv);
         checkCablesSway();
         checkEffectNames();
+        checkEveryTargetNamesItsKnob();
         checkEveryKnobPatches();
+        checkCardDotsTakeCables();
         checkMixedRackPatching(false);
         checkMixedRackPatching(true);
         checkArtGradientsFinite();

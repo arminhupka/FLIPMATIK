@@ -1,3 +1,4 @@
+#include "ModulationTargets.h"
 #include "RackEditor.h"
 #include "EffectNames.h"
 #include "RackPresets.h"
@@ -102,6 +103,13 @@ juce::Rectangle<float> knobArea(const juce::Slider& slider, juce::Rectangle<int>
     const auto compact = static_cast<bool>(properties["cassette_compact"]);
     const auto hero = static_cast<bool>(properties["cassette_hero"]);
     const auto room = juce::jmin(sliderBounds.getWidth(), sliderBounds.getHeight());
+    // A dock-bar dot is a ring at the left of its bounds; the room to its right is its patch socket, which is
+    // part of the dot's own component so that the socket the eye sees and the socket a cable lands in are worked
+    // out by one piece of arithmetic and cannot drift apart.
+    if (static_cast<bool>(properties["cassette_dot"]))
+        return juce::Rectangle<float>(static_cast<float>(room), static_cast<float>(room))
+            .withCentre({ static_cast<float>(sliderBounds.getX()) + static_cast<float>(room) * .5f,
+                          sliderBounds.toFloat().getCentreY() });
     // A hero knob leaves room around it for its printed scale.
     const auto diameter = hero ? juce::jmin(room - 10, 70) : juce::jmin(room, compact ? 47 : 52);
     return juce::Rectangle<float>(static_cast<float>(diameter), static_cast<float>(diameter))
@@ -146,66 +154,10 @@ float dropHeight(float u)
 // the rack, so a signal patch never reads as a modulation cable.
 inline juce::Colour patchBusColour(int bus) { return bus == 0 ? juce::Colour(0xffe8eef2) : juce::Colour(0xffffb01f); }
 
-// Parameter ids of the knobs each modulation target drives, in the order of rack::ModTarget.
-constexpr std::array<const char*, modTargetCount> modulationKnobs {
-    "", "tape_depth", "tape_wow_rate", "tremolo_depth", "tremolo_rate", "saturation_drive", "saturation_mix",
-    "resampler_drive", "resampler_rate", "chorus_depth", "chorus_saturation", "chorus_mix", "delay_feedback",
-    "delay_saturation", "delay_mix", "reverse_forward", "reverse_pitch", "reverse_mix", "reverb_decay",
-    "reverb_mix", "stretch_ratio", "stretch_cycle", "stretch_mix", "vhs_wear", "vhs_tracking", "vhs_wobble",
-    "vhs_mix", "tape_flutter_rate", "tape_flutter_amount", "tremolo_shape", "saturation_frequency",
-    "saturation_tone", "resampler_jitter", "chorus_rate", "chorus_width", "delay_analog", "reverse_highpass",
-    "reverb_size", "reverb_pre_delay", "grain_size", "grain_density", "grain_pitch", "grain_mix",
-    "grain_position", "grain_feedback", "grain_window", "grain_pitch_random", "grain_size_random",
-    "grain_density_random", "grain_width", "grain_offset", "grain_voices", "grain_stretch_speed",
-    "grain_tone_lowpass", "grain_tone_highpass", "spectral_amount", "spectral_tone", "spectral_mix",
-    "convolution_width", "convolution_mix", "resonator_decay", "resonator_tone", "resonator_mix", "vocoder_formant",
-    "vocoder_mix", "convolution_dry", "pitch_semitones", "pitch_formant", "pitch_mix",
-    "distortion_drive", "distortion_tone", "distortion_mix",
-    "tonewheel_low_gain", "tonewheel_mid1_gain", "tonewheel_mid2_gain", "tonewheel_high_gain",
-    "tonewheel_mid1_freq", "tonewheel_mid2_freq", "slurry_cutoff", "slurry_resonance", "slurry_drive",
-    "delay_feedback_right", "tape_aged_color", "tape_noise_gain", "tape_dropout_rate", "tape_dropout_depth",
-    "chorus_analog", "delay_warp", "delay_time", "delay_time_right", "delay_highpass", "delay_lowpass",
-    "delay_mod_rate", "delay_mod_depth", "reverse_lowpass", "reverb_early_late", "reverb_highpass",
-    "reverb_lowpass", "reverb_mod_rate", "reverb_mod_depth", "reverb_saturation", "stretch_start", "stretch_land",
-    "stretch_overlap", "grain_highpass", "grain_lowpass", "resampler_bits", "resampler_starve", "resampler_skew",
-    "resampler_stutter", "resonator_spread", "resonator_width", "vocoder_response", "vocoder_sibilance",
-    "pitch_fine", "pitch_glide", "distortion_level", "distortion_bias", "distortion_tight", "distortion_gate",
-    "tonewheel_low_freq", "tonewheel_mid1_q", "tonewheel_mid2_q", "tonewheel_high_freq", "tonewheel_output",
-    "slurry_mix", "resonator_gain",
-    "spectral_smear_tilt", "spectral_smear_blur", "spectral_smear_shimmer",
-    "compressor_threshold", "compressor_ratio", "compressor_attack", "compressor_release", "compressor_makeup",
-    "compressor_lean", "compressor_bloom", "compressor_split", "compressor_crossover", "compressor_ghost",
-    "compressor_drive", "compressor_mix",
-    "pigment_depth", "pigment_scan", "pigment_focus", "pigment_tilt", "pigment_drive", "pigment_mix",
-    "cell_mutation", "cell_distance", "cell_motion", "cell_evolve", "cell_punch", "cell_mix",
-    "riptide_spread", "riptide_tilt", "riptide_reverse", "riptide_span", "riptide_grip", "riptide_mix",
-    // The two dots on every card, in Module order, Dry then Wet (see rack::dryDotTarget).
-    "tape_dry_dot", "tape_wet_dot", "tremolo_dry_dot", "tremolo_wet_dot", "saturation_dry_dot", "saturation_wet_dot",
-    "resampler_dry_dot", "resampler_wet_dot", "chorus_dry_dot", "chorus_wet_dot", "delay_dry_dot", "delay_wet_dot",
-    "reverse_dry_dot", "reverse_wet_dot", "reverb_dry_dot", "reverb_wet_dot", "stretch_dry_dot", "stretch_wet_dot",
-    "vhs_dry_dot", "vhs_wet_dot", "grain_dry_dot", "grain_wet_dot", "spectral_dry_dot", "spectral_wet_dot",
-    "convolution_dry_dot", "convolution_wet_dot", "resonator_dry_dot", "resonator_wet_dot", "vocoder_dry_dot", "vocoder_wet_dot",
-    "pitch_dry_dot", "pitch_wet_dot", "distortion_dry_dot", "distortion_wet_dot", "tonewheel_dry_dot", "tonewheel_wet_dot",
-    "slurry_dry_dot", "slurry_wet_dot", "compressor_dry_dot", "compressor_wet_dot", "pigment_dry_dot", "pigment_wet_dot",
-    "cell_dry_dot", "cell_wet_dot", "riptide_dry_dot", "riptide_wet_dot",
-    "pigment_excite", "pigment_texture",
-    // SONIC CELL's transport amount, last in ModTarget and so last here.
-    "cell_transport" };
-
-// modulationKnobs is sized by modTargetCount, so a target appended to ModTarget without a name appended here
-// still compiles: a short initialiser list is legal and value-initialises the rest, leaving a null const char*
-// behind the new target. That is a crash waiting on whoever next opens the modulation panel, and nothing says a
-// word about it at build time. This makes it say one.
-constexpr bool everyModTargetIsNamed()
-{
-    for (const auto* name : modulationKnobs)
-        if (name == nullptr)
-            return false;
-    return true;
-}
-static_assert(everyModTargetIsNamed(),
-              "A ModTarget was appended without its name in modulationKnobs. Append the parameter id as the last "
-              "element, matching the new target's place at the end of the enum.");
+// The ids of the knobs the modulation targets drive now live beside the enum, in ModulationTargets.h, so the
+// editor and the tests read one table and a test can check every name in the host's target list against the
+// parameter it is meant to drive.
+constexpr const auto& modulationKnobs = rack::modulationKnobs;
 
 // The modulation sources in the order of their jacks: parameter prefix and cable colour.
 constexpr std::array<const char*, 9> sourcePrefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_",
@@ -245,6 +197,10 @@ bool isModulationKnob(const juce::String& id)
 juce::Point<float> inputSocket(const juce::Slider& slider, juce::Rectangle<float> knob)
 {
     const auto hero = static_cast<bool>(slider.getProperties()["cassette_hero"]);
+    // A dot's socket is level with it and close in: there is no name above or readout below to clear, and the
+    // dock bar has no room for the diagonal a panel knob can afford.
+    if (static_cast<bool>(slider.getProperties()["cassette_dot"]))
+        return knob.getCentre() + juce::Point<float>(knob.getWidth() * .5f + 7.5f, 0.f);
     return knob.getCentre() + juce::Point<float>(.94f, -.34f) * (knob.getWidth() * .5f + (hero ? 11.f : 8.f));
 }
 
@@ -3253,6 +3209,7 @@ public:
         : wet(isWet), colour(tint)
     {
         setComponentID(id);
+        getProperties().set("cassette_dot", true);
         setSliderStyle(juce::Slider::RotaryVerticalDrag);
         setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
         setMouseDragSensitivity(90);
@@ -3266,9 +3223,21 @@ public:
         setTooltip(juce::String(isWet ? "Wet" : "Dry") + " level of this card. Drop a modulator on it.");
     }
 
+    // Only the ring takes the mouse. The socket beside it belongs to the cable layer: a drag there is a plug
+    // being pulled out, not the level being turned.
+    bool hitTest(int x, int y) override
+    {
+        return ring().expanded(1.f).contains(juce::Point<float>(static_cast<float>(x), static_cast<float>(y)));
+    }
+
+    juce::Rectangle<float> ring() const { return knobArea(*this, getLocalBounds()); }
+
     void paint(juce::Graphics& g) override
     {
-        const auto area = getLocalBounds().toFloat().reduced(1.f);
+        const auto area = ring().reduced(1.f);
+        // The same chrome ring and dark hole every other patchable knob carries, so the eye reads the dot as
+        // somewhere a cable goes rather than as a reading.
+        paintInputSocket(g, inputSocket(*this, ring()));
         const auto level = static_cast<float>(juce::jlimit(0.0, 1.0, (getValue() - getMinimum())
                                                                        / juce::jmax(1.0, getMaximum() - getMinimum())));
         const auto centre = area.getCentre();
@@ -3291,7 +3260,7 @@ public:
         }
         g.setFont(readoutFont(8.f));
         g.setColour(juce::Colours::white.withAlpha(level > .02f ? .85f : .4f));
-        g.drawText(wet ? "W" : "D", getLocalBounds(), juce::Justification::centred);
+        g.drawText(wet ? "W" : "D", ring(), juce::Justification::centred);
     }
 
     void mouseEnter(const juce::MouseEvent& event) override { juce::Slider::mouseEnter(event); repaint(); }
@@ -3946,9 +3915,10 @@ public:
             // Then the card's two levels, in the clear stretch of the dock bar before the panel key.
             if (drawer->dryDot && drawer->wetDot)
             {
-                const Area dot(ejectKey.getWidth(), ejectKey.getHeight());
+                // Each dot is a ring plus the socket beside it, which is why these are wider than they look.
+                const Area dot(ejectKey.getWidth() + 16, ejectKey.getHeight());
                 drawer->dryDot->setBounds(dot.withPosition(84, ejectKey.getY()));
-                drawer->wetDot->setBounds(dot.withPosition(84 + ejectKey.getWidth() + 3, ejectKey.getY()));
+                drawer->wetDot->setBounds(dot.withPosition(84 + dot.getWidth() + 3, ejectKey.getY()));
             }
         }
         drawerWindow.setBounds(4, slotHeight - drawerOverlap, getWidth() - 8, drawerHeight);
@@ -9956,11 +9926,17 @@ public:
         host.findKnobs = [this](const juce::String& id)
         {
             // Either copy's knob takes a cable; the route remembers which copy it was dropped on.
+            //
+            // The search starts at the slot and not at its drawer, because two of a card's knobs -- the Dry and
+            // Wet dots -- are mounted on the dock bar by the slot rather than on the drawer's face. Searching the
+            // drawer alone never found them, so a cable patched to a dot had no knob to end in: it was drawn
+            // loose by its own jack, could not be unplugged at the card, and the dots looked like two sockets
+            // that did nothing while plainly being heard.
             std::vector<juce::Slider*> knobs;
             for (const auto& slot : slots)
                 if (slot->isVisible() && !slot->isLeaving() && slot->drawer != nullptr)
                     for (int copy = 0; copy < rack::cartridgeCopies; ++copy)
-                        if (auto* knob = dynamic_cast<juce::Slider*>(findById(*slot->drawer, rack::copyPrefix(copy) + id)))
+                        if (auto* knob = dynamic_cast<juce::Slider*>(findById(*slot, rack::copyPrefix(copy) + id)))
                             knobs.push_back(knob);
             return knobs;
         };

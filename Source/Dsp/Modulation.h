@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../CartridgeCopies.h"
+#include "../EffectNames.h"
 #include "Effects.h"
 #include "ShapeCurve.h"
 
@@ -442,7 +443,7 @@ private:
     static juce::String shapeId(size_t index) { return index == 0 ? "shape_" : "shape2_"; }
     static juce::StringArray destinations()
     {
-        return { "None", "Warbler Depth", "Warbler Wow Rate", "Shiver Depth", "Shiver Rate", "Ember Drive",
+        juce::StringArray names { "None", "Warbler Depth", "Warbler Wow Rate", "Shiver Depth", "Shiver Rate", "Ember Drive",
                  "Ember Mix", "Bitrot Drive", "Bitrot Rate", "Mirage Depth", "Mirage Saturation", "Mirage Mix",
                  "Echolot Feedback", "Echolot Saturation", "Echolot Mix", "Rewind Forward", "Rewind Pitch", "Rewind Mix",
                  "Halo Decay", "Halo Mix", "Taffy Ratio", "Taffy Cycle", "Taffy Mix",
@@ -472,7 +473,35 @@ private:
                  "Shifty Fine", "Shifty Glide", "Destructor Level", "Destructor Bias", "Destructor Tight",
                  "Destructor Gate", "Tonewheel Low Freq", "Tonewheel Mid 1 Q", "Tonewheel Mid 2 Q",
                  "Tonewheel High Freq", "Tonewheel Output", "Slurry Mix",
-                 "Windharp Gain" };
+                 "Windharp Gain",
+                 // Everything below was appended to ModTarget after Windharp Gain and never named here, so the
+                 // choice list was shorter than the enum: a cable dropped on any of these knobs set an index the
+                 // choice parameter could not hold and clamped to the last name in the list, patching Windharp
+                 // Gain instead. That took in all of Prism's Smear, the whole of Clutch, Pigment, SONIC CELL and
+                 // Riptide, and both dots on every card -- every knob of the last five cards was unpatchable.
+                 "Prism Smear Tilt", "Prism Smear Blur", "Prism Smear Shimmer",
+                 "Clutch Threshold", "Clutch Ratio", "Clutch Attack", "Clutch Release", "Clutch Makeup",
+                 "Clutch Lean", "Clutch Bloom", "Clutch Split", "Clutch Crossover", "Clutch Ghost",
+                 "Clutch Drive", "Clutch Mix",
+                 "Pigment Depth", "Pigment Scan", "Pigment Focus", "Pigment Tilt", "Pigment Drive", "Pigment Mix",
+                 "Sonic Cell Mutation", "Sonic Cell Distance", "Sonic Cell Motion", "Sonic Cell Evolve",
+                 "Sonic Cell Punch", "Sonic Cell Mix",
+                 "Riptide Spread", "Riptide Tilt", "Riptide Reverse", "Riptide Span", "Riptide Grip",
+                 "Riptide Mix" };
+        // The two dots on every card, Dry then Wet in Module order, named from the cards themselves so a card
+        // that is ever renamed cannot leave a stale name behind in this list.
+        for (const auto& effect : effectNames)
+        {
+            names.add(juce::String(effect.name) + " Dry");
+            names.add(juce::String(effect.name) + " Wet");
+        }
+        names.add("Pigment Excite");
+        names.add("Pigment Texture");
+        names.add("Sonic Cell Transport");
+        // One name per target, or a cable lands on the wrong knob. The editor's own test walks every target and
+        // checks each name against the parameter it is meant to drive; this catches the count on the spot.
+        jassert(names.size() == static_cast<int>(modTargetCount));
+        return names;
     }
 
     static float raw(const Value* p) { return p->load(std::memory_order_relaxed); }
