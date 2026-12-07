@@ -20,6 +20,13 @@ namespace rack
 {
 inline constexpr int riptideBands = 24;
 
+// How far apart Spread at full can pull the bands, in octaves of read speed. Spread once ran to two octaves, a
+// four-to-one ratio between the fastest band and the slowest, and everything past the first sixth of the knob was
+// a smear nobody would use. The whole knob now covers what used to be its first fifteen percent, so the usable
+// range has the entire travel and the fine end is reachable: at Spread 100 the fastest band reads 1.23 times real
+// time and the slowest 0.81, which is as far apart as the card stays musical.
+inline constexpr float spreadOctaves = .3f;
+
 struct RiptideControls
 {
     float spread = .5f;   // 0 to 1; how far apart the read speeds are. 0 is every band at speed one.
@@ -314,7 +321,7 @@ private:
             // other running ahead, so the sound can come apart from its centre or from one of its ends.
             const auto middle = 1.0f - 2.0f * std::abs(across);
             const auto shape = across * tilting + middle * (1.0f - std::abs(tilting));
-            auto speed = std::exp2(spreading * 2.0f * shape);
+            auto speed = std::exp2(spreading * spreadOctaves * shape);
             if (reversing > 0 && u >= 1.0f - reversing)
                 speed = -speed;
             speeds[bs] = speed;

@@ -177,7 +177,17 @@ constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "compressor_drive", "compressor_mix",
     "pigment_depth", "pigment_scan", "pigment_focus", "pigment_tilt", "pigment_drive", "pigment_mix",
     "cell_mutation", "cell_distance", "cell_motion", "cell_evolve", "cell_punch", "cell_mix",
-    "riptide_spread", "riptide_tilt", "riptide_reverse", "riptide_span", "riptide_grip", "riptide_mix" };
+    "riptide_spread", "riptide_tilt", "riptide_reverse", "riptide_span", "riptide_grip", "riptide_mix",
+    // The two dots on every card, in Module order, Dry then Wet (see rack::dryDotTarget).
+    "tape_dry_dot", "tape_wet_dot", "tremolo_dry_dot", "tremolo_wet_dot", "saturation_dry_dot", "saturation_wet_dot",
+    "resampler_dry_dot", "resampler_wet_dot", "chorus_dry_dot", "chorus_wet_dot", "delay_dry_dot", "delay_wet_dot",
+    "reverse_dry_dot", "reverse_wet_dot", "reverb_dry_dot", "reverb_wet_dot", "stretch_dry_dot", "stretch_wet_dot",
+    "vhs_dry_dot", "vhs_wet_dot", "grain_dry_dot", "grain_wet_dot", "spectral_dry_dot", "spectral_wet_dot",
+    "convolution_dry_dot", "convolution_wet_dot", "resonator_dry_dot", "resonator_wet_dot", "vocoder_dry_dot", "vocoder_wet_dot",
+    "pitch_dry_dot", "pitch_wet_dot", "distortion_dry_dot", "distortion_wet_dot", "tonewheel_dry_dot", "tonewheel_wet_dot",
+    "slurry_dry_dot", "slurry_wet_dot", "compressor_dry_dot", "compressor_wet_dot", "pigment_dry_dot", "pigment_wet_dot",
+    "cell_dry_dot", "cell_wet_dot", "riptide_dry_dot", "riptide_wet_dot",
+    "pigment_excite", "pigment_texture" };
 
 // The modulation sources in the order of their jacks: parameter prefix and cable colour.
 constexpr std::array<const char*, 9> sourcePrefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_",
@@ -3195,6 +3205,69 @@ private:
     juce::VBlankAttachment frames { this, [this] { tick(); } };
 };
 
+// One of the two dots on a card's dock bar: D is the level of the sound as it arrived at the card, W the level of
+// what the card put on top of it. Both start at 100, where the card is exactly what it was before the dots existed.
+//
+// It is a real Slider, with the parameter's own id as its component id, because that is how the modulation cables
+// find what they can be dropped on. Nothing in the cable code knows these exist; they are simply two more knobs,
+// drawn as a ring instead of a knob because they live on the dock bar and there is no room for a knob there.
+class LevelDot final : public juce::Slider
+{
+public:
+    LevelDot(juce::AudioProcessorValueTreeState& state, const juce::String& id, bool isWet, juce::Colour tint)
+        : wet(isWet), colour(tint)
+    {
+        setComponentID(id);
+        setSliderStyle(juce::Slider::RotaryVerticalDrag);
+        setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
+        setMouseDragSensitivity(90);
+        setDoubleClickReturnValue(true, 100.0);
+        setWantsKeyboardFocus(false);
+        if (auto* parameter = state.getParameter(id))
+        {
+            setTitle(parameter->getName(100));
+            link = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(state, id, *this);
+        }
+        setTooltip(juce::String(isWet ? "Wet" : "Dry") + " level of this card. Drop a modulator on it.");
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(1.f);
+        const auto level = static_cast<float>(juce::jlimit(0.0, 1.0, (getValue() - getMinimum())
+                                                                       / juce::jmax(1.0, getMaximum() - getMinimum())));
+        const auto centre = area.getCentre();
+        const auto radius = juce::jmin(area.getWidth(), area.getHeight()) * .5f;
+        g.setColour(juce::Colours::black.withAlpha(.55f));
+        g.fillEllipse(juce::Rectangle<float>(radius * 2, radius * 2).withCentre(centre));
+
+        // The ring fills clockwise from the bottom left, so a glance says how much of this side is getting through.
+        constexpr auto start = juce::MathConstants<float>::pi * 1.25f;
+        constexpr auto sweep = juce::MathConstants<float>::pi * 1.5f;
+        juce::Path track, fill;
+        track.addCentredArc(centre.x, centre.y, radius - 1.6f, radius - 1.6f, 0, start, start + sweep, true);
+        g.setColour(juce::Colours::white.withAlpha(.16f));
+        g.strokePath(track, juce::PathStrokeType(1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        if (level > .001f)
+        {
+            fill.addCentredArc(centre.x, centre.y, radius - 1.6f, radius - 1.6f, 0, start, start + sweep * level, true);
+            g.setColour(colour.withAlpha(isMouseOverOrDragging() ? 1.f : .85f));
+            g.strokePath(fill, juce::PathStrokeType(1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+        g.setFont(readoutFont(8.f));
+        g.setColour(juce::Colours::white.withAlpha(level > .02f ? .85f : .4f));
+        g.drawText(wet ? "W" : "D", getLocalBounds(), juce::Justification::centred);
+    }
+
+    void mouseEnter(const juce::MouseEvent& event) override { juce::Slider::mouseEnter(event); repaint(); }
+    void mouseExit(const juce::MouseEvent& event) override { juce::Slider::mouseExit(event); repaint(); }
+
+private:
+    bool wet;
+    juce::Colour colour;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> link;
+};
+
 // The patch key on a card's dock bar: two small lamps, one for where the card sends what it adds and one for where
 // it reads its input from, lit in the bus's colour and dark when that side is not patched. Clicking it opens the
 // patch bay. It is a plain component rather than a styled button because the two lamps carry the state, not a face.
@@ -3332,6 +3405,9 @@ public:
             addAndMakeVisible(*riptideScreen);
         }
         patchKey = std::make_unique<PatchKey>(state, prefix);
+        // The card's two levels, on the dock bar beside the patch key. Built unconditionally: every card has them.
+        dryDot = std::make_unique<LevelDot>(state, prefix + "dry_dot", false, CartridgeImages::panelText(type));
+        wetDot = std::make_unique<LevelDot>(state, prefix + "wet_dot", true, CartridgeImages::panelText(type));
         if (prefix.endsWith("convolution_"))
         {
             impulseScreen = std::make_unique<ImpulseScreen>(state, prefix);
@@ -3624,6 +3700,8 @@ public:
     juce::TextButton power, details { "Controls" }, randomise { "Randomise" };
     // Mounted on the dock bar by the slot, beside the dice, not inside the drawer's own face.
     std::unique_ptr<PatchKey> patchKey;
+    // The card's two levels. Public, like the patch key, because the slot mounts them on its dock bar.
+    std::unique_ptr<LevelDot> dryDot, wetDot;
 
     // Power-on sequence, played once the drawer has dropped into place: the lamp stutters before it holds,
     // the controls rise in one after another and every knob sweeps to its end stop before settling.
@@ -3793,6 +3871,11 @@ public:
             addAndMakeVisible(drawer->randomise);
             if (drawer->patchKey)
                 addAndMakeVisible(*drawer->patchKey);
+            if (drawer->dryDot && drawer->wetDot)
+            {
+                addAndMakeVisible(*drawer->dryDot);
+                addAndMakeVisible(*drawer->wetDot);
+            }
             drawer->refresh();
             if (animate)
             {
@@ -3825,6 +3908,13 @@ public:
             // The patch key follows the dice: two lamps wide, so it reads as a pair and not as another button.
             if (drawer->patchKey)
                 drawer->patchKey->setBounds(Area(50, ejectKey.getY() + 2, 28, ejectKey.getHeight() - 4));
+            // Then the card's two levels, in the clear stretch of the dock bar before the panel key.
+            if (drawer->dryDot && drawer->wetDot)
+            {
+                const Area dot(ejectKey.getWidth(), ejectKey.getHeight());
+                drawer->dryDot->setBounds(dot.withPosition(84, ejectKey.getY()));
+                drawer->wetDot->setBounds(dot.withPosition(84 + ejectKey.getWidth() + 3, ejectKey.getY()));
+            }
         }
         drawerWindow.setBounds(4, slotHeight - drawerOverlap, getWidth() - 8, drawerHeight);
         placeDrawer();
@@ -4909,9 +4999,9 @@ class CartridgeInspector final : public juce::Component
 public:
     CartridgeInspector(juce::AudioProcessor& processor, juce::AudioProcessorValueTreeState& state,
                        juce::String title, juce::String prefix, bool global, const CartridgeImages& artwork,
-                       int delay, int stretch = -1)
+                       int delay, int stretch = -1, int pigment = -1)
         : art(artwork), routes(state), type(global ? modules.size() : moduleForPrefix(prefix)), delayInstance(delay),
-          stretchInstance(stretch),
+          stretchInstance(stretch), pigmentInstance(pigment),
           caption(std::move(title)), active(type < modules.size() ? state.getRawParameterValue(prefix + "active")
                                                                   : nullptr)
     {
@@ -4935,6 +5025,14 @@ public:
             map.attach(state.getParameter(prefix + "start"), state.getParameter(prefix + "land"));
             addAndMakeVisible(map);
         }
+        // Pigment's panel carries the photograph at a size you can actually read. On the card it is the width of a
+        // postage stamp, which is enough to tell you a picture is loaded and not enough to tell you which one.
+        if (pigmentInstance >= 0)
+        {
+            photograph = std::make_unique<PigmentScreen>(state, prefix);
+            photograph->setComponentID("pigment_panel");
+            addAndMakeVisible(*photograph);
+        }
         view.setViewedComponent(&grid, false);
         view.setScrollBarsShown(true, false);
         view.setScrollBarThickness(8);
@@ -4951,7 +5049,10 @@ public:
                                                 || id.startsWith("bus_")
                                                 || id == "input_gain" || id == "output_gain"
                                       : id.startsWith(prefix);
-            if (!matches || id.endsWith("_slot") || (!global && id == prefix + "active"
+            // Tap and Feed are the patch bay's, not the panel's: they are on the dock bar's patch key and in the
+            // bay itself, where a card's routing can be read against every other card's rather than on its own.
+            const auto patching = !global && (id == prefix + "tap" || id == prefix + "feed");
+            if (!matches || patching || id.endsWith("_slot") || (!global && id == prefix + "active"
                     && prefix != "lfo_1_" && prefix != "lfo_2_"))
                 continue;
             auto tile = std::make_unique<ParameterTile>(state, *parameter, controlName(*parameter, prefix),
@@ -5280,6 +5381,8 @@ public:
             map.setBounds(area.removeFromTop(84).reduced(4, 3));
         if (response != nullptr)
             response->setBounds(area.removeFromTop(responseHeight(dense)).reduced(4, 3));
+        if (photograph != nullptr)
+            photograph->setBounds(area.removeFromTop(dense ? 132 : 186).reduced(4, 3));
         area.removeFromTop(wellRim);
         // A scrolling window also keeps clear of the trim along the plate's bottom edge.
         if (gridHeight >= area.getHeight())
@@ -5348,6 +5451,17 @@ public:
 
     juce::TextButton close { "Close" };
 
+    // The same three callbacks the card's own screen gets, so dropping a photograph on the big view works too.
+    void setPigmentSources(std::function<PigmentPicture()> picture, std::function<PigmentDna()> held,
+                           std::function<void(const PigmentDna&)> dropped)
+    {
+        if (photograph == nullptr)
+            return;
+        photograph->source = std::move(picture);
+        photograph->dna = std::move(held);
+        photograph->onDna = std::move(dropped);
+    }
+
     void refresh(EditorModel& model)
     {
         // Leads present when the window opens are simply there; one that appears while it is open is timed in.
@@ -5383,6 +5497,8 @@ public:
         }
         if (stretchInstance >= 0)
             map.update(model.stretchPreview(stretchInstance));
+        if (photograph != nullptr)
+            photograph->repaint();
         if (response != nullptr)
             response->update();
         if (active != nullptr)
@@ -5608,7 +5724,8 @@ private:
     bool knownLeads = false;
     static constexpr double leadDelay = .45, leadRun = .3;
     const size_t type;
-    const int delayInstance, stretchInstance;
+    const int delayInstance, stretchInstance, pigmentInstance;
+    std::unique_ptr<PigmentScreen> photograph;
     const juce::String caption;
     const std::atomic<float>* active;
     bool engaged = false;
@@ -7851,7 +7968,201 @@ private:
 // The patch bay: one row per cartridge, with where that card sends what it adds (Tap) and where it reads its input
 // from (Feed), and the two bus returns along the bottom. Only the cards seated in the rack get a row, so the panel
 // is as long as the patch is. See docs/superpowers/specs/2026-12-07-patch-bus-routing-design.md.
-class PatchBay final : public juce::Component
+// The cables, as a thing on its own rather than as part of the modulation layer.
+//
+// A hanging rope of twenty Verlet points, held at both ends, resting on the deck: it is how every lead in the rack
+// is drawn, and the patch bay's own signal cables are drawn with it too. Two kinds of cable in one window that
+// hung and shone differently would read as two unrelated ideas, when they are the same idea carrying different
+// things -- one a control, one audio.
+namespace cord
+{
+struct Rope
+{
+    static constexpr int points = 20;
+    std::array<juce::Point<float>, points> now {}, before {};
+    bool ready = false, asleep = false;
+    float stir = 0; // Extra slack while the window is being moved; fades once it is still.
+    std::optional<juce::Point<float>> dropFrom;
+    void reset() { ready = false; asleep = false; stir = 0; }
+};
+
+// One frame of the rope: Verlet points under gravity, held at both ends, given some slack and resting on the
+// deck's floor. Once it has settled it sleeps, untouched, until an end moves; so a rope never creeps without
+// being repainted. Returns true when the rope moved this frame.
+bool step(Rope& rope, juce::Point<float> from, juce::Point<float> to, std::optional<juce::Point<float>> exit,
+                 float floor, bool simulate)
+{
+    constexpr auto count = Rope::points;
+    // Held points: the jack end, the plug end and, when the plug points somewhere, the plug's stiff tail.
+    const auto pinned = [&exit](int i) { return i == 0 || i == count - 1 || (exit.has_value() && i == count - 2); };
+    // Without frames to swing it (a snapshot), a rope whose ends have moved is simply hung again.
+    if (!simulate && rope.ready
+        && (rope.now.front().getDistanceFrom(from) > .5f || rope.now.back().getDistanceFrom(to) > .5f))
+        rope.ready = false;
+    const auto straight = from.getDistanceFrom(to);
+    // Only a little longer than the straight run: a gentle sag, never a loop lying on the deck.
+    const auto slack = straight * (1.025f + .012f * rope.stir) + 6.f;
+    const auto segment = slack / static_cast<float>(count - 1);
+    if (!rope.ready)
+    {
+        // Start on a sagging curve so a still picture (and the first frame) looks right.
+        const auto start = rope.dropFrom.value_or(to);
+        for (int i = 0; i < count; ++i)
+        {
+            const auto t = static_cast<float>(i) / static_cast<float>(count - 1);
+            const auto end = from + (start - from) * t;
+            const auto sag = end.translated(0, std::sin(t * juce::MathConstants<float>::pi) * slack * .06f);
+            rope.now[static_cast<size_t>(i)] = { sag.x, juce::jmin(sag.y, floor) };
+        }
+        if (exit)
+            rope.now[static_cast<size_t>(count - 2)] = *exit;
+        rope.before = rope.now;
+        rope.ready = true;
+        rope.dropFrom.reset();
+        if (!simulate)
+        {
+            rope.now.front() = from;
+            rope.now.back() = to;
+            return true;
+        }
+    }
+    if (!simulate)
+        return false;
+    if (rope.asleep)
+    {
+        if (rope.now.front().getDistanceFrom(from) < .01f && rope.now.back().getDistanceFrom(to) < .01f)
+            return false;
+        rope.asleep = false;
+    }
+
+    auto motion = 0.f;
+    constexpr float gravity = 1400.f, dt = 1.f / 60.f, damping = .965f;
+    for (int i = 1; i < count - 1; ++i)
+    {
+        if (pinned(i))
+            continue;
+        auto& p = rope.now[static_cast<size_t>(i)];
+        auto& q = rope.before[static_cast<size_t>(i)];
+        const auto velocity = (p - q) * damping;
+        q = p;
+        p += velocity + juce::Point<float>(0, gravity * dt * dt);
+    }
+    const auto oldFirst = rope.now.front(), oldLast = rope.now.back();
+    rope.now.front() = rope.before.front() = from;
+    rope.now.back() = rope.before.back() = to;
+    if (exit)
+        rope.now[static_cast<size_t>(count - 2)] = rope.before[static_cast<size_t>(count - 2)] = *exit;
+    motion = juce::jmax(oldFirst.getDistanceFrom(from), oldLast.getDistanceFrom(to));
+    for (int pass = 0; pass < 14; ++pass)
+    {
+        for (int i = 0; i < count - 1; ++i)
+        {
+            auto& a = rope.now[static_cast<size_t>(i)];
+            auto& b = rope.now[static_cast<size_t>(i + 1)];
+            const auto delta = b - a;
+            const auto length = juce::jmax(.001f, delta.getDistanceFromOrigin());
+            if (length <= segment)
+                continue;
+            const auto fix = delta * ((length - segment) / length);
+            const auto wa = pinned(i) ? 0.f : 1.f, wb = pinned(i + 1) ? 0.f : 1.f;
+            if (wa + wb <= 0.f)
+                continue;
+            a += fix * (wa / (wa + wb));
+            b -= fix * (wb / (wa + wb));
+        }
+        for (int i = 1; i < count - 1; ++i)
+        {
+            if (pinned(i))
+                continue;
+            auto& p = rope.now[static_cast<size_t>(i)];
+            if (p.y > floor)
+            {
+                // Friction where the cable lies on the deck.
+                p.y = floor;
+                p.x += (rope.before[static_cast<size_t>(i)].x - p.x) * .3f;
+            }
+        }
+    }
+    for (int i = 1; i < count - 1; ++i)
+        motion = juce::jmax(motion, rope.now[static_cast<size_t>(i)].getDistanceFrom(rope.before[static_cast<size_t>(i)]));
+    rope.stir = rope.stir < .01f ? 0.f : rope.stir * .94f;
+    if (motion < .02f && rope.stir == 0.f)
+    {
+        // Settled: stop exactly here, so what is on screen is where the rope stays.
+        rope.before = rope.now;
+        rope.asleep = true;
+    }
+    return true;
+}
+
+juce::Path ropePath(const Rope& rope)
+{
+    juce::Path path;
+    path.startNewSubPath(rope.now.front());
+    for (size_t i = 1; i + 1 < rope.now.size(); ++i)
+    {
+        const auto middle = (rope.now[i] + rope.now[i + 1]) * .5f;
+        path.quadraticTo(rope.now[i], middle);
+    }
+    path.lineTo(rope.now.back());
+    return path;
+}
+
+void strokeCable(juce::Graphics& g, const juce::Path& path, juce::Colour colour, float alpha)
+{
+    g.setColour(juce::Colours::black.withAlpha(.32f * alpha));
+    g.strokePath(path, juce::PathStrokeType(5.f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
+                 juce::AffineTransform::translation(3.f, 6.f));
+    g.setColour(colour.darker(.45f).withAlpha(alpha));
+    g.strokePath(path, juce::PathStrokeType(4.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour(colour.withAlpha(alpha));
+    g.strokePath(path, juce::PathStrokeType(3.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour(juce::Colours::white.withAlpha(.3f * alpha));
+    g.strokePath(path, juce::PathStrokeType(1.f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
+                 juce::AffineTransform::translation(-.6f, -.9f));
+}
+
+// A jack plug: a coloured boot and a nickel sleeve pointing along the cable's last stretch.
+// A jack plug pushed into a panel socket, seen from above like the rest of the deck: a round coloured boot with
+// a turned metal cap, its shadow falling down and to the right. `towards` is unused for the round plug but kept
+// for where the cable comes from.
+void paintPlug(juce::Graphics& g, juce::Point<float> tip, juce::Point<float>, juce::Colour colour, float alpha)
+{
+    const auto boot = juce::Rectangle<float>(13.f, 13.f).withCentre(tip);
+    g.setColour(juce::Colours::black.withAlpha(.4f * alpha));
+    g.fillEllipse(boot.translated(1.5f, 2.5f).expanded(.5f));
+    g.setGradientFill(juce::ColourGradient(colour.brighter(.35f).withAlpha(alpha), boot.getX(), boot.getY(),
+                                           colour.darker(.55f).withAlpha(alpha), boot.getRight(), boot.getBottom(), false));
+    g.fillEllipse(boot);
+    g.setColour(juce::Colours::black.withAlpha(.55f * alpha));
+    g.drawEllipse(boot.reduced(.3f), .8f);
+    // Knurled grip round the boot.
+    g.setColour(juce::Colours::black.withAlpha(.22f * alpha));
+    for (int k = 0; k < 12; ++k)
+    {
+        const auto a = static_cast<float>(k) * juce::MathConstants<float>::twoPi / 12.f;
+        const juce::Point<float> direction(std::cos(a), std::sin(a));
+        g.drawLine(juce::Line<float>(tip + direction * 4.6f, tip + direction * 6.2f), .7f);
+    }
+    const auto cap = boot.reduced(3.6f);
+    g.setGradientFill(juce::ColourGradient(juce::Colour(0xfff2f4f6).withAlpha(alpha), cap.getX(), cap.getY(),
+                                           juce::Colour(0xff6e7378).withAlpha(alpha), cap.getRight(), cap.getBottom(), false));
+    g.fillEllipse(cap);
+    g.setColour(juce::Colours::white.withAlpha(.5f * alpha));
+    g.fillEllipse(juce::Rectangle<float>(2.f, 2.f).withCentre(cap.getCentre().translated(-1.f, -1.f)));
+}
+
+}
+
+// The patch bay. The two selectors a card are the whole of what it does, but two selectors a card are not a
+// picture of where the sound goes -- and "where does the sound go" is the only question anybody opens this panel
+// to ask. So the panel draws the answer: the chain as a line running down it, the two buses as rails beside it,
+// and a cable for every tap and every feed, hung with the same physics as the leads in the rack because they are
+// the same idea carrying a different thing.
+//
+// The line breaks above any card that feeds from a bus, because that card no longer listens to the card above it.
+// That break is the one thing the old grid of combo boxes could never show.
+class PatchBay final : public juce::Component, private juce::Timer
 {
 public:
     PatchBay(juce::AudioProcessorValueTreeState& parameters, std::vector<int> seated)
@@ -7912,6 +8223,7 @@ public:
         }
         rows.setPaintingIsUnclipped(false);
         rows.onPaint = [this](juce::Graphics& g) { paintRows(g); };
+        startTimerHz(60);
     }
 
     std::function<void()> onChange;
@@ -7929,13 +8241,20 @@ public:
         retro::title(g, headerArea.toNearestInt(), "PATCH BAY", modules.size(), 20.f);
         // Two short lines in a band of their own. They used to be drawn in the header's own rectangle pushed down
         // a little, which reached into the caption row below and printed over CARD, TAP and FEED.
+        // A worked example rather than a definition. Two abstract sentences about what TAP and FEED "mean" are
+        // what left this panel confusing; one concrete chain anybody can picture is what it needed.
         g.setFont(readoutFont(10.f));
-        g.setColour(juce::Colour(0xff8fa3ad));
         const auto note = noteArea.toNearestInt();
-        g.drawText("TAP copies a card's wet output onto bus A or bus B.",
-                   note.withHeight(note.getHeight() / 2), juce::Justification::centred);
-        g.drawText("FEED makes a card listen to a bus instead of the card before it.",
-                   note.withTrimmedTop(note.getHeight() / 2), juce::Justification::centred);
+        const auto third = note.getHeight() / 3;
+        g.setColour(juce::Colour(0xff8fa3ad));
+        g.drawText("Say the rack holds a Delay, then a Distortion, then a Clutch.", note.withHeight(third),
+                   juce::Justification::centred);
+        g.setColour(juce::Colour(0xffc4d4dc));
+        g.drawText("Delay TAP to A, Distortion FEED from A: only the repeats get distorted.",
+                   note.withHeight(third).translated(0, third), juce::Justification::centred);
+        g.setColour(juce::Colour(0xff8fa3ad));
+        g.drawText("The Clutch is left on Main, so it still hears everything and compresses it.",
+                   note.withHeight(third).translated(0, 2 * third), juce::Justification::centred);
         // The column captions sit over the scroll view.
         g.setFont(readoutFont(10.5f));
         g.setColour(juce::Colour(0xffb9c8d0));
@@ -7945,6 +8264,34 @@ public:
                    juce::Justification::centred);
         g.drawText("FEED", captions.withWidth(boxWidth).withX(captions.getX() + nameWidth + boxWidth + 20),
                    juce::Justification::centred);
+        // The diagram's own captions, lined up with the spine and the two rails below them.
+        const auto diagram = captions.withX(view.getX()).withWidth(view.getWidth() - 10);
+        g.setColour(juce::Colour(0xff8fa3ad));
+        g.drawText("CHAIN", diagram.withWidth(52).withX(diagram.getRight() - spineRight - 26),
+                   juce::Justification::centred);
+        for (int bus = 0; bus < rack::busCount; ++bus)
+        {
+            g.setColour(patchBusColour(bus).withAlpha(.95f));
+            g.drawText(bus == 0 ? "A" : "B",
+                       diagram.withWidth(18).withX(diagram.getRight() - railRight(bus) - 9),
+                       juce::Justification::centred);
+        }
+        // The rails run on out of the scroll window and down into their Return knobs, so a tap plainly ends up
+        // somewhere rather than at the edge of a list.
+        for (int bus = 0; bus < rack::busCount; ++bus)
+        {
+            const auto x = static_cast<float>(view.getRight() - 10 - railRight(bus));
+            const auto top = static_cast<float>(view.getBottom());
+            const auto foot = returns.empty() ? top + 10.f
+                                              : static_cast<float>(returns[static_cast<size_t>(bus)]->getY());
+            g.setColour(patchBusColour(bus).withAlpha(.5f));
+            g.drawLine(x, top, x, foot, 2.2f);
+            if (! returns.empty())
+            {
+                const auto target = returns[static_cast<size_t>(bus)]->getBounds().toFloat();
+                g.drawLine(x, foot, target.getCentreX(), foot, 2.2f);
+            }
+        }
         if (list.empty())
         {
             g.setColour(juce::Colour(0xff6f8088));
@@ -7958,7 +8305,7 @@ public:
         auto area = getLocalBounds().reduced(14, 12);
         close.setBounds(area.removeFromTop(0).withSize(18, 18).withX(getWidth() - 32).withY(12));
         headerArea = area.removeFromTop(26).toFloat();
-        noteArea = area.removeFromTop(28).toFloat();
+        noteArea = area.removeFromTop(40).toFloat();
         captionArea = area.removeFromTop(18).toFloat();
         auto footer = area.removeFromBottom(74);
         view.setBounds(area.withTrimmedBottom(6));
@@ -7990,10 +8337,77 @@ private:
         int instance = -1;
         juce::ComboBox tap, feed;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> tapLink, feedLink;
+        cord::Rope tapRope, feedRope;
     };
+
+    // Where a row's own bits of the diagram sit, measured in from the right edge of the scrolling content.
+    static int railRight(int bus) { return bus == 0 ? 54 : 22; }
+    static constexpr int spineRight = 116;
+
+    juce::Point<float> node(int index) const
+    {
+        return { static_cast<float>(rows.getWidth() - spineRight),
+                 static_cast<float>(2 + index * rowHeight + rowHeight / 2) };
+    }
+
+    juce::Point<float> railAt(int bus, float y) const
+    {
+        return { static_cast<float>(rows.getWidth() - railRight(bus)), y };
+    }
 
     void paintRows(juce::Graphics& g)
     {
+        const auto spine = static_cast<float>(rows.getWidth() - spineRight);
+        const auto floor = static_cast<float>(rows.getHeight());
+
+        // The two bus rails, the full height of the list.
+        for (int bus = 0; bus < rack::busCount; ++bus)
+        {
+            const auto x = static_cast<float>(rows.getWidth() - railRight(bus));
+            auto used = false;
+            for (const auto& row : list)
+                used = used || row->tap.getSelectedItemIndex() == bus + 1
+                            || row->feed.getSelectedItemIndex() == bus + 1;
+            g.setColour(patchBusColour(bus).withAlpha(used ? .55f : .18f));
+            g.drawLine(x, 0.f, x, floor, 2.2f);
+        }
+
+        // The chain, running down the list. The segment above a card that feeds from a bus is drawn broken,
+        // because that card is not listening to the card above it any more -- which is the whole point of FEED and
+        // the one thing a column of combo boxes cannot tell you.
+        for (size_t i = 0; i < list.size(); ++i)
+        {
+            const auto here = node(static_cast<int>(i));
+            if (i > 0)
+            {
+                const auto above = node(static_cast<int>(i) - 1);
+                const auto broken = list[i]->feed.getSelectedItemIndex() > 0;
+                if (broken)
+                {
+                    g.setColour(juce::Colour(0xff4a5a62));
+                    const float dashes[] = { 3.f, 4.f };
+                    g.drawDashedLine(juce::Line<float>(above, here), dashes, 2, 1.6f);
+                }
+                else
+                {
+                    g.setColour(juce::Colour(0xffa8bcc6).withAlpha(.75f));
+                    g.drawLine(above.x, above.y, here.x, here.y, 2.4f);
+                    // A chevron halfway down, so which way the sound is going is never a guess.
+                    const auto middle = (above + here) * .5f;
+                    juce::Path arrow;
+                    arrow.addTriangle(middle.x - 3.2f, middle.y - 2.6f, middle.x + 3.2f, middle.y - 2.6f,
+                                      middle.x, middle.y + 3.f);
+                    g.fillPath(arrow);
+                }
+            }
+            // The card's place on the chain.
+            const auto lit = list[i]->tap.getSelectedItemIndex() > 0 || list[i]->feed.getSelectedItemIndex() > 0;
+            g.setColour(juce::Colour(0xff0b1216));
+            g.fillEllipse(juce::Rectangle<float>(11.f, 11.f).withCentre(here));
+            g.setColour(lit ? juce::Colours::white.withAlpha(.9f) : juce::Colour(0xff7b8c94));
+            g.drawEllipse(juce::Rectangle<float>(9.f, 9.f).withCentre(here), 1.6f);
+        }
+
         for (size_t i = 0; i < list.size(); ++i)
         {
             const auto top = 2 + static_cast<int>(i) * rowHeight;
@@ -8008,22 +8422,62 @@ private:
             g.setFont(readoutFont(12.f));
             g.setColour(tapped > 0 || fed > 0 ? juce::Colours::white.withAlpha(.95f) : juce::Colour(0xff9fb0b8));
             g.drawText(list[i]->name, row.withWidth(nameWidth).translated(10, 0), juce::Justification::centredLeft);
-            // A lamp in the bus's colour at the end of the row, so a patched card is picked out while scrolling.
-            for (const auto [which, bus] : { std::pair { 'T', tapped }, std::pair { 'F', fed } })
+
+            // The cables. A tap leaves the card's output and is plugged into the rail; a feed leaves the rail and
+            // is plugged into the card's input. Which end carries the plug is which end the signal arrives at.
+            const auto here = node(static_cast<int>(i));
+            const auto out = here.translated(9.f, 5.f);
+            const auto in = here.translated(9.f, -5.f);
+            if (tapped > 0)
             {
-                if (bus <= 0)
-                    continue;
-                const auto lamp = juce::Rectangle<float>(14, 14)
-                                      .withCentre({ static_cast<float>(rows.getWidth() - (which == 'T' ? 30 : 14)),
-                                                    static_cast<float>(row.getCentreY()) });
-                g.setColour(patchBusColour(bus - 1).withAlpha(.9f));
-                g.fillEllipse(lamp);
-                g.setColour(juce::Colours::black.withAlpha(.7f));
-                g.setFont(readoutFont(9.f));
-                g.drawText(juce::String::charToString(static_cast<juce::juce_wchar>(which)), lamp.toNearestInt(),
-                           juce::Justification::centred);
+                const auto to = railAt(tapped - 1, out.y);
+                cord::step(list[i]->tapRope, out, to, std::nullopt, floor, true);
+                cord::strokeCable(g, cord::ropePath(list[i]->tapRope), patchBusColour(tapped - 1), 1.f);
+                cord::paintPlug(g, to, out, patchBusColour(tapped - 1), 1.f);
+            }
+            if (fed > 0)
+            {
+                const auto from = railAt(fed - 1, in.y);
+                cord::step(list[i]->feedRope, from, in, std::nullopt, floor, true);
+                cord::strokeCable(g, cord::ropePath(list[i]->feedRope), patchBusColour(fed - 1), 1.f);
+                cord::paintPlug(g, in, from, patchBusColour(fed - 1), 1.f);
+            }
+            // Spine before cables would have the chain drawn over them, so the node is redrawn here, on top.
+            if (tapped > 0 || fed > 0)
+            {
+                g.setColour(juce::Colour(0xff0b1216));
+                g.fillEllipse(juce::Rectangle<float>(7.f, 7.f).withCentre(here));
+                g.setColour(juce::Colours::white.withAlpha(.9f));
+                g.drawEllipse(juce::Rectangle<float>(7.f, 7.f).withCentre(here), 1.6f);
             }
         }
+    }
+
+    // The ropes swing until they settle, and then the panel stops repainting: a cable that crept without being
+    // redrawn would leave its last frame behind on the panel.
+    void timerCallback() override
+    {
+        if (list.empty())
+            return;
+        const auto floor = static_cast<float>(rows.getHeight());
+        auto moved = false;
+        for (size_t i = 0; i < list.size(); ++i)
+        {
+            const auto here = node(static_cast<int>(i));
+            if (const auto tapped = list[i]->tap.getSelectedItemIndex(); tapped > 0)
+            {
+                const auto out = here.translated(9.f, 5.f);
+                moved = cord::step(list[i]->tapRope, out, railAt(tapped - 1, out.y), std::nullopt, floor, true)
+                      || moved;
+            }
+            if (const auto fed = list[i]->feed.getSelectedItemIndex(); fed > 0)
+            {
+                const auto in = here.translated(9.f, -5.f);
+                moved = cord::step(list[i]->feedRope, railAt(fed - 1, in.y), in, std::nullopt, floor, true) || moved;
+            }
+        }
+        if (moved)
+            rows.repaint();
     }
 
     static constexpr int rowHeight = 30, nameWidth = 120, boxWidth = 86;
@@ -8370,15 +8824,18 @@ private:
         bool operator==(const Key&) const = default;
     };
 
-    struct Rope
-    {
-        static constexpr int points = 20;
-        std::array<juce::Point<float>, points> now {}, before {};
-        bool ready = false, asleep = false;
-        float stir = 0; // Extra slack while the window is being moved; fades once it is still.
-        std::optional<juce::Point<float>> dropFrom;
-        void reset() { ready = false; asleep = false; stir = 0; }
-    };
+    // The rope and its look now live in `cord`, so the patch bay's signal cables can be drawn with the same
+    // physics and the same plug. These keep the call sites here as they were.
+    using Rope = cord::Rope;
+    static bool step(Rope& rope, juce::Point<float> from, juce::Point<float> to,
+                     std::optional<juce::Point<float>> exit, float floor, bool simulate)
+    { return cord::step(rope, from, to, exit, floor, simulate); }
+    static juce::Path ropePath(const Rope& rope) { return cord::ropePath(rope); }
+    static void strokeCable(juce::Graphics& g, const juce::Path& path, juce::Colour colour, float alpha)
+    { cord::strokeCable(g, path, colour, alpha); }
+    static void paintPlug(juce::Graphics& g, juce::Point<float> tip, juce::Point<float> towards,
+                          juce::Colour colour, float alpha)
+    { cord::paintPlug(g, tip, towards, colour, alpha); }
 
     struct Cable
     {
@@ -8680,172 +9137,6 @@ private:
         changed = changed || next.size() != cables.size();
         cables = std::move(next);
         return changed;
-    }
-
-    // One frame of the rope: Verlet points under gravity, held at both ends, given some slack and resting on the
-    // deck's floor. Once it has settled it sleeps, untouched, until an end moves; so a rope never creeps without
-    // being repainted. Returns true when the rope moved this frame.
-    static bool step(Rope& rope, juce::Point<float> from, juce::Point<float> to, std::optional<juce::Point<float>> exit,
-                     float floor, bool simulate)
-    {
-        constexpr auto count = Rope::points;
-        // Held points: the jack end, the plug end and, when the plug points somewhere, the plug's stiff tail.
-        const auto pinned = [&exit](int i) { return i == 0 || i == count - 1 || (exit.has_value() && i == count - 2); };
-        // Without frames to swing it (a snapshot), a rope whose ends have moved is simply hung again.
-        if (!simulate && rope.ready
-            && (rope.now.front().getDistanceFrom(from) > .5f || rope.now.back().getDistanceFrom(to) > .5f))
-            rope.ready = false;
-        const auto straight = from.getDistanceFrom(to);
-        // Only a little longer than the straight run: a gentle sag, never a loop lying on the deck.
-        const auto slack = straight * (1.025f + .012f * rope.stir) + 6.f;
-        const auto segment = slack / static_cast<float>(count - 1);
-        if (!rope.ready)
-        {
-            // Start on a sagging curve so a still picture (and the first frame) looks right.
-            const auto start = rope.dropFrom.value_or(to);
-            for (int i = 0; i < count; ++i)
-            {
-                const auto t = static_cast<float>(i) / static_cast<float>(count - 1);
-                const auto end = from + (start - from) * t;
-                const auto sag = end.translated(0, std::sin(t * juce::MathConstants<float>::pi) * slack * .06f);
-                rope.now[static_cast<size_t>(i)] = { sag.x, juce::jmin(sag.y, floor) };
-            }
-            if (exit)
-                rope.now[static_cast<size_t>(count - 2)] = *exit;
-            rope.before = rope.now;
-            rope.ready = true;
-            rope.dropFrom.reset();
-            if (!simulate)
-            {
-                rope.now.front() = from;
-                rope.now.back() = to;
-                return true;
-            }
-        }
-        if (!simulate)
-            return false;
-        if (rope.asleep)
-        {
-            if (rope.now.front().getDistanceFrom(from) < .01f && rope.now.back().getDistanceFrom(to) < .01f)
-                return false;
-            rope.asleep = false;
-        }
-
-        auto motion = 0.f;
-        constexpr float gravity = 1400.f, dt = 1.f / 60.f, damping = .965f;
-        for (int i = 1; i < count - 1; ++i)
-        {
-            if (pinned(i))
-                continue;
-            auto& p = rope.now[static_cast<size_t>(i)];
-            auto& q = rope.before[static_cast<size_t>(i)];
-            const auto velocity = (p - q) * damping;
-            q = p;
-            p += velocity + juce::Point<float>(0, gravity * dt * dt);
-        }
-        const auto oldFirst = rope.now.front(), oldLast = rope.now.back();
-        rope.now.front() = rope.before.front() = from;
-        rope.now.back() = rope.before.back() = to;
-        if (exit)
-            rope.now[static_cast<size_t>(count - 2)] = rope.before[static_cast<size_t>(count - 2)] = *exit;
-        motion = juce::jmax(oldFirst.getDistanceFrom(from), oldLast.getDistanceFrom(to));
-        for (int pass = 0; pass < 14; ++pass)
-        {
-            for (int i = 0; i < count - 1; ++i)
-            {
-                auto& a = rope.now[static_cast<size_t>(i)];
-                auto& b = rope.now[static_cast<size_t>(i + 1)];
-                const auto delta = b - a;
-                const auto length = juce::jmax(.001f, delta.getDistanceFromOrigin());
-                if (length <= segment)
-                    continue;
-                const auto fix = delta * ((length - segment) / length);
-                const auto wa = pinned(i) ? 0.f : 1.f, wb = pinned(i + 1) ? 0.f : 1.f;
-                if (wa + wb <= 0.f)
-                    continue;
-                a += fix * (wa / (wa + wb));
-                b -= fix * (wb / (wa + wb));
-            }
-            for (int i = 1; i < count - 1; ++i)
-            {
-                if (pinned(i))
-                    continue;
-                auto& p = rope.now[static_cast<size_t>(i)];
-                if (p.y > floor)
-                {
-                    // Friction where the cable lies on the deck.
-                    p.y = floor;
-                    p.x += (rope.before[static_cast<size_t>(i)].x - p.x) * .3f;
-                }
-            }
-        }
-        for (int i = 1; i < count - 1; ++i)
-            motion = juce::jmax(motion, rope.now[static_cast<size_t>(i)].getDistanceFrom(rope.before[static_cast<size_t>(i)]));
-        rope.stir = rope.stir < .01f ? 0.f : rope.stir * .94f;
-        if (motion < .02f && rope.stir == 0.f)
-        {
-            // Settled: stop exactly here, so what is on screen is where the rope stays.
-            rope.before = rope.now;
-            rope.asleep = true;
-        }
-        return true;
-    }
-
-    juce::Path ropePath(const Rope& rope) const
-    {
-        juce::Path path;
-        path.startNewSubPath(rope.now.front());
-        for (size_t i = 1; i + 1 < rope.now.size(); ++i)
-        {
-            const auto middle = (rope.now[i] + rope.now[i + 1]) * .5f;
-            path.quadraticTo(rope.now[i], middle);
-        }
-        path.lineTo(rope.now.back());
-        return path;
-    }
-
-    void strokeCable(juce::Graphics& g, const juce::Path& path, juce::Colour colour, float alpha) const
-    {
-        g.setColour(juce::Colours::black.withAlpha(.32f * alpha));
-        g.strokePath(path, juce::PathStrokeType(5.f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
-                     juce::AffineTransform::translation(3.f, 6.f));
-        g.setColour(colour.darker(.45f).withAlpha(alpha));
-        g.strokePath(path, juce::PathStrokeType(4.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour(colour.withAlpha(alpha));
-        g.strokePath(path, juce::PathStrokeType(3.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour(juce::Colours::white.withAlpha(.3f * alpha));
-        g.strokePath(path, juce::PathStrokeType(1.f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
-                     juce::AffineTransform::translation(-.6f, -.9f));
-    }
-
-    // A jack plug: a coloured boot and a nickel sleeve pointing along the cable's last stretch.
-    // A jack plug pushed into a panel socket, seen from above like the rest of the deck: a round coloured boot with
-    // a turned metal cap, its shadow falling down and to the right. `towards` is unused for the round plug but kept
-    // for where the cable comes from.
-    static void paintPlug(juce::Graphics& g, juce::Point<float> tip, juce::Point<float>, juce::Colour colour, float alpha)
-    {
-        const auto boot = juce::Rectangle<float>(13.f, 13.f).withCentre(tip);
-        g.setColour(juce::Colours::black.withAlpha(.4f * alpha));
-        g.fillEllipse(boot.translated(1.5f, 2.5f).expanded(.5f));
-        g.setGradientFill(juce::ColourGradient(colour.brighter(.35f).withAlpha(alpha), boot.getX(), boot.getY(),
-                                               colour.darker(.55f).withAlpha(alpha), boot.getRight(), boot.getBottom(), false));
-        g.fillEllipse(boot);
-        g.setColour(juce::Colours::black.withAlpha(.55f * alpha));
-        g.drawEllipse(boot.reduced(.3f), .8f);
-        // Knurled grip round the boot.
-        g.setColour(juce::Colours::black.withAlpha(.22f * alpha));
-        for (int k = 0; k < 12; ++k)
-        {
-            const auto a = static_cast<float>(k) * juce::MathConstants<float>::twoPi / 12.f;
-            const juce::Point<float> direction(std::cos(a), std::sin(a));
-            g.drawLine(juce::Line<float>(tip + direction * 4.6f, tip + direction * 6.2f), .7f);
-        }
-        const auto cap = boot.reduced(3.6f);
-        g.setGradientFill(juce::ColourGradient(juce::Colour(0xfff2f4f6).withAlpha(alpha), cap.getX(), cap.getY(),
-                                               juce::Colour(0xff6e7378).withAlpha(alpha), cap.getRight(), cap.getBottom(), false));
-        g.fillEllipse(cap);
-        g.setColour(juce::Colours::white.withAlpha(.5f * alpha));
-        g.fillEllipse(juce::Rectangle<float>(2.f, 2.f).withCentre(cap.getCentre().translated(-1.f, -1.f)));
     }
 
     void paintCable(juce::Graphics& g, const Cable& cable) const
@@ -9694,8 +9985,10 @@ public:
         if (patchBay)
         {
             const auto over = rackArea().withBottom(tray.getBottom());
-            patchBay->setBounds(over.withSizeKeepingCentre(juce::jmin(470, over.getWidth() - 20),
-                                                           juce::jmin(430, over.getHeight() - 10)));
+            // Wide enough for the routing diagram beside the two selectors: the diagram is the panel's answer to
+            // "where does the sound go", so it gets room rather than the leftovers.
+            patchBay->setBounds(over.withSizeKeepingCentre(juce::jmin(560, over.getWidth() - 20),
+                                                           juce::jmin(470, over.getHeight() - 10)));
             patchBay->toFront(false);
         }
         notice.setBounds(Area(380, 78).withCentre({ getWidth() / 2, rackTop + 16 + 39 }));
@@ -10347,18 +10640,22 @@ private:
             if (slot->instance == instance)
                 origin = getLocalArea(&rack, slot->getBounds());
         inspect(modules[type].name, prefix, false, prefix.endsWith("delay_") ? instance : -1, origin,
-                prefix.endsWith("stretch_") ? instance : -1);
+                prefix.endsWith("stretch_") ? instance : -1, prefix.endsWith("pigment_") ? instance : -1);
         inspectedInstance = instance;
     }
 
     // `origin` is where the panel unfolds from, in this component's coordinates; the shared panels come out
     // of the options button.
     void inspect(const juce::String& title, const juce::String& prefix, bool global, int delayInstance = -1,
-                 Area origin = {}, int stretchInstance = -1)
+                 Area origin = {}, int stretchInstance = -1, int pigmentInstance = -1)
     {
         inspectedInstance = -1;
         inspector = std::make_unique<CartridgeInspector>(processor, state, title, prefix, global, art,
-                                                          delayInstance, stretchInstance);
+                                                          delayInstance, stretchInstance, pigmentInstance);
+        if (pigmentInstance >= 0)
+            inspector->setPigmentSources([this, pigmentInstance] { return model.pigmentPicture(pigmentInstance); },
+                                         [this] { return model.pigmentDna(); },
+                                         [this](const PigmentDna& dropped) { model.setPigmentDna(dropped); });
         inspector->refresh(model);
         inspector->close.onClick = [this]
         {

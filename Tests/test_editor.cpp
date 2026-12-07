@@ -1870,6 +1870,11 @@ void checkPatchBay(int argc, char** argv, int snapshotIndex)
     dispatch();
     drag(editor, "distortion_cartridge", centre(editor, "add_slot"));
     dispatch();
+    // A third card, left on Main, so the panel's diagram shows all three states at once: a card tapping a bus, a
+    // card fed from one, and a card still listening to the card above it. That is the chain the panel's own
+    // explainer describes.
+    drag(editor, "compressor_cartridge", centre(editor, "add_slot"));
+    dispatch();
 
     // Both cards carry a patch key on the dock bar, and it opens the bay.
     auto& key = control<juce::Component>(editor, "delay_patch_key");

@@ -56,8 +56,33 @@ enum ModTarget
     cellMutationTarget, cellDistanceTarget, cellMotionTarget, cellEvolveTarget, cellPunchTarget, cellMixTarget,
     riptideSpreadTarget, riptideTiltTarget, riptideReverseTarget, riptideSpanTarget, riptideGripTarget,
     riptideMixTarget,
+    // The two dots on each card's face: the level of the sound as it arrived and the level of what the card put
+    // on top of it. One pair per module, Dry then Wet, in Module order, so dryDotTarget and wetDotTarget below can
+    // find a card's pair by index. Appended like every other target, so saved routes keep pointing where they did.
+    tapeDryDotTarget, tapeWetDotTarget, tremoloDryDotTarget, tremoloWetDotTarget, saturationDryDotTarget, saturationWetDotTarget,
+    resamplerDryDotTarget, resamplerWetDotTarget, chorusDryDotTarget, chorusWetDotTarget, delayDryDotTarget, delayWetDotTarget,
+    reverseDryDotTarget, reverseWetDotTarget, reverbDryDotTarget, reverbWetDotTarget, stretchDryDotTarget, stretchWetDotTarget,
+    vhsDryDotTarget, vhsWetDotTarget, grainDryDotTarget, grainWetDotTarget, spectralDryDotTarget, spectralWetDotTarget,
+    convolutionDryDotTarget, convolutionWetDotTarget, resonatorDryDotTarget, resonatorWetDotTarget, vocoderDryDotTarget, vocoderWetDotTarget,
+    pitchDryDotTarget, pitchWetDotTarget, distortionDryDotTarget, distortionWetDotTarget, tonewheelDryDotTarget, tonewheelWetDotTarget,
+    slurryDryDotTarget, slurryWetDotTarget, compressorDryDotTarget, compressorWetDotTarget, pigmentDryDotTarget, pigmentWetDotTarget,
+    cellDryDotTarget, cellWetDotTarget, riptideDryDotTarget, riptideWetDotTarget,
+    // Pigment's Material engine. Appended after the dots, so the pair-per-module arithmetic above is untouched.
+    pigmentExciteTarget, pigmentTextureTarget,
     modTargetCount
 };
+// A card's two dots, by module index. The pairs sit together at the end of ModTarget in Module order.
+inline constexpr ModTarget dryDotTarget(size_t module)
+{
+    return static_cast<ModTarget>(static_cast<int>(tapeDryDotTarget) + 2 * static_cast<int>(module));
+}
+inline constexpr ModTarget wetDotTarget(size_t module)
+{
+    return static_cast<ModTarget>(static_cast<int>(tapeDryDotTarget) + 2 * static_cast<int>(module) + 1);
+}
+static_assert(static_cast<int>(riptideWetDotTarget) - static_cast<int>(tapeDryDotTarget) == 45,
+              "The Dry and Wet dot targets must stay one contiguous pair per module, in Module order.");
+
 using ModOffsets = std::array<float, modTargetCount>;
 // A cable drives one copy of an effect (the first, second, ... cartridge of its type in the rack), so offsets are kept per copy.
 using ModLayers = std::array<ModOffsets, cartridgeCopies>;

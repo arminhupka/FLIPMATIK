@@ -100,6 +100,18 @@ enum Parameter
     // Riptide. Registered after SONIC CELL, so again nothing above it moves.
     riptideActive, riptideSpread, riptideTilt, riptideReverse, riptideSpan, riptideCatch, riptideGrip, riptideMix,
     riptideTap, riptideFeed,
+    // The dry and wet levels of every card, as two dots on its face. They are the last parameters registered, so
+    // nothing above them moves. At 100 and 100 a card behaves exactly as it did before they existed: see the audio
+    // loop, which rebuilds the frame as before * Dry + (what the card added) * Wet.
+    tapeDryDot, tapeWetDot, tremoloDryDot, tremoloWetDot, saturationDryDot, saturationWetDot, resamplerDryDot, resamplerWetDot,
+    chorusDryDot, chorusWetDot, delayDryDot, delayWetDot, reverseDryDot, reverseWetDot, reverbDryDot, reverbWetDot,
+    stretchDryDot, stretchWetDot, vhsDryDot, vhsWetDot, grainDryDot, grainWetDot, spectralDryDot, spectralWetDot,
+    convolutionDryDot, convolutionWetDot, resonatorDryDot, resonatorWetDot, vocoderDryDot, vocoderWetDot, pitchDryDot, pitchWetDot,
+    distortionDryDot, distortionWetDot, tonewheelDryDot, tonewheelWetDot, slurryDryDot, slurryWetDot, compressorDryDot, compressorWetDot,
+    pigmentDryDot, pigmentWetDot, cellDryDot, cellWetDot, riptideDryDot, riptideWetDot,
+    // Pigment's second engine and its two controls. Appended last, so every parameter index a host has already
+    // learned keeps pointing at the same knob.
+    pigmentEngine, pigmentExcite, pigmentTexture,
     parameterCount
 };
 
@@ -169,7 +181,16 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "cell_active", "cell_mode", "cell_mutation", "cell_distance", "cell_motion", "cell_evolve", "cell_punch",
     "cell_bass", "cell_bass_freq", "cell_memory", "cell_freeze", "cell_seed", "cell_mix", "cell_tap", "cell_feed",
     "riptide_active", "riptide_spread", "riptide_tilt", "riptide_reverse", "riptide_span", "riptide_catch",
-    "riptide_grip", "riptide_mix", "riptide_tap", "riptide_feed"
+    "riptide_grip", "riptide_mix", "riptide_tap", "riptide_feed",
+    "tape_dry_dot", "tape_wet_dot", "tremolo_dry_dot", "tremolo_wet_dot", "saturation_dry_dot", "saturation_wet_dot",
+    "resampler_dry_dot", "resampler_wet_dot", "chorus_dry_dot", "chorus_wet_dot", "delay_dry_dot", "delay_wet_dot",
+    "reverse_dry_dot", "reverse_wet_dot", "reverb_dry_dot", "reverb_wet_dot", "stretch_dry_dot", "stretch_wet_dot",
+    "vhs_dry_dot", "vhs_wet_dot", "grain_dry_dot", "grain_wet_dot", "spectral_dry_dot", "spectral_wet_dot",
+    "convolution_dry_dot", "convolution_wet_dot", "resonator_dry_dot", "resonator_wet_dot", "vocoder_dry_dot", "vocoder_wet_dot",
+    "pitch_dry_dot", "pitch_wet_dot", "distortion_dry_dot", "distortion_wet_dot", "tonewheel_dry_dot", "tonewheel_wet_dot",
+    "slurry_dry_dot", "slurry_wet_dot", "compressor_dry_dot", "compressor_wet_dot", "pigment_dry_dot", "pigment_wet_dot",
+    "cell_dry_dot", "cell_wet_dot", "riptide_dry_dot", "riptide_wet_dot",
+    "pigment_engine", "pigment_excite", "pigment_texture"
 };
 
 enum Module
@@ -203,6 +224,22 @@ constexpr std::array<Parameter, moduleCount> feedParameters {
     reverseFeed, reverbFeed, stretchFeed, vhsFeed, grainFeed, spectralFeed,
     convolutionFeed, resonatorFeed, vocoderFeed, pitchFeed, distortionFeed, tonewheelFeed,
     slurryFeed, compressorFeed, pigmentFeed, cellFeed, riptideFeed };
+
+// The dry and wet level of each module, in Module order, so the chain can read them by index.
+constexpr std::array<Parameter, moduleCount> dryParameters {
+    tapeDryDot, tremoloDryDot, saturationDryDot, resamplerDryDot,
+    chorusDryDot, delayDryDot, reverseDryDot, reverbDryDot,
+    stretchDryDot, vhsDryDot, grainDryDot, spectralDryDot,
+    convolutionDryDot, resonatorDryDot, vocoderDryDot, pitchDryDot,
+    distortionDryDot, tonewheelDryDot, slurryDryDot, compressorDryDot,
+    pigmentDryDot, cellDryDot, riptideDryDot };
+constexpr std::array<Parameter, moduleCount> wetParameters {
+    tapeWetDot, tremoloWetDot, saturationWetDot, resamplerWetDot,
+    chorusWetDot, delayWetDot, reverseWetDot, reverbWetDot,
+    stretchWetDot, vhsWetDot, grainWetDot, spectralWetDot,
+    convolutionWetDot, resonatorWetDot, vocoderWetDot, pitchWetDot,
+    distortionWetDot, tonewheelWetDot, slurryWetDot, compressorWetDot,
+    pigmentWetDot, cellWetDot, riptideWetDot };
 
 constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationActive, resamplerActive,
                                         chorusActive, delayActive, reverseActive, reverbActive, stretchActive,
@@ -364,6 +401,9 @@ struct EffectBank
     // A cartridge just put into the rack swells in from silence while its card drops out of the dock, instead of
     // cutting in at once. Read through `entryLevel`, which turns the straight ramp into a soft S.
     std::array<juce::SmoothedValue<float>, moduleCount> moduleEntry;
+    // The two dots on each card's face: the level of the sound as it arrived and the level of what the card put on
+    // top of it. Both 1 until somebody moves them.
+    std::array<juce::SmoothedValue<float>, moduleCount> moduleDryDot, moduleWetDot;
 };
 
 // How long a newly inserted effect takes to swell in, and how long the power switch takes to fade one in or out.
@@ -621,9 +661,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     // See docs/superpowers/specs/2026-12-07-sonic-cell-design.md.
     toggle(cellActive, "Sonic Cell Active", false);
     choice(cellMode, "Sonic Cell Mode", { "Recombine", "Motion", "Evolve" }, 1);
-    number(cellMutation, "Sonic Cell Mutation", "%", 0, 100, .1f, 50);
+    // Mutation and Punch compound: at the old 50 and 65, a card held at an attack was mutating at 17.5% of full,
+    // before the band confidences and the smoothing took their own share of it, and the card read as doing almost
+    // nothing. 70 is clearly transformative where it matters and still leaves Punch its whole range to stand the
+    // card back at an onset. Sessions saved before this keep their own values; only a new card gets these.
+    number(cellMutation, "Sonic Cell Mutation", "%", 0, 100, .1f, 70);
     number(cellDistance, "Sonic Cell Distance", "%", 0, 100, .1f, 45);
-    number(cellMotion, "Sonic Cell Motion", "%", 0, 100, .1f, 35);
+    number(cellMotion, "Sonic Cell Motion", "%", 0, 100, .1f, 50);
     number(cellEvolve, "Sonic Cell Evolve", "%", 0, 100, .1f, 0);
     number(cellPunch, "Sonic Cell Punch", "%", 0, 100, .1f, 65);
     toggle(cellBass, "Sonic Cell Protect Bass", true);
@@ -751,6 +795,32 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     toggle(globalBypass, "Bypass", false);
     // Windharp's Gain, registered after everything else so no earlier parameter moves.
     number(resonatorGain, "Windharp Gain", "dB", -24, 12, .1f, 0);
+    // The Dry and Wet levels of every card, as the two dots on its face. Both start at 100, where the card is
+    // exactly what it was before they existed, so every session and preset saved without them is unchanged.
+    //
+    // They are separate from Mix on purpose. Mix decides how much of the card is in the sound; Dry and Wet are
+    // levels on either side of that decision, so a modulator can duck the untreated sound while the treated one
+    // holds, or pump only the treated one, which Mix alone cannot do from one knob.
+    // See docs/superpowers/specs/2026-12-07-dry-wet-dots-design.md.
+    for (size_t i = 0; i < moduleCount; ++i)
+    {
+        const juce::String effect(rack::effectNames[i].name);
+        const auto dryName = effect + " Dry", wetName = effect + " Wet";
+        number(dryParameters[i], dryName.toRawUTF8(), "%", 0, 100, .1f, 100);
+        number(wetParameters[i], wetName.toRawUTF8(), "%", 0, 100, .1f, 100);
+    }
+
+    // Pigment's engine, and the two controls only its second engine uses.
+    //
+    // Colour is the twelve-band bank the card shipped with. Material reads the picture as a body that rings, which
+    // is the only way the image can put a partial into the sound rather than merely shade the ones already there.
+    // A new instance gets Material, because that is the better card; a session saved before Material existed is
+    // forced back to Colour when its state is restored, so nothing anybody has already mixed changes under them.
+    // See docs/superpowers/specs/2026-12-07-pigment-material-engine-design.md.
+    choice(pigmentEngine, "Pigment Engine", { "Colour", "Material" }, 1);
+    number(pigmentExcite, "Pigment Excite", "%", 0, 100, .1f, 60);
+    number(pigmentTexture, "Pigment Texture", "%", 0, 100, .1f, 35);
+
     for (auto& parameter : extraCopies)
         layout.add(std::move(parameter));
     return layout;
@@ -840,6 +910,8 @@ public:
                 rack::initialise(bank.moduleWet[i], sampleRate, value(enabledParameters[i], layer), powerSeconds);
                 // Whatever is already in the rack when playback starts plays at once.
                 rack::initialise(bank.moduleEntry[i], sampleRate, 1.0f, entrySeconds);
+                rack::initialise(bank.moduleDryDot[i], sampleRate, percent(dryParameters[i], layer), .02);
+                rack::initialise(bank.moduleWetDot[i], sampleRate, percent(wetParameters[i], layer), .02);
             }
         }
         rack::initialise(mix, sampleRate, percent(globalMix));
@@ -962,7 +1034,14 @@ public:
             bank.cellEffect.beginBlock(cellControls(routed, layer), playHead);
             bank.riptideEffect.beginBlock(riptideControls(routed, layer), playHead);
             for (size_t i = 0; i < enabledParameters.size(); ++i)
+            {
                 bank.moduleWet[i].setTargetValue(value(enabledParameters[i], layer));
+                // The two dots, through the same modulation routing every other control uses.
+                bank.moduleDryDot[i].setTargetValue(
+                    route(percent(dryParameters[i], layer), routed, rack::dryDotTarget(i), 0, 1));
+                bank.moduleWetDot[i].setTargetValue(
+                    route(percent(wetParameters[i], layer), routed, rack::wetDotTarget(i), 0, 1));
+            }
         }
         for (size_t b = 0; b < rack::busCount; ++b)
             busReturn[b].setTargetValue(percent(b == 0 ? busAReturn : busBReturn));
@@ -1160,7 +1239,7 @@ public:
     void getStateInformation(juce::MemoryBlock& output) override
     {
         auto updated = state.copyState();
-        updated.setProperty("stateVersion", 19, nullptr);
+        updated.setProperty("stateVersion", 20, nullptr);
         if (const auto [order, custom] = layout.load(); custom)
             updated.setProperty("cartridges", cartridgeList(order), nullptr);
         updated.setProperty("shapeCurve", shapeCurve(0).toText(), nullptr);
@@ -1239,7 +1318,7 @@ private:
         {
             const auto restored = juce::ValueTree::fromXml(*xml);
             const auto version = static_cast<int>(restored.getProperty("stateVersion", 1));
-            if (version < 1 || version > 19)
+            if (version < 1 || version > 20)
                 return false;
 
             rackGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -1260,6 +1339,15 @@ private:
                 if (old.isValid() && !restored.getChildWithProperty("id", dryId).isValid())
                     migrated.getChildWithProperty("id", dryId).setProperty("value", 100.0f - static_cast<float>(old.getProperty("value", 35.0f)), nullptr);
             }
+            // Racks saved before Pigment had a second engine were mixed against the twelve-band bank, so they
+            // reopen on it. A new instance gets Material, which is the better card, but a mix somebody has already
+            // balanced must not change under them: Material is a different sound, not a better version of the
+            // same one. See docs/superpowers/specs/2026-12-07-pigment-material-engine-design.md.
+            if (version <= 19)
+                for (int copy = 0; copy < rack::cartridgeCopies; ++copy)
+                    if (auto engine = migrated.getChildWithProperty("id", copyId(parameterIds[pigmentEngine], copy));
+                        engine.isValid())
+                        engine.setProperty("value", 0.0f, nullptr);
             // Racks saved before the Resampler had Bits ran it at full depth; keep them sounding the same.
             for (int copy = 0; copy < rack::cartridgeCopies; ++copy)
                 if (const auto id = copyId(parameterIds[resamplerBits], copy); !restored.getChildWithProperty("id", id).isValid())
@@ -1876,11 +1964,24 @@ private:
             }
             // What the card added, at the Mix it is set to. A difference rather than a second pass at Mix 100 %:
             // it is exact for every card, needs no per-card knowledge of which knob its Mix is, and costs nothing.
+            //
+            // The card's two dots are levels on either side of that difference: Dry scales the sound as it arrived,
+            // Wet scales what the card put on top of it. Both are 1 by default, where `before * 1 + added * 1` is
+            // the frame the card produced, so nothing changes for a session that has never touched them. Tap takes
+            // the wet at its own level, so a dot pulled down is heard on the bus as well as in the chain.
+            const auto dryLevel = bank.moduleDryDot[effect].getNextValue();
+            const auto wetLevel = bank.moduleWetDot[effect].getNextValue();
             if (tap != 0)
                 for (int c = 0; c < channelCount; ++c)
                 {
                     const auto cs = static_cast<size_t>(c);
-                    buses[static_cast<size_t>(tap - 1)][cs] += frame[cs] - before[cs];
+                    buses[static_cast<size_t>(tap - 1)][cs] += (frame[cs] - before[cs]) * wetLevel;
+                }
+            if (dryLevel != 1.0f || wetLevel != 1.0f)
+                for (int c = 0; c < channelCount; ++c)
+                {
+                    const auto cs = static_cast<size_t>(c);
+                    frame[cs] = before[cs] * dryLevel + (frame[cs] - before[cs]) * wetLevel;
                 }
         }
         // The buses come back on top of the main path, which nothing above has taken anything away from.
@@ -2262,6 +2363,9 @@ private:
         c.drive = route(percent(pigmentDrive, layer), m, rack::pigmentDriveTarget, 0, 1);
         c.tilt = route(value(pigmentTilt, layer) * .01f, m, rack::pigmentTiltTarget, -1, 1);
         c.mix = route(percent(pigmentMix, layer), m, rack::pigmentMixTarget, 0, 1);
+        c.engine = juce::jlimit(0, 1, option(pigmentEngine, layer));
+        c.excite = route(percent(pigmentExcite, layer), m, rack::pigmentExciteTarget, 0, 1);
+        c.texture = route(percent(pigmentTexture, layer), m, rack::pigmentTextureTarget, 0, 1);
         return c;
     }
 

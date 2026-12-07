@@ -14,9 +14,42 @@
 
 namespace rack
 {
-// Twelve hue bins and thirty-two luminance columns: the whole of what Pigment keeps from a photograph.
+// Twelve hue bins and thirty-two luminance columns: what the Colour engine keeps from a photograph.
 inline constexpr int pigmentBands = 12;
 inline constexpr int pigmentColumns = 32;
+
+// What the Material engine keeps: the picture itself, on a grid, so its shape survives and not only its palette.
+//
+// The Colour engine reduces a photograph to twelve hue weights and thirty-two column averages. That throws away
+// everything vertical and almost all of the local texture, which is why two pictures with the same palette and
+// completely different shapes come out sounding the same. A grid keeps where things are.
+//
+// Rows are frequency and columns are time. Row 0 is the TOP of the picture and the HIGHEST mode; the scan runs
+// left to right across the columns. That convention is fixed here and nowhere else decides it.
+inline constexpr int materialRows = 32;
+inline constexpr int materialColumns = 32;
+inline constexpr int materialCells = materialRows * materialColumns;
+
+// One cell of the grid, quantised to a byte a field: a picture is an impression, and a part in 255 is far finer
+// than anything the ear gets from it. Four fields is 4 KB a picture, which is small enough to live in a session.
+struct MaterialGrid
+{
+    std::array<juce::uint8, materialCells> energy {};  // local brightness: how hard this cell is driven
+    std::array<juce::uint8, materialCells> hue {};     // local colour: bounded detune and mode character
+    std::array<juce::uint8, materialCells> colour {};  // local saturation: how sharply this cell rings
+    std::array<juce::uint8, materialCells> grain {};   // local texture and edge: how noisy, how sudden
+
+    static constexpr size_t at(int row, int column)
+    {
+        return static_cast<size_t>(row) * materialColumns + static_cast<size_t>(column);
+    }
+    float energyAt(int row, int column) const { return energy[at(row, column)] * (1.0f / 255.0f); }
+    float hueAt(int row, int column) const { return hue[at(row, column)] * (1.0f / 255.0f); }
+    float colourAt(int row, int column) const { return colour[at(row, column)] * (1.0f / 255.0f); }
+    float grainAt(int row, int column) const { return grain[at(row, column)] * (1.0f / 255.0f); }
+
+    bool operator==(const MaterialGrid&) const = default;
+};
 
 // A photograph reduced to the numbers that drive the sound. This, and not the file it came from, is what a session
 // stores, so a session opened on another machine sounds right with nothing to find on disk.
@@ -44,6 +77,10 @@ struct PigmentDna
     static constexpr int thumbBox = 32;
     juce::uint8 thumbWide = 0, thumbHigh = 0;
     std::array<juce::uint8, thumbBox * thumbBox * 3> thumb {};
+
+    // The picture on a grid, for the Material engine. Where the fields above are a palette, this is the shape.
+    MaterialGrid grid;
+    bool hasGrid = false;
 
     // Where pixel (x, y) of the thumbnail starts in `thumb`.
     size_t thumbIndex(int x, int y) const { return (static_cast<size_t>(y) * thumbWide + static_cast<size_t>(x)) * 3; }
@@ -81,6 +118,12 @@ struct PigmentDna
         const auto high = ratio >= 1.0 ? juce::jmax(1, juce::roundToInt(thumbBox / ratio)) : thumbBox;
         std::array<double, thumbBox * thumbBox> thumbRed {}, thumbGreen {}, thumbBlue {};
         std::array<int, thumbBox * thumbBox> thumbCount {};
+        // The Material grid, accumulated from the same pass. Luminance and saturation average; hue averages as a
+        // vector, because hue wraps and the mean of 5 degrees and 355 degrees is 0, not 180. Texture is the mean
+        // absolute difference from a cell's neighbours, which is local variation at the grid's own scale.
+        std::array<double, materialCells> cellLight {}, cellSat {}, cellHueX {}, cellHueY {}, cellRough {};
+        std::array<int, materialCells> cellCount {};
+        std::vector<float> previousRow(static_cast<size_t>(across), -1.0f);
         auto luminanceSum = 0.0, luminanceSquared = 0.0, saturationSum = 0.0;
         auto jumps = 0, comparisons = 0, samples = 0;
 
@@ -123,6 +166,24 @@ struct PigmentDna
                 thumbGreen[cell] += g;
                 thumbBlue[cell] += b;
                 ++thumbCount[cell];
+
+                // The Material grid. Row 0 is the top of the picture and becomes the highest mode.
+                const auto gridCell = MaterialGrid::at(
+                    juce::jlimit(0, materialRows - 1, row * materialRows / juce::jmax(1, down)),
+                    juce::jlimit(0, materialColumns - 1, column * materialColumns / juce::jmax(1, across)));
+                cellLight[gridCell] += luminance;
+                cellSat[gridCell] += saturation;
+                const auto angle = colour.getHue() * juce::MathConstants<float>::twoPi;
+                cellHueX[gridCell] += std::cos(angle) * saturation;
+                cellHueY[gridCell] += std::sin(angle) * saturation;
+                // Local roughness: how far this pixel is from its neighbour across and the one above. A smooth
+                // gradient reads near zero; a checkerboard or a hard edge reads high.
+                if (previous >= 0)
+                    cellRough[gridCell] += std::abs(luminance - previous);
+                if (const auto above = previousRow[static_cast<size_t>(column)]; above >= 0)
+                    cellRough[gridCell] += std::abs(luminance - above);
+                previousRow[static_cast<size_t>(column)] = luminance;
+                ++cellCount[gridCell];
 
                 if (previous >= 0)
                 {
@@ -172,6 +233,26 @@ struct PigmentDna
             if (columnCount[c] > 0)
                 dna.scan[c] = juce::jlimit(0.0f, 1.0f, static_cast<float>(columnSum[c] / columnCount[c]));
 
+        // The grid, written out of the accumulators. Roughness is scaled so an ordinary photograph sits near the
+        // middle rather than at zero, which is where a raw mean absolute difference would put nearly everything.
+        for (size_t cell = 0; cell < static_cast<size_t>(materialCells); ++cell)
+        {
+            const auto n = juce::jmax(1, cellCount[cell]);
+            const auto quantise = [](double value)
+            {
+                return static_cast<juce::uint8>(juce::jlimit(0, 255, juce::roundToInt(value * 255.0)));
+            };
+            dna.grid.energy[cell] = quantise(juce::jlimit(0.0, 1.0, cellLight[cell] / n));
+            dna.grid.colour[cell] = quantise(juce::jlimit(0.0, 1.0, cellSat[cell] / n));
+            const auto hx = cellHueX[cell], hy = cellHueY[cell];
+            // A cell with no colour worth the name keeps the neutral half rather than an angle made of noise.
+            dna.grid.hue[cell] = std::sqrt(hx * hx + hy * hy) < 1.0e-6
+                ? juce::uint8 { 128 }
+                : quantise(std::fmod(std::atan2(hy, hx) / juce::MathConstants<double>::twoPi + 1.0, 1.0));
+            dna.grid.grain[cell] = quantise(juce::jlimit(0.0, 1.0, cellRough[cell] / n * 6.0));
+        }
+        dna.hasGrid = true;
+
         dna.thumbWide = static_cast<juce::uint8>(wide);
         dna.thumbHigh = static_cast<juce::uint8>(high);
         const auto byteOf = [](double value, int count)
@@ -213,6 +294,16 @@ struct PigmentDna
             items.add(encoded.toString());
         else
             items.add("-");
+        // The Material grid last, for the same reason: a session written before it still reads (see fromText).
+        if (hasGrid)
+        {
+            juce::MemoryOutputStream fields;
+            for (const auto* field : { &grid.energy, &grid.hue, &grid.colour, &grid.grain })
+                fields.write(field->data(), field->size());
+            juce::MemoryOutputStream packed;
+            if (juce::Base64::convertToBase64(packed, fields.getData(), fields.getDataSize()))
+                items.add(packed.toString());
+        }
         return items.joinIntoString(",");
     }
 
@@ -245,13 +336,34 @@ struct PigmentDna
             const auto wide = juce::jlimit(0, thumbBox, fields[at++].getIntValue());
             const auto high = juce::jlimit(0, thumbBox, fields[at++].getIntValue());
             const auto bytes = static_cast<size_t>(wide) * static_cast<size_t>(high) * 3;
+            // Stepped over whether or not it decodes, because whatever comes after it is counted from here.
+            const auto packed = fields[at++];
             juce::MemoryOutputStream decoded;
-            if (bytes > 0 && juce::Base64::convertFromBase64(decoded, fields[at])
+            if (bytes > 0 && juce::Base64::convertFromBase64(decoded, packed)
                 && decoded.getDataSize() >= bytes)
             {
                 std::memcpy(dna.thumb.data(), decoded.getData(), bytes);
                 dna.thumbWide = static_cast<juce::uint8>(wide);
                 dna.thumbHigh = static_cast<juce::uint8>(high);
+            }
+        }
+        // The Material grid, if this session has one. A session saved by a build that had only the Colour engine
+        // has no grid and no Material to play it with, so there is nothing to reconstruct and nothing is lost.
+        if (fields.size() > at)
+        {
+            juce::MemoryOutputStream unpacked;
+            constexpr auto expectedBytes = static_cast<size_t>(materialCells) * 4;
+            if (juce::Base64::convertFromBase64(unpacked, fields[at])
+                && unpacked.getDataSize() >= expectedBytes)
+            {
+                const auto* bytes = static_cast<const juce::uint8*>(unpacked.getData());
+                auto offset = size_t { 0 };
+                for (auto* field : { &dna.grid.energy, &dna.grid.hue, &dna.grid.colour, &dna.grid.grain })
+                {
+                    std::memcpy(field->data(), bytes + offset, field->size());
+                    offset += field->size();
+                }
+                dna.hasGrid = true;
             }
         }
         dna.loaded = true;
@@ -281,6 +393,7 @@ public:
         values[at++].store(dna.contrast, std::memory_order_relaxed);
         values[at++].store(dna.edges, std::memory_order_relaxed);
         sequence.fetch_add(1, std::memory_order_release);
+        storeGrid(dna);
     }
 
     bool tryLoad(PigmentDna& dna) const
@@ -306,10 +419,46 @@ public:
         return true;
     }
 
+    // The Material grid is four kilobytes, far too much to read a block at a time through atomic floats, so it
+    // travels on its own: the message thread writes it into one of four slots and bumps `generation`, and the
+    // audio thread copies it out only when that number has moved. A picture arrives at human speed, so by the
+    // time the writer comes back round to a slot the reader has long finished with it.
+    //
+    // `seen` is the caller's own, and is how it remembers which grid it already holds. A fresh card passes 0.
+    bool tryLoadGrid(MaterialGrid& grid, unsigned& seen) const
+    {
+        const auto now = generation.load(std::memory_order_acquire);
+        if (now == seen)
+            return false;
+        const auto slot = (now - 1) % gridSlots;
+        grid = grids[slot];
+        std::atomic_thread_fence(std::memory_order_acquire);
+        // Lapped mid-copy, which would take four pictures dropped inside one audio block. Keep what we have and
+        // pick the newest grid up next block rather than play half of one picture and half of another.
+        if (generation.load(std::memory_order_relaxed) != now)
+            return false;
+        seen = now;
+        return true;
+    }
+
+    bool hasGrid() const { return generation.load(std::memory_order_relaxed) != 0; }
+
 private:
+    void storeGrid(const PigmentDna& dna)
+    {
+        if (! dna.hasGrid)
+            return;
+        const auto next = generation.load(std::memory_order_relaxed) + 1;
+        grids[(next - 1) % gridSlots] = dna.grid;
+        generation.store(next, std::memory_order_release);
+    }
+
     static constexpr size_t count = pigmentBands + pigmentColumns + 4;
+    static constexpr size_t gridSlots = 4;
     std::array<std::atomic<float>, count> values {};
     std::atomic<unsigned> sequence { 0 };
+    mutable std::array<MaterialGrid, gridSlots> grids {};
+    std::atomic<unsigned> generation { 0 };
 };
 
 struct PigmentControls
@@ -322,6 +471,9 @@ struct PigmentControls
     float drive = 0;       // 0 to 1; saturation into the bank
     float tilt = 0;        // -1 to 1; moves the whole window down or up the bands
     float mix = 1;         // 0 to 1
+    int engine = 0;        // 0 Colour (the twelve-band bank), 1 Material (the picture as a struck body)
+    float excite = .6f;    // 0 to 1; Material only. 0 the input pours through the body, 1 only its transients strike it
+    float texture = .35f;  // 0 to 1; Material only. How much of the picture's grain comes through as breath and noise
 };
 
 // What the card's screen shows: the level each band is ringing at right now and where the scan has reached.
@@ -353,6 +505,8 @@ public:
         initialise(tilt, rate, controls.tilt, .05);
         initialise(drive, rate, controls.drive, .02);
         initialise(mix, rate, controls.mix, .02);
+        initialise(excite, rate, controls.excite, .05);
+        initialise(texture, rate, controls.texture, .05);
         for (auto& smoothed : bandGain)
             initialise(smoothed, rate, 0.0f, .03);
         phase = 0;
@@ -362,13 +516,38 @@ public:
         for (auto& level : meters)
             level.store(0.0f, std::memory_order_relaxed);
         where.store(0.0f, std::memory_order_relaxed);
+
+        // The Material body. A card with no picture in it still has to ring when it is struck, so the grid starts
+        // flat: every mode driven the same, tuned to the even log spacing, and ringing for the same length. That
+        // is a plain struck comb, which is the honest answer to "no photograph yet" — a card that sat silent until
+        // a file was dropped on it would read as broken.
+        grid = flatGrid();
+        gridSeen = 0;
+        bars.fill(0.0f);
+        for (size_t i = 0; i < bodies.size(); ++i)
+        {
+            bodies[i].clear();
+            bodies[i].noise.setSeed(0x50194d + static_cast<juce::int64>(i) * 977);
+        }
+        const auto coefficientFor = [rate](double seconds)
+        { return static_cast<float>(1.0 - std::exp(-1.0 / juce::jmax(1.0, seconds * rate))); };
+        fastRise = coefficientFor(.0012);
+        fastFall = coefficientFor(.020);
+        slowRise = coefficientFor(.030);
+        slowFall = coefficientFor(.150);
+        strikeGap = juce::jmax(8, static_cast<int>(rate * .012));
+        glide = coefficientFor(.004);
+
         setTargets(controls);
         tune();
+        shapeBody(controls.depth, controls.scanAmount, controls.focus, controls.tilt);
     }
 
     void beginBlock(PigmentControls controls, const PigmentDnaExchange& exchange, const juce::AudioPlayHead* playHead)
     {
         exchange.tryLoad(dna);
+        // Copied out only when a new picture has been published, so the ordinary block pays an atomic read.
+        exchange.tryLoadGrid(grid, gridSeen);
         setTargets(controls);
         if (playHead != nullptr)
             if (const auto position = playHead->getPosition())
@@ -387,8 +566,23 @@ public:
         tilt.setTargetValue(juce::jlimit(-1.0f, 1.0f, controls.tilt));
         drive.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.drive));
         mix.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.mix));
+        excite.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.excite));
+        texture.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.texture));
         division = juce::jlimit(0, 25, controls.division);
         resonance = juce::jlimit(0.0f, 1.0f, controls.resonance);
+        // Both engines keep state that rings on after its input has stopped, so a card handed the other engine
+        // mid-note has to be handed a silent one: left alone, the bank or the body would keep sounding a note the
+        // new engine never played.
+        if (const auto wanted = juce::jlimit(0, 1, controls.engine); wanted != engine)
+        {
+            engine = wanted;
+            for (auto& channel : channels)
+                channel.clear();
+            for (auto& body : bodies)
+                body.clear();
+            shown.fill(0.0f);
+            bars.fill(0.0f);
+        }
     }
 
     void process(std::array<float, 2>& samples, int channelCount, float wet)
@@ -399,6 +593,9 @@ public:
         const auto shift = tilt.getNextValue();
         const auto driving = drive.getNextValue();
         const auto blend = mix.getNextValue() * juce::jlimit(0.0f, 1.0f, wet);
+        // Advanced whichever engine is running, so a card switched mid-note does not start from a stale value.
+        const auto exciting = excite.getNextValue();
+        const auto texturing = texture.getNextValue();
 
         // The window moves far more slowly than the audio, so its twelve exponentials are worked out once every
         // `windowStep` samples and the band levels glide between them. Full rate here would cost twelve exp() a
@@ -406,12 +603,22 @@ public:
         if (--countdown <= 0)
         {
             countdown = windowStep;
-            aim(shaping, sweeping, sharpness, shift);
+            if (engine == 1)
+                shapeBody(shaping, sweeping, sharpness, shift);
+            else
+                aim(shaping, sweeping, sharpness, shift);
         }
 
         phase += step;
         if (phase >= 1.0)
             phase -= std::floor(phase);
+
+        if (engine == 1)
+        {
+            ringBody(driving, exciting, texturing, blend, samples, channelCount);
+            report();
+            return;
+        }
 
         const auto driven = 1.0f + 7.0f * driving * (.4f + .6f * dna.contrast);
         std::array<float, pigmentBands> levels {};
@@ -421,8 +628,14 @@ public:
             levels[k] = bandGain[k].getNextValue();
             summed += levels[k];
         }
-        // Keeping the total constant is what stops the card jumping in level as the window sweeps past a loud bin.
-        const auto normalise = 1.0f / juce::jmax(.35f, summed);
+        // Normalised against the shape the photograph gives, not against the live total.
+        //
+        // It used to divide by `summed`, the sum of the band gains as the window was moving them. For a picture
+        // whose weight sits in one band that is a division by the very number the scan had just multiplied in, so
+        // the sweep cancelled itself exactly and Scan did nothing you could hear. The static profile is a constant
+        // for a given picture and set of knobs, so dividing by it holds the card's level without touching the
+        // movement. `profileSum` is recomputed only when `aim` runs.
+        const auto normalise = 1.0f / juce::jmax(.35f, profileSum);
 
         for (int c = 0; c < juce::jlimit(1, 2, channelCount); ++c)
         {
@@ -456,13 +669,7 @@ public:
             samples[index] = input + (rung * normalise * 2.4f - input) * blend;
         }
 
-        if (--reportCountdown <= 0)
-        {
-            reportCountdown = 256;
-            for (size_t k = 0; k < meters.size(); ++k)
-                meters[k].store(juce::jlimit(0.0f, 1.0f, shown[k] * 6.0f), std::memory_order_relaxed);
-            where.store(static_cast<float>(phase), std::memory_order_relaxed);
-        }
+        report();
     }
 
     PigmentPicture picture() const
@@ -491,7 +698,74 @@ private:
         void clear() { bands = {}; }
     };
 
+    // One resonator: a rotating phasor whose radius is its decay. z <- c * z + x with c = r * e^(i w) is a
+    // two-pole resonator written so that its frequency and its decay are the two numbers it is made of, which is
+    // what the picture actually gives us -- a biquad's a1 and a2 are not.
+    struct Mode
+    {
+        float real = 0, imag = 0;
+        float cr = 0, ci = 0;
+        float decay = 0;
+        float intake = 0;   // what scales a signal that keeps arriving; see ringBody
+        float gain = 0, target = 0;
+        float breath = 0;
+    };
+
+    struct Body
+    {
+        std::array<Mode, materialRows> modes {};
+        float fast = 0, slow = 0;
+        int refractory = 0;
+        float strikeLevel = 0;
+        int strikeLeft = 0;
+        juce::Random noise { 0x50194d };
+
+        void clear()
+        {
+            for (auto& mode : modes)
+                mode.real = mode.imag = mode.gain = 0;
+            fast = slow = 0;
+            refractory = 0;
+            strikeLevel = 0;
+            strikeLeft = 0;
+        }
+    };
+
     static constexpr int windowStep = 32;
+    static constexpr int materialModes = materialRows;
+    // How far hue may detune a mode, either way, in octaves.
+    static constexpr float detuneOctaves = .17f;
+    // Brings a flat body at Mix 1 back to about the level of its input. Held to by a test, which is the only way
+    // a number like this stays true.
+    static constexpr float materialTrim = 1.35f;
+    // How hard a strike hits, and how long the mallet is in contact with the body. The strike is a short shaped
+    // pulse rather than one sample because a single sample is the same value in every mode at once, which arrives
+    // as a click standing well above the ring it starts; a few samples of raised cosine let the modes come apart.
+    // The contact time comes from the picture's own edges, so a photograph of hard-edged graphics is struck with
+    // something hard and bright and a soft gradient with something soft.
+    static constexpr float strikeGain = .5f;
+    static constexpr int longestStrike = 24;
+
+    static float materialHertz(int mode)
+    {
+        const auto position = static_cast<float>(juce::jlimit(0, materialModes - 1, mode))
+                            / static_cast<float>(materialModes - 1);
+        return 60.0f * std::pow(200.0f, position);
+    }
+
+    static constexpr size_t barOf(size_t mode)
+    { return juce::jmin(static_cast<size_t>(pigmentBands) - 1, mode * pigmentBands / materialModes); }
+
+    static MaterialGrid flatGrid()
+    {
+        MaterialGrid flat;
+        flat.energy.fill(128);
+        flat.hue.fill(128);
+        flat.colour.fill(128);
+        flat.grain.fill(40);
+        return flat;
+    }
+
 
     // Where the scan has reached, and how hard an edge it lands on. A picture of hard-edged graphics steps between
     // its columns and plays as a sequence; a soft gradient glides and plays as a sweep.
@@ -503,6 +777,180 @@ private:
         const auto fraction = static_cast<float>(x - static_cast<double>(at));
         const auto glided = dna.scan[at] + (dna.scan[next] - dna.scan[at]) * fraction;
         return glided + (dna.scan[at] - glided) * dna.edges;
+    }
+
+    void report()
+    {
+        if (--reportCountdown > 0)
+            return;
+        reportCountdown = 256;
+        if (engine == 1)
+            for (size_t k = 0; k < meters.size(); ++k)
+            {
+                // Each bar is the mean ring of the modes behind it over the last 256 samples, so the card's
+                // screen keeps meaning the same thing in both engines: twelve bars, low on the left.
+                const auto level = bars[k] * (1.0f / 256.0f) * 3.0f;
+                bars[k] = 0;
+                shown[k] += (level - shown[k]) * .5f;
+                meters[k].store(juce::jlimit(0.0f, 1.0f, shown[k]), std::memory_order_relaxed);
+            }
+        else
+            for (size_t k = 0; k < meters.size(); ++k)
+                meters[k].store(juce::jlimit(0.0f, 1.0f, shown[k] * 6.0f), std::memory_order_relaxed);
+        where.store(static_cast<float>(phase), std::memory_order_relaxed);
+    }
+
+    // The picture's current column becomes the body's tuning, its loudness and its decay. Row 0 is the top of the
+    // photograph and the highest mode, so the shape you see is the shape you hear, the right way up.
+    //
+    // Worked out once every `windowStep` samples, like the Colour window: thirty-two exponentials and sixty-four
+    // trigonometric calls a sample would cost more than the resonators themselves, for a tuning that follows a
+    // scan slow enough to be counted in bars.
+    void shapeBody(float shaping, float sweeping, float sharpness, float shift)
+    {
+        const auto x = juce::jlimit(0.0, .9999, phase) * materialColumns;
+        const auto at = static_cast<int>(x);
+        const auto next = (at + 1) % materialColumns;
+        const auto fraction = static_cast<float>(x - static_cast<double>(at));
+        // Focus and Scan mean here what they mean in Colour -- how much of the card rings at once, and how far the
+        // window matters at all -- and Tilt slides the window up or down. One set of knobs, two engines.
+        const auto centre = (.5f + shift * .5f) * static_cast<float>(materialModes - 1);
+        const auto width = 2.0f + 26.0f * (1.0f - sharpness);
+        const auto seconds = .02f * std::pow(100.0f, resonance);
+        auto summed = 0.0f;
+        for (int m = 0; m < materialModes; ++m)
+        {
+            const auto row = materialRows - 1 - m;
+            const auto between = [fraction](float a, float b) { return a + (b - a) * fraction; };
+            const auto energy = between(grid.energyAt(row, at), grid.energyAt(row, next));
+            const auto hue = between(grid.hueAt(row, at), grid.hueAt(row, next));
+            const auto colour = between(grid.colourAt(row, at), grid.colourAt(row, next));
+            const auto grain = between(grid.grainAt(row, at), grid.grainAt(row, next));
+
+            const auto distance = (static_cast<float>(m) - centre) / width;
+            const auto window = std::exp(-distance * distance);
+            const auto profile = juce::jmax(0.0f, 1.0f + (2.0f * energy - 1.0f) * shaping);
+            const auto level = profile * (1.0f + (window - 1.0f) * sweeping);
+
+            // Hue is a bounded detune, never a free pitch. A sixth of an octave either way is enough for a
+            // photograph to sound like a struck object rather than a row of equal-tempered notes, and little
+            // enough that the body stays in tune with the music around it.
+            const auto hertz = juce::jlimit(20.0, sampleRate * .45,
+                                            static_cast<double>(materialHertz(m))
+                                                * std::exp2(static_cast<double>(hue - .5f) * detuneOctaves));
+            const auto ring = juce::jmax(.004f, seconds * (.35f + .65f * colour));
+            const auto decay = juce::jlimit(0.0f, .99995f,
+                                            std::exp(static_cast<float>(-6.907755 / (ring * sampleRate))));
+            const auto w = juce::MathConstants<double>::twoPi * hertz / sampleRate;
+            const auto cr = static_cast<float>(decay * std::cos(w));
+            const auto ci = static_cast<float>(decay * std::sin(w));
+            // A resonator's power gain for a signal that keeps arriving is 1 / (1 - r^2), so scaling what pours in
+            // by sqrt(1 - r^2) makes every mode pass broadband material at the same level whatever its decay. That
+            // is what keeps Decay a decision about time: without it a long ring is a narrow band, a narrow band
+            // passes almost nothing, and the card goes quiet as the knob goes up.
+            const auto intake = std::sqrt(juce::jmax(1.0e-9f, 1.0f - decay * decay));
+            for (auto& body : bodies)
+            {
+                auto& mode = body.modes[static_cast<size_t>(m)];
+                mode.decay = decay;
+                mode.intake = intake;
+                mode.cr = cr;
+                mode.ci = ci;
+                mode.target = level;
+                mode.breath = grain;
+            }
+            summed += level;
+        }
+        gainSum = summed;
+        // A hard-edged picture is struck with something hard: a shorter contact time reaches further up the body.
+        strikeSamples = juce::jlimit(3, longestStrike,
+                                     static_cast<int>(std::round(longestStrike * (1.0f - .75f * dna.edges))));
+    }
+
+    // One sample of the body.
+    void ringBody(float driving, float exciting, float texturing, float blend,
+                  std::array<float, 2>& samples, int channelCount)
+    {
+        const auto driven = 1.0f + 7.0f * driving * (.4f + .6f * dna.contrast);
+        const auto normalise = materialTrim / std::sqrt(juce::jmax(1.0f, gainSum));
+        for (int c = 0; c < juce::jlimit(1, 2, channelCount); ++c)
+        {
+            const auto index = static_cast<size_t>(c);
+            auto& body = bodies[index];
+            const auto input = samples[index];
+            const auto pushed = driving > 0 ? std::tanh(input * driven) / std::tanh(driven) : input;
+
+            // The strike detector. A body is interesting because it is hit, so the card has to know when the input
+            // hits it: a fast envelope pulling away from a slow one is an attack, and the gap afterwards keeps one
+            // drum hit from being counted as five.
+            const auto rectified = std::abs(pushed);
+            body.fast += (rectified - body.fast) * (rectified > body.fast ? fastRise : fastFall);
+            body.slow += (rectified - body.slow) * (rectified > body.slow ? slowRise : slowFall);
+            if (body.refractory > 0)
+                --body.refractory;
+            else if (body.fast > body.slow * 1.35f + 1.0e-5f)
+            {
+                // The strike's weight is the input's own level at the attack, not the envelope's reading of it:
+                // the envelope has barely begun to rise one sample into a transient, so taking its value would
+                // make a loud hit and a quiet one almost the same.
+                body.strikeLevel = juce::jmin(1.0f, rectified);
+                body.strikeLeft = strikeSamples;
+                body.refractory = strikeGap;
+            }
+
+            auto pulse = 0.0f;
+            if (body.strikeLeft > 0)
+            {
+                const auto through = static_cast<float>(strikeSamples - body.strikeLeft)
+                                   / static_cast<float>(strikeSamples);
+                pulse = body.strikeLevel * .5f
+                      * (1.0f - std::cos(juce::MathConstants<float>::twoPi * through));
+                --body.strikeLeft;
+            }
+
+            // Three ways in, and Excite trades the first for the second. At 0 the input pours through the body and
+            // the card is a resonant filter, which is all the Colour engine could ever be. At 1 only the attacks
+            // strike it, and what comes back is the body's own pitch rather than yours -- which is the whole point:
+            // a bank of filters cannot put a partial where the input has none, and a struck body can.
+            const auto flowing = pushed * (1.0f - exciting);
+            const auto struck = pulse * exciting * strikeGain;
+            const auto hiss = texturing > 0
+                                ? (body.noise.nextFloat() * 2.0f - 1.0f) * body.slow * texturing * 3.0f
+                                : 0.0f;
+
+            auto rung = 0.0f;
+            for (size_t m = 0; m < body.modes.size(); ++m)
+            {
+                auto& mode = body.modes[m];
+                mode.gain += (mode.target - mode.gain) * glide;
+                // The two ways in are scaled differently because they are different things. A signal that keeps
+                // arriving is scaled for equal power whatever the decay, so Decay stays a decision about time. A
+                // strike deposits its energy once and the ring is what is left of it, so it is not scaled by the
+                // decay at all -- scaling it that way made a long ring inaudible, which is what it did until this
+                // was split in two.
+                const auto into = ((flowing + hiss * mode.breath) * mode.intake + struck) * mode.gain;
+                const auto real = mode.cr * mode.real - mode.ci * mode.imag + into;
+                const auto imaginary = mode.cr * mode.imag + mode.ci * mode.real;
+                mode.real = real;
+                mode.imag = imaginary;
+                rung += imaginary;
+                if (c == 0)
+                    bars[barOf(m)] += std::abs(imaginary);
+            }
+            if (! std::isfinite(rung))
+            {
+                body.clear();
+                rung = 0;
+            }
+            // Thirty-two high-Q modes will build a large peak if the music sits on one of them long enough, and
+            // nothing downstream should have to cope with that. Below full scale this is a straight line and the
+            // card is exactly what the modes produced; above it the curve bends and the body can never leave more
+            // than twice full scale, however hard it is rung.
+            auto rang = rung * normalise;
+            if (const auto size = std::abs(rang); size > 1.0f)
+                rang = std::copysign(1.0f + std::tanh(size - 1.0f), rang);
+            samples[index] = input + (rang - input) * blend;
+        }
     }
 
     void aim(float shaping, float sweeping, float sharpness, float shift)
@@ -545,8 +993,19 @@ private:
     int division = 18, countdown = 0, reportCountdown = 0;
     float resonance = .5f, builtQ = -1;
     double builtRate = 0;
-    juce::SmoothedValue<float> depth, scanAmount, focus, tilt, drive, mix;
+    juce::SmoothedValue<float> depth, scanAmount, focus, tilt, drive, mix, excite, texture;
+    int engine = 0;
+    MaterialGrid grid = flatGrid();
+    unsigned gridSeen = 0;
+    std::array<Body, 2> bodies {};
+    std::array<float, pigmentBands> bars {};
+    float gainSum = static_cast<float>(materialModes);
+    float fastRise = 0, fastFall = 0, slowRise = 0, slowFall = 0, glide = .01f;
+    int strikeGap = 512;
+    int strikeSamples = longestStrike;
     std::array<juce::SmoothedValue<float>, pigmentBands> bandGain;
+    // The sum of the band profile with the scan taken out, recomputed whenever `aim` runs. See process.
+    float profileSum = static_cast<float>(pigmentBands);
     std::array<Coefficients, pigmentBands> coefficients {};
     std::array<Channel, 2> channels {};
     std::array<float, pigmentBands> shown {};

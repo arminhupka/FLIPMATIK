@@ -452,7 +452,7 @@ void v7SessionLoads()
     processor->getStateInformation(saved);
     auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
     check(xml != nullptr, "The saved state should be XML");
-    check(xml->getIntAttribute("stateVersion") == 19, "New sessions should be saved as state version 19");
+    check(xml->getIntAttribute("stateVersion") == 20, "New sessions should be saved as state version 20");
 
     // A version 7 rack: tape, grain, then a second copy of tape (numbered from 11 then, from 20 now).
     constexpr uint64_t customRack = uint64_t { 1 } << 63;
@@ -1173,6 +1173,243 @@ void cellSurvivesEverything()
 }
 
 // The card's host parameters exist on every copy, and the protections are on while the mutation is mild.
+// ---- SONIC CELL, the corrections -------------------------------------------------------------------------------
+// SC-04. The card's energy reading has to be in real dBFS, because every gate it has is a number in dBFS. An
+// unnormalised transform of a Hann-windowed frame reads tens of decibels high, so the threshold the card compared
+// against was never crossed: nothing was ever quiet, and the memory filled with room tone.
+void cellLevelIsCalibrated()
+{
+    constexpr double rate = 48000;
+    const auto tone = [](float amplitude, size_t count)
+    {
+        Signal x(count);
+        for (size_t i = 0; i < count; ++i)
+            x[i] = amplitude * static_cast<float>(std::sin(2.0 * juce::MathConstants<double>::pi * 997.0 * i / rate));
+        return x;
+    };
+    const auto read = [&](const Signal& x)
+    {
+        rack::SonicCellControls controls;
+        controls.mutation = 0;
+        rack::SonicCell cell;
+        cell.setPresent(true, true);
+        cell.prepare(rate, controls);
+        throughCell(x, controls, &cell, rate);
+        return cell.levelDb();
+    };
+    // A full-scale sine is -3 dBFS of power, and a sine 40 dB down is -43.
+    const auto full = read(tone(1.0f, 24000));
+    const auto quiet = read(tone(.01f, 24000));
+    check(std::abs(full + 3.0f) < 2.0f, "A full-scale sine should read about -3 dBFS, not "
+                                            + std::to_string(full));
+    check(std::abs(quiet + 43.0f) < 2.0f, "A sine 40 dB down should read about -43 dBFS, not "
+                                              + std::to_string(quiet));
+    check(read(Signal(24000, 0.0f)) < -100.0f, "Digital silence should read near the floor");
+}
+
+// SC-04, the consequence. Material below the noise floor must not become a donor, however empty the bank is.
+void cellDoesNotLearnFromSilence()
+{
+    constexpr double rate = 48000;
+    rack::SonicCellControls controls;
+    controls.mutation = 1;
+    rack::SonicCell cell;
+    cell.setPresent(true, true);
+    cell.prepare(rate, controls);
+    // Two seconds of digital silence, then two of noise around -80 dBFS: both are below anything worth keeping.
+    throughCell(Signal(static_cast<size_t>(rate * 2), 0.0f), controls, &cell, rate);
+    throughCell(noise(static_cast<size_t>(rate * 2), 1.0e-4f, 21), controls, &cell, rate);
+    check(cell.learnedCells() == 0, "SONIC CELL learned " + std::to_string(cell.learnedCells())
+                                        + " cells from silence and a noise floor");
+}
+
+// SC-01. The broadband envelope correction used to be added to every band and then centred away, which removes a
+// constant exactly: the transfer the card advertised did nothing at all. It is now worked out and applied after
+// the centring, so it survives -- and with Bass Protect on it is off, because a broadband move and an untouched
+// bass cannot both be promised at once.
+void cellEnvelopeTransferSurvivesCentring()
+{
+    constexpr double rate = 48000;
+    // Events with plainly different envelopes, so a donor's envelope is worth transplanting at all.
+    Signal history;
+    for (const auto hold : { .28, .1, .45, .16, .35, .12 })
+    {
+        const auto one = events(1, 600, rate, .4f, 5, hold, .14);
+        history.insert(history.end(), one.begin(), one.end());
+    }
+    const auto recipient = events(5, 900, rate, .35f, 9, .3, .12);
+
+    const auto worstBroadband = [&](bool protectBass)
+    {
+        rack::SonicCellControls controls;
+        controls.mode = static_cast<int>(rack::SonicCellMode::evolve);
+        controls.mutation = 1;
+        controls.motion = 1;       // the envelope weight rides on Motion
+        controls.evolve = .5f;
+        controls.punch = 0;
+        controls.bassProtect = protectBass;
+        rack::SonicCell cell;
+        cell.setPresent(true, true);
+        cell.prepare(rate, controls);
+        throughCell(history, controls, &cell, rate);
+        check(cell.learnedCells() >= 4, "SONIC CELL learned too little to test the envelope: "
+                                            + std::to_string(cell.learnedCells()));
+        auto worst = 0.0f;
+        for (size_t i = 0; i < recipient.size(); ++i)
+        {
+            std::array<float, 2> frame { recipient[i], recipient[i] };
+            cell.process(frame, 2, 1.0f);
+            if (i % 256 == 0)
+                worst = std::max(worst, std::abs(cell.picture().broadband));
+        }
+        return worst;
+    };
+    check(worstBroadband(false) > .5f,
+          "With Bass Protect off the envelope transfer should move the whole spectrum, but the largest move was "
+              + std::to_string(worstBroadband(false)) + " dB");
+    check(worstBroadband(true) == 0.0f,
+          "With Bass Protect on there must be no broadband move at all, but there was "
+              + std::to_string(worstBroadband(true)) + " dB");
+}
+
+// SC-03. A completed event's time axis is its own measured duration. It used to be the duration the card guessed
+// before the event started, so anything longer than the guess piled up in the last step: a steady rise would come
+// back with its whole second half flattened into one value.
+void cellTrajectoryUsesTheRealDuration()
+{
+    constexpr double rate = 48000;
+    rack::SonicCellControls controls;
+    controls.mutation = 0;
+    rack::SonicCell cell;
+    cell.setPresent(true, true);
+    cell.prepare(rate, controls);
+
+    // A run of short events first, so the card's guess at the next duration is short, and then one long event
+    // whose level climbs steadily from start to finish.
+    throughCell(events(5, 700, rate, .35f, 3, .08, .1), controls, &cell, rate);
+    const auto span = static_cast<size_t>(rate * .55);
+    Signal ramp(span + static_cast<size_t>(rate * .2), 0.0f);
+    for (size_t i = 0; i < span; ++i)
+    {
+        const auto climb = .02f + .5f * static_cast<float>(i) / static_cast<float>(span);
+        ramp[i] = climb * static_cast<float>(std::sin(2.0 * juce::MathConstants<double>::pi * 700.0 * i / rate));
+    }
+    throughCell(ramp, controls, &cell, rate);
+
+    std::array<float, rack::cellSteps> levels {};
+    check(cell.newestTrajectory(levels), "SONIC CELL committed no cell for the long event");
+    // The trajectory has to still be climbing at its end, which it cannot be if the late frames were all folded
+    // into one step.
+    const auto late = levels[rack::cellSteps - 1] - levels[rack::cellSteps - 4];
+    check(late > .5f, "The end of a steadily rising event came back flat: the last four steps moved "
+                          + std::to_string(late) + " dB");
+    check(levels[rack::cellSteps - 1] > levels[0] + 6.0f,
+          "A steady rise should span several dB across the stored trajectory, not "
+              + std::to_string(levels[rack::cellSteps - 1] - levels[0]));
+}
+
+// SC-05. One eligible list, built under the Memory policy, for every decision inside an event -- the donor choice
+// and the Evolve chain both. The chain used to reach into the whole bank, so it could evolve through cells Memory
+// had already excluded.
+void cellEvolveStaysInsideMemory()
+{
+    constexpr double rate = 48000;
+    rack::SonicCellControls controls;
+    controls.mode = static_cast<int>(rack::SonicCellMode::evolve);
+    controls.mutation = 1;
+    controls.evolve = 1;
+    controls.memory = 5;
+    rack::SonicCell cell;
+    cell.setPresent(true, true);
+    cell.prepare(rate, controls);
+    Signal history;
+    for (const auto hz : { 180.0, 500.0, 1200.0, 2600.0, 5200.0, 800.0, 3400.0, 260.0 })
+    {
+        const auto one = events(2, hz, rate, .4f, 7, .12, .1);
+        history.insert(history.end(), one.begin(), one.end());
+    }
+    throughCell(history, controls, &cell, rate);
+    check(cell.learnedCells() > controls.memory,
+          "The test needs more cells learned than Memory allows: " + std::to_string(cell.learnedCells()));
+    // One more event, so a choice is made with the bank as it now stands.
+    throughCell(events(1, 900, rate, .35f, 9, .2, .12), controls, &cell, rate);
+    check(cell.eligibleCells() <= controls.memory,
+          "The eligible list ran past Memory: " + std::to_string(cell.eligibleCells()) + " of "
+              + std::to_string(controls.memory));
+    check(cell.eligibleCells() > 0, "Nothing was eligible with a bank full of cells");
+}
+
+// SC-07. Mutation turned down through zero has to arrive at the delayed input, not step onto it.
+void cellMutationFadesRatherThanSnaps()
+{
+    constexpr double rate = 48000;
+    rack::SonicCellControls controls;
+    controls.mode = static_cast<int>(rack::SonicCellMode::recombine);
+    controls.mutation = 1;
+    controls.punch = 0;
+    controls.bassProtect = false;
+    rack::SonicCell cell;
+    cell.setPresent(true, true);
+    cell.prepare(rate, controls);
+    throughCell(events(6, 3000, rate, .4f, 3, .12, .1), controls, &cell, rate);
+
+    const auto recipient = events(3, 700, rate, .35f, 11, .2, .1);
+    Signal y(recipient.size());
+    for (size_t i = 0; i < recipient.size(); ++i)
+    {
+        // Mutation is dropped straight to zero a third of the way through.
+        if (i == recipient.size() / 3)
+        {
+            controls.mutation = 0;
+            cell.setTargets(controls);
+        }
+        std::array<float, 2> frame { recipient[i], recipient[i] };
+        cell.process(frame, 2, 1.0f);
+        y[i] = frame[0];
+    }
+    // The largest sample-to-sample step after the knob moves must be no worse than the signal's own, which it
+    // would not be if a six-decibel field had been cleared in one frame.
+    auto worst = 0.0f, ownWorst = 0.0f;
+    for (size_t i = recipient.size() / 3; i + 1 < recipient.size(); ++i)
+    {
+        worst = std::max(worst, std::abs(y[i + 1] - y[i]));
+        ownWorst = std::max(ownWorst, std::abs(recipient[i + 1] - recipient[i]));
+    }
+    check(worst < ownWorst * 3.0f + 1.0e-4f,
+          "Dropping Mutation to zero put a step in the output: " + std::to_string(worst) + " against the input's "
+              + std::to_string(ownWorst));
+}
+
+// SC-07. A card out of the rack for a long while must not catch up on every frame it missed in one callback.
+void cellDoesNotCatchUpOnABacklog()
+{
+    constexpr double rate = 48000;
+    rack::SonicCellControls controls;
+    controls.mutation = 1;
+    rack::SonicCell cell;
+    cell.setPresent(false, true);
+    cell.prepare(rate, controls);
+    // Thirty seconds of audio with the card out of the path, so its frame scheduler is left far behind.
+    const auto absent = noise(static_cast<size_t>(rate * 30), .3f, 13);
+    for (size_t i = 0; i < absent.size(); ++i)
+    {
+        std::array<float, 2> frame { absent[i], absent[i] };
+        cell.process(frame, 2, 1.0f);
+    }
+    cell.setPresent(true, true);
+    const auto back = noise(4096, .3f, 17);
+    const auto before = juce::Time::getMillisecondCounterHiRes();
+    for (size_t i = 0; i < back.size(); ++i)
+    {
+        std::array<float, 2> frame { back[i], back[i] };
+        cell.process(frame, 2, 1.0f);
+    }
+    const auto spent = juce::Time::getMillisecondCounterHiRes() - before;
+    // Four thousand samples of catching up cannot take anything like as long as thirty seconds of frames would.
+    check(spent < 250.0, "Putting SONIC CELL back in the rack cost " + std::to_string(spent)
+                             + " ms of catching up");
+}
+
 void cellParametersExist(juce::AudioProcessor& processor)
 {
     for (const auto* id : { "cell_active", "cell_mode", "cell_mutation", "cell_distance", "cell_motion",
@@ -1289,23 +1526,45 @@ void riptideSpeedsAreWhatTheyClaim()
               "At Spread 0 band " + std::to_string(b) + " was not at real time: "
                   + std::to_string(flat[static_cast<size_t>(b)]));
 
+    // Spread at full is exactly spreadOctaves of read speed either side of real time, and no more. Written against
+    // the constant rather than a loose threshold so the knob's range cannot be widened without this saying so.
+    const auto fastest = std::exp2(rack::spreadOctaves), slowest = std::exp2(-rack::spreadOctaves);
+    const auto near = [](float value, float target) { return std::abs(value - target) < .002f; };
+
     const auto highsAhead = speeds(1.0f, 1.0f);
-    check(highsAhead[0] < .3f, "At Tilt +100 the lowest band should be read far slower than real time: "
-                                   + std::to_string(highsAhead[0]));
-    check(highsAhead[rack::riptideBands - 1] > 3.0f,
-          "At Tilt +100 the highest band should be read far faster than real time: "
+    check(near(highsAhead[0], slowest), "At Tilt +100 the lowest band should drag by exactly spreadOctaves: "
+                                            + std::to_string(highsAhead[0]));
+    check(near(highsAhead[rack::riptideBands - 1], fastest),
+          "At Tilt +100 the highest band should run ahead by exactly spreadOctaves: "
               + std::to_string(highsAhead[rack::riptideBands - 1]));
 
     const auto lowsAhead = speeds(1.0f, -1.0f);
-    check(lowsAhead[0] > 3.0f, "At Tilt -100 the lowest band should run ahead: " + std::to_string(lowsAhead[0]));
-    check(lowsAhead[rack::riptideBands - 1] < .3f,
+    check(near(lowsAhead[0], fastest), "At Tilt -100 the lowest band should run ahead: " + std::to_string(lowsAhead[0]));
+    check(near(lowsAhead[rack::riptideBands - 1], slowest),
           "At Tilt -100 the highest band should drag: " + std::to_string(lowsAhead[rack::riptideBands - 1]));
 
-    // At Tilt 0 the sound comes apart from its middle: the midrange runs ahead and both edges drag.
+    // At Tilt 0 the sound comes apart from its middle: the midrange runs ahead and both edges drag. The peak of
+    // the tilt shape is the exact centre of the band grid, which with an even band count falls between two bands,
+    // so the fastest band is as close to `fastest` as the grid allows rather than exactly on it.
     const auto fromTheMiddle = speeds(1.0f, 0.0f);
-    const auto middle = fromTheMiddle[rack::riptideBands / 2];
-    check(middle > fromTheMiddle[0] * 2.0f && middle > fromTheMiddle[rack::riptideBands - 1] * 2.0f,
-          "At Tilt 0 the midrange did not run ahead of both edges: " + std::to_string(middle));
+    const auto quickest = *std::max_element(fromTheMiddle.begin(), fromTheMiddle.end());
+    const auto reachable = std::exp2(rack::spreadOctaves * (1.0f - 2.0f / (rack::riptideBands - 1)));
+    check(quickest >= reachable - .002f && quickest <= fastest + .002f,
+          "At Tilt 0 the midrange did not run ahead: " + std::to_string(quickest));
+    check(near(fromTheMiddle[0], slowest) && near(fromTheMiddle[rack::riptideBands - 1], slowest),
+          "At Tilt 0 both edges should drag by exactly spreadOctaves: " + std::to_string(fromTheMiddle[0]) + " "
+              + std::to_string(fromTheMiddle[rack::riptideBands - 1]));
+    for (int b = 1; b < rack::riptideBands / 2; ++b)
+        check(fromTheMiddle[static_cast<size_t>(b)] > fromTheMiddle[static_cast<size_t>(b - 1)],
+              "At Tilt 0 the speeds should climb from the bottom edge to the middle, but band "
+                  + std::to_string(b) + " did not");
+
+    // And nothing anywhere on the knob may read more than spreadOctaves from real time.
+    for (const auto tilt : { -1.0f, -.5f, 0.0f, .37f, 1.0f })
+        for (const auto spread : { .25f, .5f, .75f, 1.0f })
+            for (const auto speed : speeds(spread, tilt))
+                check(speed <= fastest + .002f && speed >= slowest - .002f,
+                      "A band read further from real time than Spread allows: " + std::to_string(speed));
 
     // And the sign of Tilt has to be audible, not only arithmetic.
     const auto x = events(8, 900, 48000, .4f, 83);
@@ -1538,6 +1797,182 @@ void pigmentFollowsTheDna()
     const auto highBlue = magnitudeAt(blue, 8000, 16000, 6000, 48000);
     check(lowRed / std::max(1e-9, highRed) > lowBlue / std::max(1e-9, highBlue) * 4.0,
           "A red picture did not sound lower than a blue one");
+}
+
+// ---- Pigment, the Material engine ------------------------------------------------------------------------------
+// Runs the card over a signal and hands back what came out, so the tests below differ only in the picture and the
+// knobs. `settle` is how many samples of silence to run on afterwards, which is where a body's ring shows up.
+Signal throughPigment(const rack::PigmentDna& dna, rack::PigmentControls controls, const Signal& x, size_t settle)
+{
+    rack::PigmentDnaExchange exchange;
+    if (dna.loaded)
+        exchange.store(dna);
+    rack::Pigment effect;
+    effect.prepare(48000, controls);
+    effect.beginBlock(controls, exchange, nullptr);
+    Signal y(x.size() + settle);
+    for (size_t i = 0; i < y.size(); ++i)
+    {
+        const auto sample = i < x.size() ? x[i] : 0.0f;
+        std::array<float, 2> frame { sample, sample };
+        effect.process(frame, 2, 1.0f);
+        y[i] = frame[0];
+    }
+    return y;
+}
+
+rack::PigmentControls materialControls()
+{
+    rack::PigmentControls controls;
+    controls.engine = 1;
+    controls.depth = 1;
+    controls.scanAmount = 0; // the whole body at once, so these tests measure the picture and not the scan
+    controls.focus = .5f;
+    controls.division = 25;
+    controls.resonance = .8f;
+    controls.excite = 1;     // struck only, so nothing of the input pours through to be mistaken for the body
+    controls.texture = 0;
+    controls.mix = 1;
+    return controls;
+}
+
+// Where a signal's weight sits, high or low, as one number. A sample-to-sample difference scales with frequency,
+// so the difference's level against the signal's own is a spectral centre of gravity -- and unlike a bin reading it
+// cannot land in a null between two modes, which is exactly what thirty-two very narrow resonators are full of.
+double tilt(const Signal& y, size_t from, size_t to)
+{
+    auto differenced = 0.0, level = 0.0;
+    for (auto i = std::max<size_t>(from, 1); i < std::min(to, y.size()); ++i)
+    {
+        const auto step = static_cast<double>(y[i]) - y[i - 1];
+        differenced += step * step;
+        level += static_cast<double>(y[i]) * y[i];
+    }
+    return std::sqrt(differenced) / std::max(1e-12, std::sqrt(level));
+}
+
+// A click train: the body has to be hit to be heard.
+Signal clicks(size_t count, size_t every)
+{
+    Signal x(count, 0.0f);
+    for (size_t i = 0; i < count; i += every)
+        x[i] = .8f;
+    return x;
+}
+
+// This is the difference between the two engines, and the reason the second one exists. Struck with a click and
+// then left alone, the body goes on ringing; a filter bank cannot, because a filter has nothing to ring with
+// except its input. Driving twelve band-passes from a hue histogram could only ever shade the partials the input
+// already had, which is exactly what "I don't feel any significant change on the sound" sounds like.
+void pigmentMaterialRingsOnAfterTheInput()
+{
+    const auto x = clicks(4000, 1000);
+    const auto body = throughPigment(rack::PigmentDna::neutral(), materialControls(), x, 16000);
+    auto bank = materialControls();
+    bank.engine = 0;
+    const auto filtered = throughPigment(rack::PigmentDna::neutral(), bank, x, 16000);
+
+    // Measured well after the last click, so nothing of the input is left in the window either way.
+    const auto ringing = rms(body, 12000, 20000);
+    const auto quiet = rms(filtered, 12000, 20000);
+    check(ringing > 1e-4, "Material did not ring on after the input stopped: " + std::to_string(ringing));
+    check(ringing > quiet * 8.0,
+          "Material should ring far longer than the band bank: " + std::to_string(ringing) + " against "
+              + std::to_string(quiet));
+}
+
+// The picture's geometry decides the body's pitch, and this is the proof: one photograph and the same photograph
+// turned upside down have the *same hue histogram*, so the Colour engine cannot tell them apart at all. Material
+// hears the difference, because a row of the picture is a mode and the top row is the highest one.
+void pigmentMaterialHearsTheLayout()
+{
+    const auto bright = [](int, int y) { return juce::Colour::greyLevel(y < 32 ? .95f : .06f); };
+    const auto dim = [](int, int y) { return juce::Colour::greyLevel(y < 32 ? .06f : .95f); };
+    const auto topLit = rack::PigmentDna::analyse(picture(64, 64, bright));
+    const auto bottomLit = rack::PigmentDna::analyse(picture(64, 64, dim));
+    check(topLit.hasGrid && bottomLit.hasGrid, "Analysing a picture should build a Material grid");
+    // Same histogram, so there is nothing here for a filter bank to hear.
+    check(topLit.hue == bottomLit.hue, "A flip should not change the hue histogram");
+
+    const auto x = clicks(4000, 1000);
+    const auto high = throughPigment(topLit, materialControls(), x, 16000);
+    const auto low = throughPigment(bottomLit, materialControls(), x, 16000);
+    check(tilt(high, 4000, 20000) > tilt(low, 4000, 20000) * 1.6,
+          "A picture lit along the top should ring higher than the same picture flipped: "
+              + std::to_string(tilt(high, 4000, 20000)) + " against " + std::to_string(tilt(low, 4000, 20000)));
+}
+
+// A body with no picture in it is a plain struck comb, and at Mix 100 it has to come back at about the level it
+// went in at. A card that doubles or halves the gain when you reach for Mix is a card nobody can use in a chain.
+void pigmentMaterialHoldsItsLevel()
+{
+    const auto x = noise(24000, .3f, 11);
+    auto controls = materialControls();
+    controls.excite = 0; // poured through, which is the loudest the body ever gets
+    controls.resonance = .4f;
+    const auto y = throughPigment(rack::PigmentDna::neutral(), controls, x, 0);
+    const auto ratio = rms(y, 4000, 24000) / std::max(1e-12, rms(x, 4000, 24000));
+    check(ratio > .4 && ratio < 2.5, "Material's level is off: it came back at " + std::to_string(ratio)
+                                         + " times its input");
+}
+
+// Mix 0 is the untouched input, bit for bit, in both engines. That is what lets the card sit in a chain switched on.
+void pigmentMaterialMixZeroIsDry()
+{
+    const auto x = noise(8000, .5f, 5);
+    auto controls = materialControls();
+    controls.mix = 0;
+    const auto y = throughPigment(rack::PigmentDna::neutral(), controls, x, 0);
+    auto worst = 0.0f;
+    for (size_t i = 0; i < x.size(); ++i)
+        worst = std::max(worst, std::abs(y[i] - x[i]));
+    check(worst < 1e-6f, "Material at Mix 0 changed the sound: " + std::to_string(worst));
+}
+
+// Every knob, every picture, every engine: finite, and never running away.
+void pigmentMaterialStaysFinite()
+{
+    const auto x = noise(6000, .9f, 7);
+    const auto photograph = rack::PigmentDna::analyse(picture(70, 50, [](int x2, int y)
+    {
+        return juce::Colour::fromHSV(static_cast<float>(x2) / 70.0f, .9f, y % 7 == 0 ? .95f : .1f, 1.0f);
+    }));
+    for (const auto resonance : { 0.0f, .5f, 1.0f })
+        for (const auto excite : { 0.0f, 1.0f })
+            for (const auto texture : { 0.0f, 1.0f })
+                for (const auto focus : { 0.0f, 1.0f })
+                {
+                    auto controls = materialControls();
+                    controls.resonance = resonance;
+                    controls.excite = excite;
+                    controls.texture = texture;
+                    controls.focus = focus;
+                    controls.scanAmount = 1;
+                    controls.division = 6;
+                    controls.drive = 1;
+                    const auto y = throughPigment(photograph, controls, x, 2000);
+                    for (const auto sample : y)
+                    {
+                        check(std::isfinite(sample), "Material produced a non-finite sample");
+                        check(std::abs(sample) < 1e3f, "Material ran away: " + std::to_string(sample));
+                    }
+                }
+}
+
+// The grid survives a session, and a session saved before the grid existed still loads.
+void pigmentGridSurvivesASession()
+{
+    const auto original = rack::PigmentDna::analyse(picture(48, 48, [](int x, int y)
+    { return juce::Colour::fromHSV(static_cast<float>(x) / 48.0f, .8f, static_cast<float>(y) / 48.0f, 1.0f); }));
+    check(original.hasGrid, "Analysing a picture should build a Material grid");
+    const auto back = rack::PigmentDna::fromText(original.toText());
+    check(back.hasGrid, "The Material grid did not survive being written out and read back");
+    check(back.grid == original.grid, "The Material grid came back changed");
+
+    // A session written before Material has no grid field at all. It must still load, with the body left flat.
+    const auto legacy = original.toText().upToLastOccurrenceOf(",", false, false);
+    const auto older = rack::PigmentDna::fromText(legacy);
+    check(older.loaded && ! older.hasGrid, "A session saved before Material should still load, without a grid");
 }
 
 // The card's host parameters exist on every copy, and nothing about it is on by default.
@@ -1966,6 +2401,13 @@ int main(int argc, char** argv)
         cellEvolutionStaysBounded();
         cellKeepsItsStereoTogether();
         cellSurvivesEverything();
+        cellLevelIsCalibrated();
+        cellDoesNotLearnFromSilence();
+        cellEnvelopeTransferSurvivesCentring();
+        cellTrajectoryUsesTheRealDuration();
+        cellEvolveStaysInsideMemory();
+        cellMutationFadesRatherThanSnaps();
+        cellDoesNotCatchUpOnABacklog();
         redRingsLowAndBlueRingsHigh();
         dnaSurvivesText();
         analysisRepeats();
@@ -1973,6 +2415,12 @@ int main(int argc, char** argv)
         pigmentIsFiniteWithNoPicture();
         pigmentMixZeroIsDry();
         pigmentFollowsTheDna();
+        pigmentMaterialRingsOnAfterTheInput();
+        pigmentMaterialHearsTheLayout();
+        pigmentMaterialHoldsItsLevel();
+        pigmentMaterialMixZeroIsDry();
+        pigmentMaterialStaysFinite();
+        pigmentGridSurvivesASession();
         pigmentDnaSurvivesASession();
         v15SessionLoads();
         v16SessionLoads();

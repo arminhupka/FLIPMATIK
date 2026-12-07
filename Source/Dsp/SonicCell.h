@@ -29,6 +29,11 @@ namespace rack
 inline constexpr int cellBands = 32;    // log-spaced bands, 40 Hz to just under Nyquist
 inline constexpr int cellSteps = 16;    // positions along an event's normalised progress
 inline constexpr int cellCapacity = 32; // cells allocated; Memory chooses how many of them may be used
+// The longest event the card keeps, as frames at its quarter-window hop: 0.6 s at about 94 frames a second,
+// whatever the sample rate, because the window scales with it. Rounded up, so `longest` always commits first.
+inline constexpr int cellFrames = 72;
+// Absolute silence in dBFS power, and the level a tail has to climb back to before the card calls it sound again.
+inline constexpr double quietEnterDb = -64.0, quietLeaveDb = -58.0;
 
 // How far the card is allowed to go. APPEND ONLY: the host parameter is a choice built from this list and a saved
 // session stores the index.
@@ -55,6 +60,7 @@ struct SonicCellPicture
 {
     std::array<float, 16> cells {};        // the usable cells, newest first: how loud each one was
     std::array<float, cellBands> field {}; // the gain field being applied right now, in dB
+    float broadband = 0;                   // the envelope transfer's own move, in dB, applied to every band
     int donor = -1, motionDonor = -1;      // which of those bars this event is taking its attributes from
     int learned = 0;
     bool frozen = false, active = false;
@@ -85,6 +91,13 @@ public:
         fft->performRealOnlyForwardTransform(probe.data(), true);
         fft->performRealOnlyInverseTransform(probe.data());
         fftScale = std::abs(probe[0]) > 1e-9f ? 1.0f / probe[0] : 1.0f;
+        // And what the summed band power reads for a signal of known level, also learned rather than assumed. An
+        // unnormalised forward transform of a Hann-windowed frame reads tens of decibels above the signal's own
+        // mean-square power, and the exact figure depends on the transform's convention and on how DC and Nyquist
+        // are treated -- which is why it is measured here instead of written down. Without it the card compared a
+        // number around +57 against a threshold of -75 dB, so nothing was ever quiet: it filled its memory with
+        // room tone and reshaped music by it.
+        levelOffset = calibrate();
 
         const auto bins = static_cast<size_t>(n / 2 + 1);
         for (auto& channel : channels)
@@ -110,12 +123,20 @@ public:
         donorIndex = motionIndex = -1;
         recipientShape.fill(0.0f);
         recipientMotion.fill(0.0f);
+        recipientSupport.fill(0.0f);
+        eligible.fill(0);
+        eligibleCount = 0;
+        envelopeDb = 0;
         lastRelative.fill(0.0f);
         field.fill(0.0f);
         std::fill(binGain.begin(), binGain.end(), 1.0f);
         fluxMean = 0;
         fluxDeviation = 0;
         meanLevel = -90;
+        quietNow = true;
+        bandFloorDb = -100;
+        lastTransport = -1;
+        wasPlaying = false;
         currentCentroid = 1000;
         currentFlatness = .5f;
         sinceOnset = 0;
@@ -147,7 +168,33 @@ public:
             presentValue.setTargetValue(inPath ? 1.0f : 0.0f);
     }
 
-    void beginBlock(SonicCellControls controls, const juce::AudioPlayHead*) { setTargets(controls); }
+    void beginBlock(SonicCellControls controls, const juce::AudioPlayHead* playHead)
+    {
+        setTargets(controls);
+        // reset() was written and documented and then nothing ever called it, so the card never actually did the
+        // thing the comment on it claims: it carried a donor bank full of the last take straight into the next
+        // one. It watches the transport itself rather than waiting to be told, because beginBlock is already
+        // handed the playhead.
+        if (playHead == nullptr)
+            return;
+        if (const auto place = playHead->getPosition())
+        {
+            const auto playing = place->getIsPlaying();
+            const auto samples = place->getTimeInSamples();
+            const auto now = samples.hasValue() ? *samples : int64_t { -1 };
+            // Backwards at all, or forwards by more than a quarter of a second, is a jump and not a block: the
+            // largest buffer a host is likely to hand us is a small fraction of that.
+            const auto jumped = now >= 0 && lastTransport >= 0
+                              && (now < lastTransport
+                                  || now - lastTransport > static_cast<int64_t>(sampleRate * .25));
+            // Stopping is not a discontinuity -- somebody pausing to listen should not lose what the card has
+            // learned -- but starting is: that is where the next take begins.
+            if (jumped || (playing && ! wasPlaying))
+                reset();
+            lastTransport = now;
+            wasPlaying = playing;
+        }
+    }
 
     void setTargets(SonicCellControls controls)
     {
@@ -180,6 +227,29 @@ public:
         onsetHold = 0;
         protection = 1;
         held = 1;
+        // Everything the card has inferred from the audio goes with the audio, whether or not the bank does:
+        // a duration estimate, a flux threshold or a half-chosen donor carried across a jump is a decision made
+        // about material the card is no longer listening to.
+        staging.clear();
+        events = 0;
+        chooseIn = -1;
+        shapeFrames = 0;
+        sinceOnset = 0;
+        fluxMean = 0;
+        fluxDeviation = 0;
+        meanLevel = -90;
+        quietNow = true;
+        bandFloorDb = -100;
+        currentCentroid = 1000;
+        currentFlatness = .5f;
+        envelopeDb = 0;
+        recipientShape.fill(0.0f);
+        recipientMotion.fill(0.0f);
+        recipientSupport.fill(0.0f);
+        lastRelative.fill(0.0f);
+        recentDurations.fill(static_cast<float>(.3 * sampleRate));
+        durationAt = 0;
+        expectedLength = static_cast<float>(.3 * sampleRate);
         // Freeze keeps what it has learned across a transport jump. Otherwise the memory goes with the audio: a
         // donor bank full of the last take is not what the next take should be reshaped by.
         if (! frozen)
@@ -211,11 +281,19 @@ public:
         channels[1].ring[slot] = count > 1 ? samples[1] : samples[0];
 
         if (run)
+        {
+            // A card that has been out of the rack for a while must not catch up on every frame position it
+            // missed the moment it is put back: that is an unbounded number of transforms inside one audio
+            // callback. It starts again from the latest frame the ring can actually serve, and the same guard
+            // catches any other cause of falling behind.
+            if (now - nextFrame > 4 * static_cast<int64_t>(n))
+                nextFrame = juce::jmax<int64_t>(0, now + 1 - n);
             while (nextFrame + n <= now + 1)
             {
                 frame(nextFrame, count, strength, moving, punching);
                 nextFrame += hop;
             }
+        }
 
         const auto read = now - fixedLatency;
         for (int c = 0; c < count; ++c)
@@ -253,6 +331,7 @@ public:
             result.cells[i] = shownCells[i].load(std::memory_order_relaxed);
         for (size_t b = 0; b < result.field.size(); ++b)
             result.field[b] = shownField[b].load(std::memory_order_relaxed);
+        result.broadband = shownBroadband.load(std::memory_order_relaxed);
         result.donor = shownDonor.load(std::memory_order_relaxed);
         result.motionDonor = shownMotionDonor.load(std::memory_order_relaxed);
         result.learned = shownLearned.load(std::memory_order_relaxed);
@@ -271,32 +350,69 @@ public:
     // For the tests: how many events the card has learned, and which cells this event is drawing on.
     int learnedCells() const { return usable; }
 
+    // For the tests: the last frame's level in real dBFS power, now that the measurement is calibrated.
+    float levelDb() const { return lastLevelDb; }
+
+    // For the tests: how many cells the current event was allowed to choose among, which is the one eligible list
+    // the donor choice and the Evolve chain both draw on.
+    int eligibleCells() const { return eligibleCount; }
+
+    // For the tests: the newest completed cell's level trajectory, in dB about its own mean, across its sixteen
+    // steps. False if nothing has been committed yet.
+    bool newestTrajectory(std::array<float, cellSteps>& levels) const
+    {
+        const auto at = ((nextCell - 1) % cellCapacity + cellCapacity) % cellCapacity;
+        if (! bank[static_cast<size_t>(at)].valid)
+            return false;
+        levels = bank[static_cast<size_t>(at)].levelDb;
+        return true;
+    }
+
 private:
     // A completed event. Everything in it is relative: the broadband level is taken out of the band profile and
     // the static profile is taken out of the motion, so transplanting one onto another cannot move the level —
     // however many generations it passes through.
     struct Cell
     {
-        std::array<float, cellBands> shapeDb {};
+        std::array<float, cellBands> shapeDb {};     // the normalised descriptor: Sraw with its weighted mean out
+        std::array<float, cellBands> rawShapeDb {};  // Sraw: the temporal mean in the coordinates the frames are in
         std::array<float, cellSteps> levelDb {};
         std::array<float, cellSteps * cellBands> motionDb {};
         std::array<float, cellBands> confidence {};
+        std::array<float, cellSteps> stepSupport {}; // how near a real observation each step actually was
         float rmsDb = -90, centroid = 0, flatness = 0, lengthSeconds = 0;
         uint64_t id = 0;
         bool valid = false;
     };
 
-    // An event while it is still being heard. Frames are folded straight into the sixteen progress steps as they
-    // arrive, so there is no per-event frame buffer to size, to allocate, or to run out of.
+    // An event while it is still being heard. Frames are summarised as they arrive into a fixed-capacity buffer
+    // that carries the sample position each one was taken at, so when the event ends its permanent time axis can
+    // be its own measured duration. Folding frames straight into the sixteen steps as they arrived meant the axis
+    // was the duration the card *guessed* before the event started: a long event piled up in the last step and a
+    // short one left a neighbour's value repeated. The buffer is bounded, and the card commits an event at 0.6 s
+    // whatever happens, so it cannot fill.
     struct Staging
     {
         std::array<float, cellBands> shapeSum {}, confidenceSum {};
-        std::array<float, cellSteps * cellBands> stepSum {};
-        std::array<float, cellSteps> levelSum {};
-        std::array<int, cellSteps> stepCount {};
+        std::array<float, cellFrames * cellBands> frameDb {};
+        std::array<float, cellFrames> frameLevel {};
+        std::array<int64_t, cellFrames> frameAt {};
         double levelTotal = 0, centroidTotal = 0, flatnessTotal = 0;
         int64_t start = 0;
-        int frames = 0;
+        int frames = 0; // stored, so never more than cellFrames
+        int seen = 0;   // arrived, which is what the event's means and its length are taken over
+
+        // Only the running sums are cleared. The frame buffer is nine kilobytes and `frames` bounds every read of
+        // it, so zeroing it would be a memset in the audio callback for no gain.
+        void clear()
+        {
+            shapeSum.fill(0.0f);
+            confidenceSum.fill(0.0f);
+            levelTotal = centroidTotal = flatnessTotal = 0;
+            start = 0;
+            frames = 0;
+            seen = 0;
+        }
     };
 
     struct Channel
@@ -311,6 +427,64 @@ private:
         int lower = 0, upper = 0;
         float lowerWeight = 0, upperWeight = 0;
     };
+
+    // How far each band can be trusted as a gain reference, which is not the same thing as how loud it is.
+    //
+    // It used to be the band's share of the frame's total power, which rewards whichever band is loudest and
+    // suppresses every useful weak harmonic -- a band holding a real partial 30 dB down read as unsupported, so
+    // the card could only ever reshape the fundamental. Measured instead against the frame's own noise floor,
+    // taken as a low percentile of its band levels: a band standing clear of the quietest bands in the same frame
+    // holds something, whether it is the loudest thing there or not.
+    void bandSupport(const std::array<float, cellBands>& relative, std::array<float, cellBands>& support)
+    {
+        std::array<float, cellBands> sorted = relative;
+        constexpr auto percentile = static_cast<size_t>(cellBands / 5); // the quietest fifth
+        std::nth_element(sorted.begin(), sorted.begin() + percentile, sorted.end());
+        const auto floorNow = sorted[percentile];
+        // Followed rather than taken frame by frame, so one transient cannot declare the whole spectrum supported.
+        bandFloorDb += (floorNow - bandFloorDb) * .15f;
+        for (int b = 0; b < cellBands; ++b)
+        {
+            const auto bs = static_cast<size_t>(b);
+            support[bs] = juce::jlimit(0.0f, 1.0f, (relative[bs] - bandFloorDb) / 15.0f);
+        }
+    }
+
+    // Runs frames of noise of exactly unit RMS through the same window and transform the analysis uses, and
+    // returns the offset that makes `level` read 0 dB for it. With it applied, `level` is true dBFS power: a
+    // full-scale sine reads -3, digital silence reads the floor, and a threshold in dBFS means what it says.
+    float calibrate()
+    {
+        std::vector<float> probe(static_cast<size_t>(2 * n), 0.0f);
+        uint32_t state = 0x13579bdfu;
+        auto total = 0.0;
+        constexpr int frames = 8;
+        for (int f = 0; f < frames; ++f)
+        {
+            auto square = 0.0;
+            for (int i = 0; i < n; ++i)
+            {
+                // A deterministic uniform draw scaled to unit variance.
+                const auto draw = (static_cast<float>(nextRandom(state) >> 8) * (1.0f / 8388608.0f) - 1.0f)
+                                * 1.7320508f;
+                square += static_cast<double>(draw) * draw;
+                probe[static_cast<size_t>(i)] = draw * window[static_cast<size_t>(i)];
+            }
+            std::fill(probe.begin() + n, probe.end(), 0.0f);
+            fft->performRealOnlyForwardTransform(probe.data(), true);
+            auto summed = 0.0;
+            for (int k = 1; k <= n / 2; ++k)
+            {
+                const auto re = static_cast<double>(probe[static_cast<size_t>(2 * k)]);
+                const auto im = static_cast<double>(probe[static_cast<size_t>(2 * k + 1)]);
+                summed += re * re + im * im;
+            }
+            // Divided by the draw's own measured power, so its exact variance cannot bias the result.
+            total += summed / juce::jmax(1.0e-12, square / n);
+        }
+        const auto mean = total / frames;
+        return mean > 0 ? static_cast<float>(-10.0 * std::log10(mean)) : 0.0f;
+    }
 
     // Overlapping triangular log-frequency bands whose weights sum to one at every bin. DC and the first bin are
     // left out: they carry no usable spectral shape and would drag band 0 around.
@@ -406,24 +580,25 @@ private:
             total += mean;
         }
 
-        constexpr auto floorPower = 1.0e-12;
-        const auto level = 10.0 * std::log10(juce::jmax(total, floorPower));
+        constexpr auto floorPower = 1.0e-20;
+        const auto level = 10.0 * std::log10(juce::jmax(total, floorPower)) + levelOffset;
         std::array<float, cellBands> relative {}, support {};
         for (int b = 0; b < cellBands; ++b)
         {
             const auto bs = static_cast<size_t>(b);
-            const auto db = 10.0 * std::log10(juce::jmax(power[bs], floorPower));
-            relative[bs] = static_cast<float>(db - level);
-            // How much of the frame's energy this band actually holds. A band with nothing in it is never used as
-            // a gain reference, in either direction.
-            support[bs] = static_cast<float>(juce::jlimit(0.0, 1.0, power[bs] / juce::jmax(total, floorPower) * cellBands * .8));
+            const auto db = 10.0 * std::log10(juce::jmax(power[bs], floorPower)) + levelOffset;
+            // Bounded 80 dB below the frame's own level: further down than that a band holds nothing, and letting
+            // it read -200 would put a 160 dB step into the flux detector the moment anything arrived in it.
+            relative[bs] = static_cast<float>(juce::jmax(-80.0, db - level));
         }
+        bandSupport(relative, support);
         currentCentroid = linearSum > 0 ? static_cast<float>(weightedHz / linearSum) : currentCentroid;
         currentFlatness = counted > 0 && linearSum > 0
                             ? static_cast<float>(std::exp(logSum / counted) / (linearSum / counted)) : currentFlatness;
 
+        lastLevelDb = static_cast<float>(level);
         detect(start, relative, level, punching);
-        trackRecipient(relative);
+        trackRecipient(relative, support);
         gainField(level, strength, moving);
 
         for (int c = 0; c < channelCount; ++c)
@@ -477,7 +652,13 @@ private:
         const auto refractory = static_cast<int>(sampleRate * .05 / perFrame);
         const auto shortest = static_cast<int64_t>(sampleRate * .06);
         const auto longest = static_cast<int64_t>(sampleRate * .6);
-        const auto quiet = level < -75.0;
+        // Absolute silence, in real dBFS now that the measurement is calibrated, with hysteresis so a decaying
+        // tail does not flutter in and out of it and split one note into a dozen cells.
+        if (quietNow)
+            quietNow = level < quietLeaveDb;
+        else
+            quietNow = level < quietEnterDb;
+        const auto quiet = quietNow;
         const auto elapsed = inEvent ? start - staging.start : 0;
 
         auto onset = false;
@@ -494,9 +675,18 @@ private:
             // An attack is where the card has to stand back: a transplanted profile applied across an onset is
             // what smears a drum. Held, then released, rather than switched.
             onsetHold = static_cast<int>(sampleRate * .02 / perFrame) + 1;
-            if (inEvent && elapsed >= shortest)
+            if (! inEvent)
+                begin(start);
+            else if (elapsed >= shortest)
+            {
                 commit();
-            begin(start);
+                begin(start);
+            }
+            // Otherwise the onset is merged into the event already running. It is too soon to be a cell of its
+            // own, and starting a new one would throw away every frame staged so far -- which, on a fast roll,
+            // meant the card threw away nearly everything it heard and learned almost nothing. A roll becomes
+            // one cell with several attacks in it, which is what it is. The attack protection above still
+            // applies to each of them.
         }
         else if (inEvent && (elapsed >= longest || (quiet && elapsed >= shortest)))
         {
@@ -524,7 +714,7 @@ private:
 
     void begin(int64_t start)
     {
-        staging = {};
+        staging.clear();
         staging.start = start;
         inEvent = true;
         ++events;
@@ -541,7 +731,7 @@ private:
 
     // The recipient's stable profile and its motion away from it. A causal moving average of about 60 ms,
     // soft-started on a new event so it reaches its reach rather than crawling up from zero.
-    void trackRecipient(const std::array<float, cellBands>& relative)
+    void trackRecipient(const std::array<float, cellBands>& relative, const std::array<float, cellBands>& support)
     {
         const auto reach = juce::jmin(++shapeFrames, 6);
         const auto rate = 1.0f / static_cast<float>(reach);
@@ -550,6 +740,10 @@ private:
             const auto bs = static_cast<size_t>(b);
             recipientShape[bs] += (relative[bs] - recipientShape[bs]) * rate;
             recipientMotion[bs] = relative[bs] - recipientShape[bs];
+            // The recipient's own support, tracked the same way. A band the recipient holds nothing in must not
+            // be filled from a donor: that is manufacturing energy where there was none, which is the one thing
+            // a gain field should never be asked to do.
+            recipientSupport[bs] += (support[bs] - recipientSupport[bs]) * rate;
         }
         if (chooseIn >= 0 && --chooseIn < 0)
             choose();
@@ -560,22 +754,25 @@ private:
     {
         if (! inEvent || frozen)
             return;
-        const auto elapsed = static_cast<double>(start - staging.start);
-        const auto step = static_cast<size_t>(juce::jlimit(0, cellSteps - 1,
-            static_cast<int>(elapsed / juce::jmax(1.0f, expectedLength) * cellSteps)));
+        ++staging.seen;
         for (int b = 0; b < cellBands; ++b)
         {
             const auto bs = static_cast<size_t>(b);
             staging.shapeSum[bs] += relative[bs] * support[bs];
             staging.confidenceSum[bs] += support[bs];
-            staging.stepSum[step * static_cast<size_t>(cellBands) + bs] += relative[bs];
         }
-        staging.levelSum[step] += static_cast<float>(level);
-        ++staging.stepCount[step];
         staging.levelTotal += level;
         staging.centroidTotal += currentCentroid;
         staging.flatnessTotal += currentFlatness;
-        ++staging.frames;
+        if (staging.frames < cellFrames)
+        {
+            const auto at = static_cast<size_t>(staging.frames);
+            staging.frameAt[at] = start;
+            staging.frameLevel[at] = static_cast<float>(level);
+            for (int b = 0; b < cellBands; ++b)
+                staging.frameDb[at * cellBands + static_cast<size_t>(b)] = relative[static_cast<size_t>(b)];
+            ++staging.frames;
+        }
     }
 
     // Turns the event that has just ended into a cell. Nothing undersized, silent or unsupported is committed, and
@@ -583,14 +780,16 @@ private:
     void commit()
     {
         inEvent = false;
-        if (frozen || staging.frames < 3)
+        if (frozen || staging.seen < 3 || staging.frames < 2)
             return;
         Cell cell;
-        cell.lengthSeconds = static_cast<float>(staging.frames) * static_cast<float>(hop) / static_cast<float>(sampleRate);
-        cell.rmsDb = static_cast<float>(staging.levelTotal / staging.frames);
-        cell.centroid = static_cast<float>(staging.centroidTotal / staging.frames);
-        cell.flatness = static_cast<float>(staging.flatnessTotal / staging.frames);
-        if (cell.rmsDb < -75.0f)
+        cell.lengthSeconds = static_cast<float>(staging.seen) * static_cast<float>(hop) / static_cast<float>(sampleRate);
+        cell.rmsDb = static_cast<float>(staging.levelTotal / staging.seen);
+        cell.centroid = static_cast<float>(staging.centroidTotal / staging.seen);
+        cell.flatness = static_cast<float>(staging.flatnessTotal / staging.seen);
+        // Nothing at or below the noise floor becomes a donor, however short of cells the memory is: a bank full
+        // of room tone is a bank that can only make music quieter and duller.
+        if (cell.rmsDb < quietEnterDb - 6.0)
             return;
         cell.id = ++committed;
 
@@ -598,51 +797,66 @@ private:
         {
             const auto bs = static_cast<size_t>(b);
             const auto support = staging.confidenceSum[bs];
-            cell.confidence[bs] = juce::jlimit(0.0f, 1.0f, support / static_cast<float>(staging.frames) * 2.0f);
-            cell.shapeDb[bs] = support > 1.0e-4f ? staging.shapeSum[bs] / support : 0.0f;
+            cell.confidence[bs] = juce::jlimit(0.0f, 1.0f, support / static_cast<float>(staging.seen));
+            // Sraw: the confidence-weighted temporal mean, in the same relative-band-power coordinates every
+            // frame measurement is in. The motion residual below is taken from this and not from the centred
+            // descriptor, because subtracting a centred mean from uncentred frames leaves the removed mean behind
+            // as a constant offset inside the motion -- a frequency-independent gain pretending to be movement.
+            cell.rawShapeDb[bs] = support > 1.0e-4f ? staging.shapeSum[bs] / support : 0.0f;
         }
-        // The static profile carries no broadband level of its own, so transplanting it cannot move the level.
+        // The descriptor used for ranking and for the transplant carries no broadband level of its own, so
+        // transplanting it cannot move the level. The recipient is centred the same way before either is used.
+        cell.shapeDb = cell.rawShapeDb;
         removeWeightedMean(cell.shapeDb, cell.confidence);
 
-        // Steps no frame landed in are filled from their nearest neighbour, so progress can be interpolated freely.
-        std::array<bool, cellSteps> filled {};
+        // The event's time axis is its own measured duration, read off the sample positions the frames were taken
+        // at. Every step between the first frame and the last is bracketed by two real observations, so there is
+        // no nearest-neighbour filling left to do -- but a three-frame event still has sixteen steps and three
+        // observations, and `stepSupport` is how far each step had to reach for one.
+        const auto first = staging.frameAt[0];
+        const auto span = static_cast<double>(staging.frameAt[static_cast<size_t>(staging.frames - 1)] - first);
+        const auto stepSamples = span / juce::jmax(1, cellSteps - 1);
+        auto reading = 0;
         for (int t = 0; t < cellSteps; ++t)
         {
             const auto ts = static_cast<size_t>(t);
-            if (staging.stepCount[ts] == 0)
-                continue;
-            filled[ts] = true;
-            const auto scale = 1.0f / static_cast<float>(staging.stepCount[ts]);
-            cell.levelDb[ts] = staging.levelSum[ts] * scale - cell.rmsDb;
+            const auto want = static_cast<double>(first) + stepSamples * t;
+            while (reading + 2 < staging.frames
+                   && static_cast<double>(staging.frameAt[static_cast<size_t>(reading + 1)]) <= want)
+                ++reading;
+            const auto below = static_cast<size_t>(reading);
+            const auto above = static_cast<size_t>(juce::jmin(reading + 1, staging.frames - 1));
+            const auto gap = static_cast<double>(staging.frameAt[above] - staging.frameAt[below]);
+            const auto blend = static_cast<float>(gap > 0
+                ? juce::jlimit(0.0, 1.0, (want - static_cast<double>(staging.frameAt[below])) / gap) : 0.0);
+            cell.levelDb[ts] = staging.frameLevel[below]
+                             + (staging.frameLevel[above] - staging.frameLevel[below]) * blend - cell.rmsDb;
             for (int b = 0; b < cellBands; ++b)
             {
                 const auto bs = static_cast<size_t>(b);
-                cell.motionDb[ts * cellBands + bs] = staging.stepSum[ts * cellBands + bs] * scale - cell.shapeDb[bs];
+                const auto low = staging.frameDb[below * cellBands + bs];
+                const auto high = staging.frameDb[above * cellBands + bs];
+                cell.motionDb[ts * cellBands + bs] = low + (high - low) * blend - cell.rawShapeDb[bs];
             }
-        }
-        for (int t = 0; t < cellSteps; ++t)
-        {
-            if (filled[static_cast<size_t>(t)])
-                continue;
-            auto nearest = -1;
-            for (int d = 1; d < cellSteps && nearest < 0; ++d)
-            {
-                if (t - d >= 0 && filled[static_cast<size_t>(t - d)])
-                    nearest = t - d;
-                else if (t + d < cellSteps && filled[static_cast<size_t>(t + d)])
-                    nearest = t + d;
-            }
-            if (nearest < 0)
-                continue;
-            cell.levelDb[static_cast<size_t>(t)] = cell.levelDb[static_cast<size_t>(nearest)];
-            for (int b = 0; b < cellBands; ++b)
-                cell.motionDb[static_cast<size_t>(t) * cellBands + static_cast<size_t>(b)] =
-                    cell.motionDb[static_cast<size_t>(nearest) * cellBands + static_cast<size_t>(b)];
+            const auto reach = juce::jmin(std::abs(want - static_cast<double>(staging.frameAt[below])),
+                                          std::abs(static_cast<double>(staging.frameAt[above]) - want));
+            cell.stepSupport[ts] = static_cast<float>(
+                juce::jlimit(0.0, 1.0, 1.0 - reach / juce::jmax(1.0, stepSamples)));
         }
         cell.valid = true;
+
+        // A cell this event is still drawing on is not written over: the card would be transplanting one event's
+        // first half and another's second, inside the same note.
+        for (int tries = 0; tries < cellCapacity && (nextCell == donorIndex || nextCell == motionIndex); ++tries)
+            nextCell = (nextCell + 1) % cellCapacity;
         bank[static_cast<size_t>(nextCell)] = cell;
         nextCell = (nextCell + 1) % cellCapacity;
-        usable = juce::jmin(usable + 1, cellCapacity);
+        // Counted rather than incremented, because skipping a slot in use would otherwise let the count run ahead
+        // of the cells that are really there.
+        usable = 0;
+        for (const auto& held : bank)
+            if (held.valid)
+                ++usable;
         recentDurations[static_cast<size_t>(durationAt)] = cell.lengthSeconds * static_cast<float>(sampleRate);
         durationAt = (durationAt + 1) % static_cast<int>(recentDurations.size());
     }
@@ -681,10 +895,16 @@ private:
         const auto centroidTerm = std::log((currentCentroid + 20.0f) / (cell.centroid + 20.0f)) / 1.4f;
         const auto flatnessTerm = (currentFlatness - cell.flatness) * 3.0f;
         auto shapeTerm = 0.0f;
+        // Both shapes are centred against the same weights before they are compared. The cell's descriptor is
+        // centred and the recipient's running shape is not, and comparing one against the other charged every
+        // cell with the recipient's own broadband offset whatever its spectrum, so the ranking moved with the
+        // input level instead of with the timbre.
+        auto mine = recipientShape;
+        removeWeightedMean(mine, cell.confidence);
         for (int b = 0; b < cellBands; ++b)
         {
             const auto bs = static_cast<size_t>(b);
-            const auto difference = (recipientShape[bs] - cell.shapeDb[bs]) / 12.0f;
+            const auto difference = (mine[bs] - cell.shapeDb[bs]) / 12.0f;
             shapeTerm += difference * difference * cell.confidence[bs];
         }
         shapeTerm = std::sqrt(shapeTerm / cellBands);
@@ -714,6 +934,11 @@ private:
             if (bank[static_cast<size_t>(at)].valid)
                 order[static_cast<size_t>(count++)] = at;
         }
+        // The one eligible list, which every later decision inside this event uses -- the donors here, and the
+        // generation chain in Evolve, which used to reach into the whole bank and so could evolve through cells
+        // that Memory had already excluded.
+        eligible = order;
+        eligibleCount = count;
         if (count == 0)
         {
             donorIndex = motionIndex = -1;
@@ -750,8 +975,28 @@ private:
         {
             // Mutation at zero, or nothing learned yet, is the input itself: no gain at all, so the wet path
             // reconstructs the input exactly at the measured delay. That identity is what the whole card rests on.
-            std::fill(binGain.begin(), binGain.end(), 1.0f);
-            field.fill(0.0f);
+            //
+            // Eased down to it rather than dropped onto it. Clearing a field that was 6 dB deep the frame before
+            // is a step in the spectrum, and a knob turned down through zero should arrive at the input, not jump
+            // to it. The field is still applied while it decays, which is what makes the arrival smooth.
+            auto settled = true;
+            for (auto& value : field)
+            {
+                value += (0.0f - value) * .4f;
+                if (std::abs(value) > 1.0e-3f)
+                    settled = false;
+                else
+                    value = 0.0f;
+            }
+            envelopeDb += (0.0f - envelopeDb) * .4f;
+            if (std::abs(envelopeDb) <= 1.0e-3f)
+                envelopeDb = 0.0f;
+            if (settled && envelopeDb == 0.0f)
+            {
+                std::fill(binGain.begin(), binGain.end(), 1.0f);
+                return;
+            }
+            applyField(0.0f);
             return;
         }
 
@@ -776,7 +1021,7 @@ private:
         // EVOLVE: the attributes pass through a deterministic chain of donors in feature space. The waveform never
         // goes round a loop, the learned cells are never written to, and every generation is renormalised, so the
         // chain cannot grow in level however deep it runs.
-        if (mode == static_cast<int>(SonicCellMode::evolve) && evolve > 0 && usable > 1)
+        if (mode == static_cast<int>(SonicCellMode::evolve) && evolve > 0 && eligibleCount > 1)
         {
             const auto whole = static_cast<int>(evolve * 4.0f);
             const auto partial = evolve * 4.0f - static_cast<float>(whole);
@@ -786,7 +1031,8 @@ private:
                 const auto reach = .65f * (g < whole ? 1.0f : partial);
                 if (reach <= 0)
                     break;
-                const auto& next = bank[static_cast<size_t>(nextRandom(state) % static_cast<uint32_t>(usable))];
+                const auto slot = eligible[static_cast<size_t>(nextRandom(state) % static_cast<uint32_t>(eligibleCount))];
+                const auto& next = bank[static_cast<size_t>(slot)];
                 if (! next.valid)
                     continue;
                 for (int b = 0; b < cellBands; ++b)
@@ -806,16 +1052,42 @@ private:
         const auto donorLevel = mover.levelDb[step] * (1.0f - fraction) + mover.levelDb[nextStep] * fraction;
         const auto recipientLevel = static_cast<float>(level - meanLevel);
 
+        // The recipient's shape in the donor descriptor's own coordinates, so the difference below is a shape
+        // difference and nothing else.
+        auto mine = recipientShape;
+        removeWeightedMean(mine, donor.confidence);
+        // How near a real observation the motion donor's own trajectory was at this point in its progress.
+        const auto moverSupport = mover.stepSupport[step] * (1.0f - fraction)
+                                + mover.stepSupport[nextStep] * fraction;
+
         std::array<float, cellBands> delta {};
         for (int b = 0; b < cellBands; ++b)
         {
             const auto bs = static_cast<size_t>(b);
-            const auto confidence = donor.confidence[bs];
-            delta[bs] = confidence * (shape[bs] - recipientShape[bs])
-                      + motionWeight * confidence * (motion[bs] - recipientMotion[bs])
-                      + levelWeight * (donorLevel - recipientLevel);
+            // Three confidences, not one. The shape correction can be trusted only where the timbre donor held
+            // something *and* the recipient does; the motion correction only where the motion donor held
+            // something -- and the motion donor is chosen independently, so using the timbre donor's confidence
+            // for it was reading one cell's support for another cell's numbers.
+            const auto shapeTrust = donor.confidence[bs] * recipientSupport[bs];
+            const auto motionTrust = mover.confidence[bs] * recipientSupport[bs] * moverSupport;
+            delta[bs] = shapeTrust * (shape[bs] - mine[bs])
+                      + motionWeight * motionTrust * (motion[bs] - recipientMotion[bs]);
         }
+        // The spectral correction carries no broadband level of its own.
         removeWeightedMean(delta, donor.confidence);
+        for (auto& value : delta)
+            value = juce::jlimit(-18.0f, 12.0f, value);
+
+        // The broadband envelope, worked out and applied *after* the spectral centring above. It used to be added
+        // to every band before it, and for any non-zero total weight centring a constant removes that constant
+        // exactly -- so the envelope transfer the card advertised had no effect at all beyond rounding error.
+        //
+        // With Bass Protect on it is off, and that is a policy rather than an oversight: a broadband move is by
+        // definition the same in every band, and Bass Protect promises the low bands do not move. Tapering the
+        // envelope would honour neither promise, so the card keeps the one the listener asked for.
+        const auto envelopeWeight = protectBass ? 0.0f : levelWeight;
+        const auto envelopeWanted = juce::jlimit(-9.0f, 9.0f, envelopeWeight * (donorLevel - recipientLevel));
+        envelopeDb += (envelopeWanted - envelopeDb) * .18f;
 
         for (int b = 0; b < cellBands; ++b)
         {
@@ -831,7 +1103,16 @@ private:
             // two and a half frames, so roughly 25 ms at the default window.
             field[bs] += (value - field[bs]) * .4f;
         }
-        // Then smoothed across its neighbours, so no single band can stand up on its own.
+        applyField(envelopeDb * amount);
+    }
+
+    // The field, smoothed across its neighbours and turned into bin gains, plus whatever broadband move the
+    // envelope transfer asked for. Shared by both paths through gainField, so a field on its way down to nothing
+    // is still applied while it gets there.
+    void applyField(float broadband)
+    {
+        appliedBroadband = broadband;
+        // Smoothed across its neighbours, so no single band can stand up on its own.
         std::array<float, cellBands> smoothed = field;
         for (int b = 1; b < cellBands - 1; ++b)
             smoothed[static_cast<size_t>(b)] = field[static_cast<size_t>(b)] * .5f
@@ -843,7 +1124,8 @@ private:
         {
             const auto& s = split[k];
             const auto db = smoothed[static_cast<size_t>(s.lower)] * s.lowerWeight
-                          + (s.upper != s.lower ? smoothed[static_cast<size_t>(s.upper)] * s.upperWeight : 0.0f);
+                          + (s.upper != s.lower ? smoothed[static_cast<size_t>(s.upper)] * s.upperWeight : 0.0f)
+                          + broadband;
             const auto gain = std::pow(10.0f, juce::jlimit(-18.0f, 12.0f, db) / 20.0f);
             binGain[k] = std::isfinite(gain) ? gain : 1.0f;
         }
@@ -869,6 +1151,7 @@ private:
         }
         for (size_t b = 0; b < shownField.size(); ++b)
             shownField[b].store(field[b], std::memory_order_relaxed);
+        shownBroadband.store(appliedBroadband, std::memory_order_relaxed);
         shownDonor.store(shownSlot(donorIndex), std::memory_order_relaxed);
         shownMotionDonor.store(shownSlot(motionIndex), std::memory_order_relaxed);
         shownLearned.store(usable, std::memory_order_relaxed);
@@ -895,11 +1178,18 @@ private:
     float distance = .45f, evolve = 0, bassHz = 120, held = 1, protection = 1;
     float currentCentroid = 1000, currentFlatness = .5f, fluxMean = 0, fluxDeviation = 0, expectedLength = 14400;
     double meanLevel = -90;
-    std::array<float, cellBands> recipientShape {}, recipientMotion {}, field {}, lastRelative {};
+    float levelOffset = 0, bandFloorDb = -100;
+    bool quietNow = true, wasPlaying = false;
+    int64_t lastTransport = -1;
+    std::array<float, cellBands> recipientShape {}, recipientMotion {}, recipientSupport {}, field {}, lastRelative {};
+    std::array<int, cellCapacity> eligible {};
+    int eligibleCount = 0;
+    float envelopeDb = 0, appliedBroadband = 0, lastLevelDb = -120;
     std::array<float, 8> recentDurations {};
     juce::SmoothedValue<float> mutation, motionAmount, punchAmount, mixValue, presentValue;
     std::array<std::atomic<float>, 16> shownCells {};
     std::array<std::atomic<float>, cellBands> shownField {};
+    std::atomic<float> shownBroadband { 0.0f };
     std::atomic<int> shownDonor { -1 }, shownMotionDonor { -1 }, shownLearned { 0 };
     std::atomic<bool> shownFrozen { false }, running { false };
 };
