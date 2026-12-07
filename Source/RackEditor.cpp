@@ -188,7 +188,9 @@ constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "pitch_dry_dot", "pitch_wet_dot", "distortion_dry_dot", "distortion_wet_dot", "tonewheel_dry_dot", "tonewheel_wet_dot",
     "slurry_dry_dot", "slurry_wet_dot", "compressor_dry_dot", "compressor_wet_dot", "pigment_dry_dot", "pigment_wet_dot",
     "cell_dry_dot", "cell_wet_dot", "riptide_dry_dot", "riptide_wet_dot",
-    "pigment_excite", "pigment_texture" };
+    "pigment_excite", "pigment_texture",
+    // SONIC CELL's transport amount, last in ModTarget and so last here.
+    "cell_transport" };
 
 // The modulation sources in the order of their jacks: parameter prefix and cable colour.
 constexpr std::array<const char*, 9> sourcePrefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_",
