@@ -48,6 +48,9 @@ enum ModTarget
     tonewheelMid2QTarget, tonewheelHighFreqTarget, tonewheelOutputTarget, slurryMixTarget,
     resonatorGainTarget,
     spectralSmearTiltTarget, spectralSmearBlurTarget, spectralSmearShimmerTarget,
+    compressorThresholdTarget, compressorRatioTarget, compressorAttackTarget, compressorReleaseTarget,
+    compressorMakeupTarget, compressorLeanTarget, compressorBloomTarget, compressorSplitTarget,
+    compressorCrossoverTarget, compressorGhostTarget, compressorDriveTarget, compressorMixTarget,
     modTargetCount
 };
 using ModOffsets = std::array<float, modTargetCount>;

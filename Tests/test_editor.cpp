@@ -1750,10 +1750,12 @@ void checkFullRack(int argc, char** argv)
     restore(*processor, full);
     const auto editor = openEditor(*processor);
     dispatch();
-    const auto last = "cart" + juce::String(rack::cartridgeCopies) + "_slurry_power";
+    // The last card of a full rack is the last copy of the last effect in the registry.
+    const auto last = "cart" + juce::String(rack::cartridgeCopies) + "_"
+                    + juce::String(rack::effectNames.back().prefix) + "_power";
     check(find(*editor, "tape_power") != nullptr && find(*editor, "cart2_grain_power") != nullptr
               && find(*editor, "cart3_vhs_power") != nullptr && find(*editor, "slurry_power") != nullptr
-              && find(*editor, last) != nullptr,
+              && find(*editor, "compressor_power") != nullptr && find(*editor, last) != nullptr,
           "A full rack did not show its first and last cards");
     check(!control<juce::Component>(*editor, "add_slot").isVisible(), "A full rack still offered to add a card");
     if (argc >= 29)

@@ -9,6 +9,7 @@
 #include "Resonator.h"
 #include "Vocoder.h"
 #include "PitchShifter.h"
+#include "Clutch.h"
 
 #include "licensing/LicenseManager.h"
 
@@ -17,7 +18,7 @@
 
 namespace rack
 {
-inline constexpr size_t editorModuleCount = 19;
+inline constexpr size_t editorModuleCount = 20;
 // The rack holds every effect as many times as there are copies.
 inline constexpr int cartridgeSlots = static_cast<int>(editorModuleCount) * cartridgeCopies;
 
@@ -69,6 +70,9 @@ public:
 
     // The output spectrum of a Spectral card, for its screen.
     virtual SpectrumPicture spectralPicture(int instance) const = 0;
+
+    // The gain reduction a Clutch card is doing and the trace of it, for its screen.
+    virtual ClutchPicture clutchPicture(int instance) const = 0;
 
     // The outline of the impulse a Convolution card plays, for its screen.
     virtual ImpulsePicture convolutionPicture(int instance) const = 0;

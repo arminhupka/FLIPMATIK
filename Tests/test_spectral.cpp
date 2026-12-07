@@ -3,6 +3,8 @@
 #include "CartridgeCopies.h"
 #include "PresetFile.h"
 #include "RackPresets.h"
+#include "Clutch.h"
+#include "EffectNames.h"
 #include "Spectral.h"
 #include "ShapeCurve.h"
 
@@ -445,9 +447,9 @@ void v7SessionLoads()
     processor->getStateInformation(saved);
     auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
     check(xml != nullptr, "The saved state should be XML");
-    check(xml->getIntAttribute("stateVersion") == 15, "New sessions should be saved as state version 15");
+    check(xml->getIntAttribute("stateVersion") == 16, "New sessions should be saved as state version 16");
 
-    // A version 7 rack: tape, grain, then a second copy of tape (numbered from 11 then, from 19 now).
+    // A version 7 rack: tape, grain, then a second copy of tape (numbered from 11 then, from 20 now).
     constexpr uint64_t customRack = uint64_t { 1 } << 63;
     xml->setAttribute("stateVersion", 7);
     xml->setAttribute("cartridgeOrder", juce::String::toHexString(static_cast<juce::int64>(customRack | 2u | (12u << 5) | (13u << 10))));
@@ -460,10 +462,10 @@ void v7SessionLoads()
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     check(restored != nullptr, "The restored state should be XML");
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,10,19", "A version 7 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,10,20", "A version 7 rack lost its cartridge numbering: " + order.toStdString());
 }
 
-// Version 11 racks (saved before the Pitch cartridge) numbered second copies from 15; they now start at 19.
+// Version 11 racks (saved before the Pitch cartridge) numbered second copies from 15; they now start at 20.
 void v11SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -479,10 +481,10 @@ void v11SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,11,19,30", "A version 11 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,11,20,31", "A version 11 rack lost its cartridge numbering: " + order.toStdString());
 }
 
-// Version 12 racks (saved before the Destructor cartridge) numbered second copies from 16; they now start at 19.
+// Version 12 racks (saved before the Destructor cartridge) numbered second copies from 16; they now start at 20.
 void v12SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -498,10 +500,10 @@ void v12SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,15,19,30", "A version 12 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,15,20,31", "A version 12 rack lost its cartridge numbering: " + order.toStdString());
 }
 
-// Version 13 racks (saved before the Tonewheel and Slurry cartridges) numbered second copies from 17; they now start at 19.
+// Version 13 racks (saved before the Tonewheel and Slurry cartridges) numbered second copies from 17; they now start at 20.
 void v13SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -517,11 +519,211 @@ void v13SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,16,19,30", "A version 13 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,16,20,31", "A version 13 rack lost its cartridge numbering: " + order.toStdString());
+}
+
+
+// ---- Clutch ----------------------------------------------------------------------------------------------------
+// Runs `seconds` of a 220 Hz tone at `amplitude` through a Clutch and returns the peak of the last tenth of it, so
+// the envelope follower has long settled by the time anything is measured.
+float clutchSettledPeak(rack::ClutchControls controls, float amplitude, double seconds = 1.0, double rate = 48000.0)
+{
+    rack::Clutch clutch;
+    clutch.prepare(rate, controls);
+    const auto total = static_cast<int>(seconds * rate);
+    const auto from = total - total / 10;
+    auto peak = 0.0f;
+    for (int i = 0; i < total; ++i)
+    {
+        const auto x = amplitude * std::sin(2.0f * 3.14159265f * 220.0f * static_cast<float>(i) / static_cast<float>(rate));
+        std::array<float, 2> frame { x, x };
+        clutch.process(frame, 2, 1.0f);
+        if (i >= from)
+            peak = std::max(peak, std::abs(frame[0]));
+    }
+    return peak;
+}
+
+// A tone well over the threshold comes out quieter, a tone well under it comes out untouched, and 4:1 takes off
+// roughly three quarters of the excess in dB.
+void clutchCompresses()
+{
+    rack::ClutchControls c;
+    c.grip = static_cast<int>(rack::ClutchGrip::vice);
+    c.thresholdDb = -24;
+    c.ratio = 4;
+    c.kneeDb = 0;
+    const auto loud = clutchSettledPeak(c, .5f);
+    const auto quiet = clutchSettledPeak(c, .01f);
+    check(loud < .5f * .9f, "A tone over the Clutch's threshold was not compressed");
+    check(std::abs(quiet - .01f) < .001f, "A tone under the Clutch's threshold was changed");
+    // -6 dBFS against a -24 dB threshold is 18 dB over; 4:1 should leave about a quarter of that.
+    const auto reduced = 20.0f * std::log10(loud / .5f);
+    check(reduced < -8.0f && reduced > -20.0f, "The Clutch's 4:1 reduction was not in the right region: "
+                                                   + std::to_string(reduced));
+}
+
+// Every twist is neutral at zero, which is what lets an existing session load unchanged. Split and Lean both work by
+// splitting the band in two, so at zero their halves must sum back to exactly what came in.
+void clutchTwistsAreNeutralAtZero()
+{
+    rack::ClutchControls off;
+    off.grip = static_cast<int>(rack::ClutchGrip::vice);
+    off.thresholdDb = -24;
+    off.ratio = 4;
+    off.kneeDb = 0;
+    const auto plain = clutchSettledPeak(off, .5f);
+    for (const auto* what : { "split", "lean" })
+    {
+        auto c = off;
+        // Moving the crossover and the tilt frequency must not matter while the controls that use them are at zero.
+        c.crossoverHz = 1200;
+        check(std::abs(clutchSettledPeak(c, .5f) - plain) < 1e-4f,
+              std::string("The Clutch's ") + what + " changed the sound while it was at zero");
+    }
+    // Bloom off must leave a quiet tone alone, and Ghost off must not reach back for anything.
+    auto bloomed = off;
+    bloomed.bloom = 0;
+    bloomed.ghost = 0;
+    check(std::abs(clutchSettledPeak(bloomed, .5f) - plain) < 1e-4f, "A Clutch with every twist off did not match");
+}
+
+// Bloom pushes a tone that sits under the threshold back up; with Bloom off the same tone is untouched.
+void clutchBloomLifts()
+{
+    rack::ClutchControls c;
+    c.grip = static_cast<int>(rack::ClutchGrip::vice);
+    c.thresholdDb = -12;
+    c.ratio = 4;
+    const auto flat = clutchSettledPeak(c, .05f, 3.0);
+    c.bloom = 1;
+    const auto lifted = clutchSettledPeak(c, .05f, 3.0);
+    check(lifted > flat * 1.2f, "The Clutch's Bloom did not lift a quiet tone");
+    // And silence stays silent: the gate must not push the noise floor up by 12 dB.
+    rack::Clutch clutch;
+    clutch.prepare(48000, c);
+    auto loudest = 0.0f;
+    for (int i = 0; i < 48000 * 2; ++i)
+    {
+        std::array<float, 2> frame { 0.0f, 0.0f };
+        clutch.process(frame, 2, 1.0f);
+        loudest = std::max(loudest, std::abs(frame[0]));
+    }
+    check(loudest < 1e-6f, "The Clutch's Bloom lifted silence");
+}
+
+// Split keeps the low band's own reduction off the high band: a loud bass tone under a quiet high one should leave
+// the high one far more intact with Split up than with it down.
+void clutchSplitUnlinksTheBands()
+{
+    const auto run = [](float split)
+    {
+        rack::ClutchControls c;
+        c.grip = static_cast<int>(rack::ClutchGrip::vice);
+        c.thresholdDb = -30;
+        c.ratio = 10;
+        c.kneeDb = 0;
+        c.crossoverHz = 300;
+        c.split = split;
+        rack::Clutch clutch;
+        clutch.prepare(48000, c);
+        auto peak = 0.0f;
+        auto low = 0.0f;
+        for (int i = 0; i < 48000; ++i)
+        {
+            const auto t = static_cast<float>(i) / 48000.0f;
+            // A loud 60 Hz tone with a quiet 4 kHz tone riding on it.
+            const auto bass = .7f * std::sin(2.0f * 3.14159265f * 60.0f * t);
+            const auto top = .05f * std::sin(2.0f * 3.14159265f * 4000.0f * t);
+            std::array<float, 2> frame { bass + top, bass + top };
+            clutch.process(frame, 2, 1.0f);
+            // What is left of the high tone: the band above the crossover, read through a one-pole of our own.
+            low += (frame[0] - low) * .04f;
+            if (i > 40000)
+                peak = std::max(peak, std::abs(frame[0] - low));
+        }
+        return peak;
+    };
+    const auto linked = run(0.0f), unlinked = run(1.0f);
+    check(unlinked > linked * 1.3f, "The Clutch's Split did not keep the bass out of the high band's detector");
+}
+
+// Nothing goes infinite or NaN, at any character, with every twist at full and a hostile input.
+void clutchStaysFinite()
+{
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<float> noise(-2.f, 2.f);
+    for (int grip = 0; grip < rack::Clutch::gripNames().size(); ++grip)
+    {
+        rack::ClutchControls c;
+        c.grip = grip;
+        c.thresholdDb = -48;
+        c.ratio = 20;
+        c.attackMs = .1f;
+        c.releaseMs = 5;
+        c.makeupDb = 24;
+        c.lean = 1;
+        c.bloom = 1;
+        c.split = 1;
+        c.ghost = 1;
+        c.drive = 1;
+        rack::Clutch clutch;
+        clutch.prepare(48000, c);
+        for (int i = 0; i < 48000; ++i)
+        {
+            const auto x = i % 4000 < 20 ? noise(rng) * 8.f : noise(rng) * .001f;
+            std::array<float, 2> frame { x, -x };
+            clutch.process(frame, 2, 1.0f);
+            check(std::isfinite(frame[0]) && std::isfinite(frame[1]),
+                  "The Clutch produced a non-finite sample on grip " + std::to_string(grip));
+            check(std::abs(frame[0]) < 1e3f, "The Clutch ran away on grip " + std::to_string(grip));
+        }
+    }
+}
+
+// The card's host parameters exist, the choice lists the five characters, and the twists all default to neutral.
+void clutchParametersExist(juce::AudioProcessor& processor)
+{
+    for (const auto* id : { "compressor_active", "compressor_grip", "compressor_threshold", "compressor_ratio",
+                            "compressor_attack", "compressor_release", "compressor_knee", "compressor_makeup",
+                            "compressor_lean", "compressor_bloom", "compressor_split", "compressor_crossover",
+                            "compressor_ghost", "compressor_ghost_division", "compressor_drive", "compressor_mix" })
+    {
+        findParameter(processor, id);
+        findParameter(processor, juce::String("cart2_") + id);
+    }
+    check(getParam(processor, "compressor_active") == 0, "Clutch should start powered off");
+    for (const auto* id : { "compressor_lean", "compressor_bloom", "compressor_split", "compressor_ghost" })
+        check(std::abs(getParam(processor, id)) < 1e-6f,
+              std::string("The Clutch's ") + id + " does not default to neutral");
+}
+
+// Version 14 and 15 racks (saved before the Clutch cartridge) numbered second copies from 19; they now start at 20.
+void v15SessionLoads()
+{
+    for (const auto version : { 14, 15 })
+    {
+        std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        juce::MemoryBlock saved;
+        processor->getStateInformation(saved);
+        auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
+        xml->setAttribute("stateVersion", version);
+        // Tape, Slurry (18), the second copy of Tape (19 then) and the second copy of Slurry (37 then).
+        xml->setAttribute("cartridges", "0,18,19,37");
+        juce::MemoryBlock old;
+        juce::AudioProcessor::copyXmlToBinary(*xml, old);
+        processor->setStateInformation(old.getData(), static_cast<int>(old.getSize()));
+        juce::MemoryBlock again;
+        processor->getStateInformation(again);
+        const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
+        const auto order = restored->getStringAttribute("cartridges");
+        check(order == "0,18,20,38", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
+                                         + order.toStdString());
+    }
 }
 
 // Version 8 and 9 racks (saved before the Convolution card, and before Resonator and Vocoder) numbered second copies
-// from 12 and 13; they now start at 19.
+// from 12 and 13; they now start at 20.
 void v8SessionLoads()
 {
     for (const auto [version, copy] : { std::pair { 8, 12u }, std::pair { 9, 13u } })
@@ -541,18 +743,18 @@ void v8SessionLoads()
         processor->getStateInformation(again);
         const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
         const auto order = restored->getStringAttribute("cartridges");
-        check(order == "0,11,19", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
+        check(order == "0,11,20", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
                                       + order.toStdString());
     }
 }
 
-// A custom rack can hold every card at once: 19 effects, every copy of each. It comes back in the same order, and the
-// rack plays it. Duplicates, unknown instances and anything past the last slot are dropped on load.
+// A custom rack can hold every card at once: every effect, every copy of each. It comes back in the same order, and
+// the rack plays it. Duplicates, unknown instances and anything past the last slot are dropped on load.
 void thirtyCardRack()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
     juce::StringArray all;
-    for (int i = 19 * rack::cartridgeCopies - 1; i >= 0; --i)
+    for (int i = static_cast<int>(rack::effectNames.size()) * rack::cartridgeCopies - 1; i >= 0; --i)
         all.add(juce::String(i));
     juce::MemoryBlock saved;
     processor->getStateInformation(saved);
@@ -758,6 +960,15 @@ int main(int argc, char** argv)
             std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
             parametersExist(*processor);
         }
+        clutchCompresses();
+        clutchTwistsAreNeutralAtZero();
+        clutchBloomLifts();
+        clutchSplitUnlinksTheBands();
+        clutchStaysFinite();
+        {
+            std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+            clutchParametersExist(*processor);
+        }
         rackProcessesSpectral();
         activeToggleNoPop();
         v7SessionLoads();
@@ -765,6 +976,7 @@ int main(int argc, char** argv)
         v11SessionLoads();
         v12SessionLoads();
         v13SessionLoads();
+        v15SessionLoads();
         thirtyCardRack();
         shapeCurveSaved();
         factoryPresetsLoad();

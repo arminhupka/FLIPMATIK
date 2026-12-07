@@ -21,6 +21,7 @@
 #include "PitchShifter.h"
 #include "Destructor.h"
 #include "Tonewheel.h"
+#include "Clutch.h"
 #include "Slurry.h"
 #include "TapeTransport.h"
 #include "GenerationLoss.h"
@@ -76,6 +77,9 @@ enum Parameter
     globalBypass,
     resonatorGain,
     spectralSmearTilt, spectralSmearBlur, spectralSmearShimmer,
+    compressorActive, compressorGrip, compressorThreshold, compressorRatio, compressorAttack, compressorRelease,
+    compressorKnee, compressorMakeup, compressorLean, compressorBloom, compressorSplit, compressorCrossover,
+    compressorGhost, compressorGhostDivision, compressorDrive, compressorMix,
     parameterCount
 };
 
@@ -127,14 +131,18 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "tonewheel_high_gain", "tonewheel_output",
     "slurry_active", "slurry_type", "slurry_cutoff", "slurry_resonance", "slurry_drive", "slurry_mix",
     "global_bypass", "resonator_gain",
-    "spectral_smear_tilt", "spectral_smear_blur", "spectral_smear_shimmer"
+    "spectral_smear_tilt", "spectral_smear_blur", "spectral_smear_shimmer",
+    "compressor_active", "compressor_grip", "compressor_threshold", "compressor_ratio", "compressor_attack",
+    "compressor_release", "compressor_knee", "compressor_makeup", "compressor_lean", "compressor_bloom",
+    "compressor_split", "compressor_crossover", "compressor_ghost", "compressor_ghost_division",
+    "compressor_drive", "compressor_mix"
 };
 
 enum Module
 {
     tapeModule, tremoloModule, saturationModule, resamplerModule, chorusModule, delayModule,
     reverseModule, reverbModule, stretchModule, vhsModule, grainModule, spectralModule, convolutionModule, resonatorModule,
-    vocoderModule, pitchModule, destructorModule, tonewheelModule, slurryModule, moduleCount
+    vocoderModule, pitchModule, destructorModule, tonewheelModule, slurryModule, compressorModule, moduleCount
 };
 using ChainOrder = std::array<Module, moduleCount>;
 // The chain as it runs. A custom rack holds at most cartridgeSlots cards, but a preset's fixed rack runs every effect
@@ -144,12 +152,12 @@ static_assert(moduleCount == rack::editorModuleCount);
 constexpr std::array cartridgePrefixes { "tape_", "tremolo_", "saturation_", "resampler_", "chorus_",
                                          "delay_", "reverse_", "reverb_", "stretch_", "vhs_", "grain_", "spectral_",
                                          "convolution_", "resonator_", "vocoder_", "pitch_", "distortion_",
-                                         "tonewheel_", "slurry_" };
+                                         "tonewheel_", "slurry_", "compressor_" };
 constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationActive, resamplerActive,
                                         chorusActive, delayActive, reverseActive, reverbActive, stretchActive,
                                         vhsActive, grainActive, spectralActive, convolutionActive,
                                         resonatorActive, vocoderActive, pitchActive, distortionActive,
-                                        tonewheelActive, slurryActive };
+                                        tonewheelActive, slurryActive, compressorActive };
 // Sessions saved before version 11 packed a custom rack of up to 12 cards into one 64-bit word: 5 bits per slot
 // (instance + 2; 0 ends the list, 1 is an empty slot), with the top bit marking the rack as custom.
 constexpr uint64_t legacyCustomRack = uint64_t{1} << 63;
@@ -295,6 +303,7 @@ struct EffectBank
     rack::Destructor destructorEffect;
     rack::Tonewheel tonewheelEffect;
     rack::Slurry slurryEffect;
+    rack::Clutch clutchEffect;
     rack::AnalogMotion analogMotion;
     std::array<juce::SmoothedValue<float>, moduleCount> moduleWet;
     // A cartridge just put into the rack swells in from silence while its card drops out of the dock, instead of
@@ -511,6 +520,23 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(spectralSmearTilt, "Prism Smear Tilt", "%", -100, 100, .1f, 0);
     number(spectralSmearBlur, "Prism Smear Blur", "%", 0, 100, .1f, 0);
     number(spectralSmearShimmer, "Prism Smear Shimmer", "%", 0, 100, .1f, 0);
+    // The Clutch cartridge. Registered last, so no earlier parameter moves.
+    toggle(compressorActive, "Clutch Active", false);
+    choice(compressorGrip, "Clutch Grip", rack::Clutch::gripNames(), 1);
+    number(compressorThreshold, "Clutch Threshold", "dB", -60, 0, .1f, -18);
+    number(compressorRatio, "Clutch Ratio", ":1", 1, 20, .1f, 4, 4);
+    number(compressorAttack, "Clutch Attack", "ms", .1f, 200, .1f, 10, 20);
+    number(compressorRelease, "Clutch Release", "ms", 5, 2000, 1, 150, 250);
+    number(compressorKnee, "Clutch Knee", "dB", 0, 24, .1f, 6);
+    number(compressorMakeup, "Clutch Makeup", "dB", -12, 24, .1f, 0);
+    number(compressorLean, "Clutch Lean", "%", -100, 100, .1f, 0);
+    number(compressorBloom, "Clutch Bloom", "%", 0, 100, .1f, 0);
+    number(compressorSplit, "Clutch Split", "%", 0, 100, .1f, 0);
+    number(compressorCrossover, "Clutch Crossover", "Hz", 60, 2000, 1, 220, 400);
+    number(compressorGhost, "Clutch Ghost", "%", 0, 100, .1f, 0);
+    choice(compressorGhostDivision, "Clutch Ghost Division", rack::GranularCloud::divisionNames(), 12);
+    number(compressorDrive, "Clutch Drive", "%", 0, 100, .1f, 0);
+    number(compressorMix, "Clutch Mix", "%", 0, 100, .1f, 100);
     toggle(transportStop, "Tape Stop", false);
     number(transportStopTime, "Tape Stop Time", "ms", 50, 4000, 1, 900, 700);
     number(transportStartTime, "Tape Start Time", "ms", 20, 2000, 1, 350, 300);
@@ -696,6 +722,7 @@ public:
             bank.destructorEffect.prepare(sampleRate, destructorControls(routed, layer));
             bank.tonewheelEffect.prepare(sampleRate, tonewheelControls(routed, layer));
             bank.slurryEffect.prepare(sampleRate, slurryControls(routed, layer));
+            bank.clutchEffect.prepare(sampleRate, clutchControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 rack::initialise(bank.moduleWet[i], sampleRate, value(enabledParameters[i], layer), powerSeconds);
@@ -816,6 +843,7 @@ public:
             bank.destructorEffect.setTargets(destructorControls(routed, layer));
             bank.tonewheelEffect.setTargets(tonewheelControls(routed, layer));
             bank.slurryEffect.setTargets(slurryControls(routed, layer));
+            bank.clutchEffect.beginBlock(clutchControls(routed, layer), playHead);
             for (size_t i = 0; i < enabledParameters.size(); ++i)
                 bank.moduleWet[i].setTargetValue(value(enabledParameters[i], layer));
         }
@@ -1013,7 +1041,7 @@ public:
     void getStateInformation(juce::MemoryBlock& output) override
     {
         auto updated = state.copyState();
-        updated.setProperty("stateVersion", 15, nullptr);
+        updated.setProperty("stateVersion", 16, nullptr);
         if (const auto [order, custom] = layout.load(); custom)
             updated.setProperty("cartridges", cartridgeList(order), nullptr);
         updated.setProperty("shapeCurve", shapeCurve(0).toText(), nullptr);
@@ -1089,7 +1117,7 @@ private:
         {
             const auto restored = juce::ValueTree::fromXml(*xml);
             const auto version = static_cast<int>(restored.getProperty("stateVersion", 1));
-            if (version < 1 || version > 15)
+            if (version < 1 || version > 16)
                 return false;
 
             rackGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -1122,11 +1150,12 @@ private:
                 custom = restored.hasProperty("cartridges");
                 if (custom)
                     order = parseCartridges(restored.getProperty("cartridges").toString());
-                // Racks saved before the Pitch cartridge numbered second copies from 15, before Destructor from 16 and
-                // before Tonewheel and Slurry from 17; they now start at moduleCount.
-                if (version <= 13)
+                // Racks saved before the Pitch cartridge numbered second copies from 15, before Destructor from 16,
+                // before Tonewheel and Slurry from 17 and before Clutch from 19; they now start at moduleCount.
+                if (version <= 15)
                 {
-                    const auto previous = version == 11 ? pitchModule : version == 12 ? destructorModule : tonewheelModule;
+                    const auto previous = version == 11 ? pitchModule : version == 12 ? destructorModule
+                                        : version == 13 ? tonewheelModule : compressorModule;
                     for (auto& item : order)
                         if (item >= previous)
                             item += moduleCount - previous;
@@ -1484,6 +1513,11 @@ private:
         return banks[instance / moduleCount].spectralEffect.picture();
     }
 
+    rack::ClutchPicture clutchPicture(int instance) const override
+    {
+        return banks[instance / moduleCount].clutchEffect.picture();
+    }
+
     rack::StretchPreview stretchPreview(int instance) const override
     {
         const auto layer = instance / moduleCount;
@@ -1654,6 +1688,7 @@ private:
                 case destructorModule: bank.destructorEffect.process(frame, channelCount, wet); break;
                 case tonewheelModule: bank.tonewheelEffect.process(frame, channelCount, wet); break;
                 case slurryModule: bank.slurryEffect.process(frame, channelCount, wet); break;
+                case compressorModule: bank.clutchEffect.process(frame, channelCount, wet); break;
                 case moduleCount: jassertfalse; break;
             }
         }
@@ -1704,6 +1739,7 @@ private:
         bank.destructorEffect.setTargets(destructorControls(routed, layer));
         bank.tonewheelEffect.setTargets(tonewheelControls(routed, layer));
         bank.slurryEffect.setTargets(slurryControls(routed, layer));
+        bank.clutchEffect.setTargets(clutchControls(routed, layer));
     }
     float globalPitchAmount() const { return value(globalPitch) + .01f * value(globalDetune); }
 
@@ -1743,6 +1779,7 @@ private:
         result[destructorModule] = destructorModule;
         result[tonewheelModule] = tonewheelModule;
         result[slurryModule] = slurryModule;
+        result[compressorModule] = compressorModule;
         return result;
     }
 
@@ -1946,6 +1983,27 @@ private:
         c.highGainDb = route(value(tonewheelHighGain, layer), m, rack::tonewheelHighGainTarget, -15, 15);
         c.highHz = route(value(tonewheelHighFreq, layer), m, rack::tonewheelHighFreqTarget, 1000, 20000);
         c.outputDb = route(value(tonewheelOutput, layer), m, rack::tonewheelOutputTarget, -12, 12);
+        return c;
+    }
+
+    rack::ClutchControls clutchControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::ClutchControls c;
+        c.grip = juce::jlimit(0, rack::Clutch::gripNames().size() - 1, option(compressorGrip, layer));
+        c.thresholdDb = route(value(compressorThreshold, layer), m, rack::compressorThresholdTarget, -60, 0);
+        c.ratio = route(value(compressorRatio, layer), m, rack::compressorRatioTarget, 1, 20);
+        c.attackMs = route(value(compressorAttack, layer), m, rack::compressorAttackTarget, .1f, 200);
+        c.releaseMs = route(value(compressorRelease, layer), m, rack::compressorReleaseTarget, 5, 2000);
+        c.kneeDb = value(compressorKnee, layer);
+        c.makeupDb = route(value(compressorMakeup, layer), m, rack::compressorMakeupTarget, -12, 24);
+        c.lean = route(value(compressorLean, layer) * .01f, m, rack::compressorLeanTarget, -1, 1);
+        c.bloom = route(percent(compressorBloom, layer), m, rack::compressorBloomTarget, 0, 1);
+        c.split = route(percent(compressorSplit, layer), m, rack::compressorSplitTarget, 0, 1);
+        c.crossoverHz = route(value(compressorCrossover, layer), m, rack::compressorCrossoverTarget, 60, 2000);
+        c.ghost = route(percent(compressorGhost, layer), m, rack::compressorGhostTarget, 0, 1);
+        c.ghostDivision = juce::jlimit(0, 25, option(compressorGhostDivision, layer));
+        c.drive = route(percent(compressorDrive, layer), m, rack::compressorDriveTarget, 0, 1);
+        c.mix = route(percent(compressorMix, layer), m, rack::compressorMixTarget, 0, 1);
         return c;
     }
 

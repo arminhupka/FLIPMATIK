@@ -34,12 +34,14 @@ struct Theme
 };
 
 // Panel colours follow the original hand-painted finishes.
-constexpr std::array<juce::uint32, 19> faceColours {
+constexpr std::array<juce::uint32, 20> faceColours {
     0xffc8b38c, 0xff8a3a2c, 0xff9c7040, 0xff44515b, 0xffc2581c, 0xff4e3444, 0xff5a613d, 0xff3c5a5f, 0xff2d2b52,
-    0xff2b2e33, 0xff1f4a3b, 0xff2b2a5c, 0xff5b2e1c, 0xffd8c8a2, 0xff1f3d4a, 0xff4b1d3f, 0xff1b1b1f, 0xff4a2f1e, 0xff26361a };
-constexpr std::array<juce::uint32, 19> inspectorColours {
+    0xff2b2e33, 0xff1f4a3b, 0xff2b2a5c, 0xff5b2e1c, 0xffd8c8a2, 0xff1f3d4a, 0xff4b1d3f, 0xff1b1b1f, 0xff4a2f1e, 0xff26361a,
+    0xff53121f };
+constexpr std::array<juce::uint32, 20> inspectorColours {
     0xff4c443f, 0xff4d393a, 0xff4a3c31, 0xff384044, 0xff4f3e30, 0xff403742, 0xff3e4238, 0xff2f4044, 0xff2c2a42,
-    0xff2a2d31, 0xff233a32, 0xff29284a, 0xff3e2a22, 0xff4a4237, 0xff22343c, 0xff3a2233, 0xff2a2224, 0xff33221a, 0xff1d2a14 };
+    0xff2a2d31, 0xff233a32, 0xff29284a, 0xff3e2a22, 0xff4a4237, 0xff22343c, 0xff3a2233, 0xff2a2224, 0xff33221a, 0xff1d2a14,
+    0xff3a2026 };
 // The VHS sleeve's rainbow, red through blue.
 constexpr std::array<juce::uint32, 5> vhsRainbow { 0xffe8362f, 0xfff28c1c, 0xfff5cf1d, 0xff3fb24c, 0xff2c7fd6 };
 const Colour stretchAmber { 0xffffb347 };
@@ -68,12 +70,18 @@ const Colour tonewheelAmber { 0xffffb347 };
 const Colour tonewheelIvory { 0xfff2e6c8 };
 const Colour slurryLime { 0xffb6e04a };
 const Colour slurryMoss { 0xff5e8a2a };
+// The Clutch card's hot cyan and sodium yellow on oxblood. Neither accent is used by any other card, and no other
+// face is a deep maroon, so the compressor is told apart at a glance in a full rack.
+const Colour clutchCyan { 0xff2ff0d8 };
+const Colour clutchSodium { 0xfff5d76b };
+const Colour clutchOxblood { 0xff6e1a2a };
 
 // Cards with a quick selector keep a header strip for it; the others give the whole face to their controls.
 bool hasHeader(size_t effect)
 {
     return effect == 0 || effect == 4 || effect == 5 || effect == 7 || effect == 8 || effect == 9 || effect == 10 || effect == 11
-        || effect == 12 || effect == 13 || effect == 14 || effect == 15 || effect == 16 || effect == 18;
+        || effect == 12 || effect == 13 || effect == 14 || effect == 15 || effect == 16 || effect == 18
+        || effect == 19;
 }
 
 // Card layouts are written for controls between y = 44 and 226. Cards without a header stretch that range
@@ -750,6 +758,37 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
                 const auto radius = h * (.02f + .012f * static_cast<float>(i % 3));
                 g.drawEllipse(circle(at(.14f + .15f * static_cast<float>(i), .78f - .09f * static_cast<float>(i % 2)), radius), h * .01f);
             }
+            break;
+        }
+        case 19: // Clutch: a waveform squeezed from loud peaks into a flat band, under a cyan envelope, on oxblood.
+        {
+            verticalFill(g, a, Colour(0xff3d0e18), Colour(0xff100407));
+            g.fillRect(a);
+            juce::Path wave, envelope;
+            constexpr int samples = 140;
+            for (int i = 0; i <= samples; ++i)
+            {
+                const auto u = static_cast<float>(i) / samples;
+                // The envelope the compressor imposes: wide open at the left, clamped shut by the right.
+                const auto hold = .46f * (1.f - .78f * u * u);
+                const auto carrier = std::sin(u * 26.f) * std::sin(u * 3.1f);
+                const Point top(a.getX() + a.getWidth() * (.04f + .92f * u), a.getCentreY() - a.getHeight() * hold);
+                i == 0 ? envelope.startNewSubPath(top) : envelope.lineTo(top);
+                const Point p(top.x, a.getCentreY() - a.getHeight() * hold * carrier);
+                i == 0 ? wave.startNewSubPath(p) : wave.lineTo(p);
+            }
+            g.setColour(clutchSodium.withAlpha(.85f));
+            g.strokePath(wave, juce::PathStrokeType(h * .018f));
+            g.setColour(clutchCyan.withAlpha(.35f));
+            g.strokePath(envelope, juce::PathStrokeType(h * .06f, juce::PathStrokeType::curved));
+            g.setColour(clutchCyan);
+            g.strokePath(envelope, juce::PathStrokeType(h * .024f, juce::PathStrokeType::curved));
+            // The mirror of it, so the clamp reads as symmetrical. Built as its own path rather than by transforming
+            // the context, which would leave the flip in place for whatever is drawn next.
+            auto mirrored = envelope;
+            mirrored.applyTransform(juce::AffineTransform::verticalFlip(0).translated(0, a.getCentreY() * 2.f));
+            g.setColour(clutchCyan.withAlpha(.5f));
+            g.strokePath(mirrored, juce::PathStrokeType(h * .018f, juce::PathStrokeType::curved));
             break;
         }
         case 16: // Distortion: a sine driven into a hard-clipped square, red on black, with the flat tops glowing.
@@ -1693,6 +1732,44 @@ void dripRow(juce::Graphics& g, AreaF band, juce::Random& random)
     }
 }
 
+// A cyan rule, the Clutch card's divider under its header.
+void cyanRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.6f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    g.setGradientFill(ColourGradient(clutchOxblood.brighter(.2f), x0, y, clutchCyan, (x0 + x1) * .5f, y, false));
+    g.drawLine(x0, y, x1, y, 1.8f);
+}
+
+// A row of jaws closing on a centre line, the Clutch card's ornament: the harder a pair bites, the further it has
+// travelled. Each pair closes by a different amount, so the row reads as a compressor working, not as a pattern.
+void gripRow(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto count = juce::jmax(6, static_cast<int>(band.getWidth() / 13.f));
+    const auto slot = band.getWidth() / static_cast<float>(count);
+    const auto middle = band.getCentreY();
+    g.setColour(clutchOxblood.darker(.6f));
+    g.fillRect(AreaF(band.getX(), middle - .5f, band.getWidth(), 1.f));
+    for (int i = 0; i < count; ++i)
+    {
+        const auto x = band.getX() + slot * (static_cast<float>(i) + .5f);
+        const auto bite = .25f + .7f * random.nextFloat();
+        const auto reach = band.getHeight() * .5f * bite;
+        for (const auto side : { -1.f, 1.f })
+        {
+            juce::Path jaw;
+            jaw.startNewSubPath(x - 3.6f, middle + side * band.getHeight() * .5f);
+            jaw.lineTo(x + 3.6f, middle + side * band.getHeight() * .5f);
+            jaw.lineTo(x + 1.2f, middle + side * (band.getHeight() * .5f - reach));
+            jaw.lineTo(x - 1.2f, middle + side * (band.getHeight() * .5f - reach));
+            jaw.closeSubPath();
+            g.setGradientFill(ColourGradient(bite > .7f ? clutchCyan : clutchSodium, 0, middle,
+                                             clutchOxblood.darker(.4f), 0, middle + side * band.getHeight() * .5f, false));
+            g.fillPath(jaw);
+        }
+    }
+}
+
 // An orange rule, the Vocoder card's divider under its header.
 void orangeRule(juce::Graphics& g, float x0, float x1, float y)
 {
@@ -2074,6 +2151,18 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
                 dripRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
                 break;
             }
+            case 19: // Clutch: oxblood metal-flake paint under a smoked header, a cyan rule and a row of jaws.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff2a0a12), Colour(0xff0d0306));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.07f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                cyanRule(g, face.getX(), face.getRight(), split);
+                gripRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
+                break;
+            }
             case 16: // Distortion: black metal-flake paint under a smoked header, a red rule and a row of saw teeth.
             {
                 metalFlake(g, body, colour, random, 900);
@@ -2374,6 +2463,20 @@ void title(juce::Graphics& g, Area area, const juce::String& text, size_t effect
             }
             break;
         }
+        case 19: // Cream letters followed by a pair of cyan jaws biting shut.
+        {
+            print(Colours::black.withAlpha(.7f), 0, 1.2f);
+            print(palette::cream);
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto x = ink.getRight() + 5.5f + static_cast<float>(i) * 5.f;
+                const auto bite = ink.getHeight() * (.5f - .12f * static_cast<float>(i));
+                g.setColour((i == 0 ? clutchCyan : clutchSodium).withAlpha(.95f));
+                g.fillRect(AreaF(x - 1.6f, ink.getY(), 3.2f, bite));
+                g.fillRect(AreaF(x - 1.6f, ink.getBottom() - bite, 3.2f, bite));
+            }
+            break;
+        }
         case 16: // Cream letters followed by a few red saw teeth.
         {
             print(Colours::black.withAlpha(.7f), 0, 1.2f);
@@ -2488,7 +2591,9 @@ std::array<CardTile, 4> cardLayout(size_t effect)
         case 12:
         case 13:
         case 14:
-        case 15: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
+        case 15:
+        // Clutch: the reduction trace fills the top, with all four knobs in a row below it.
+        case 19: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
         default: return { small(6, 46, 84, 84), hero(96, 46, 138, 98), small(6, 138, 84, 86), small(118, 144, 100, 82) };
     }
 }
@@ -2496,7 +2601,7 @@ std::array<CardTile, 4> cardLayout(size_t effect)
 Area cardScreen(size_t effect)
 {
     const auto e = safeEffect(effect);
-    return e >= 8 && e <= 15 ? Area(8, 50, 224, 80) : Area();
+    return (e >= 8 && e <= 15) || e == 19 ? Area(8, 50, 224, 80) : Area();
 }
 
 void electricFrame(juce::Graphics& g, AreaF frame, float reach, float intensity, juce::uint32 seed)
@@ -2881,6 +2986,13 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
                 limeRule(g, face.getX(), face.getRight(), split);
                 dripRow(g, bottomBand.reduced(14, 1), random);
                 break;
+            case 19: // Clutch: oxblood flake under a smoked header, a cyan rule and a row of jaws.
+                metalFlake(g, body, colour, random, 2600);
+                verticalFill(g, header, Colour(0xff2a0a12), Colour(0xff0d0306));
+                g.fillRect(header);
+                cyanRule(g, face.getX(), face.getRight(), split);
+                gripRow(g, bottomBand.reduced(14, 1), random);
+                break;
             case 16: // Distortion: black flake under a smoked header, a red rule and a row of saw teeth.
                 metalFlake(g, body, colour, random, 2600);
                 verticalFill(g, header, Colour(0xff0b0b0d), Colour(0xff020203));
@@ -3235,6 +3347,17 @@ void knob(juce::Graphics& g, Point c, float diameter, float angle, size_t effect
             break;
         }
 
+        case 19: // Clutch: an oxblood skirt with a cyan index under a brushed nickel cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xff4a1420));
+            matte(g, c, r - 1.5f, Colour(0xff1d070c));
+            edgeLight(g, c, r);
+            indexLine(g, c, angle, r * .6f, r * .92f, line, clutchCyan);
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            break;
+        }
         case 16: // Distortion: a black skirt with a red index under a scorched steel cap.
         {
             contactShadow(g, c, r);

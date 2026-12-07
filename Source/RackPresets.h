@@ -84,14 +84,15 @@ struct CartridgeIds
     const char* active;
 };
 
-inline constexpr std::array<CartridgeIds, 19> cartridgeIds {{
+inline constexpr std::array<CartridgeIds, 20> cartridgeIds {{
     { "tape", "tape_active" }, { "tremolo", "tremolo_active" }, { "saturation", "saturation_active" },
     { "resampler", "resampler_active" }, { "chorus", "chorus_active" }, { "delay", "delay_active" },
     { "reverse", "reverse_active" }, { "reverb", "reverb_active" }, { "stretch", "stretch_active" },
     { "vhs", "vhs_active" }, { "grain", "grain_active" }, { "spectral", "spectral_active" },
     { "convolution", "convolution_active" }, { "resonator", "resonator_active" }, { "vocoder", "vocoder_active" },
     { "pitch", "pitch_active" }, { "distortion", "distortion_active" },
-    { "tonewheel", "tonewheel_active" }, { "slurry", "slurry_active" } }};
+    { "tonewheel", "tonewheel_active" }, { "slurry", "slurry_active" },
+    { "compressor", "compressor_active" } }};
 
 inline std::string cartridgeOf(const char* id)
 {
@@ -135,9 +136,9 @@ inline float impulseIndex(const char* name)
 
 // Settings for the cartridges no factory preset uses, so Generate can reach every effect in the rack. They are not
 // listed in the preset menu.
-inline const std::array<Preset, 18>& generatorExtras()
+inline const std::array<Preset, 20>& generatorExtras()
 {
-    static const std::array<Preset, 18> extras {{
+    static const std::array<Preset, 20> extras {{
         { "Stretch Swell", 2, {{ "stretch_active", 1 }, { "stretch_engine", 0 }, { "stretch_length", 2 },
             { "stretch_shape", 3 }, { "stretch_ratio", 3, 1 }, { "stretch_start", 0 }, { "stretch_land", 70, 15 },
             { "stretch_mix", 55, 10 }} },
@@ -177,7 +178,18 @@ inline const std::array<Preset, 18>& generatorExtras()
         { "Tonewheel Smile", 1, {{ "tonewheel_active", 1 }, { "tonewheel_low_gain", 5, 2 }, { "tonewheel_mid1_gain", -3, 2 },
             { "tonewheel_mid1_freq", 800, 200 }, { "tonewheel_high_gain", 5, 2 }, { "tonewheel_high_freq", 8000, 1500 }} },
         { "Slurry Squelch", 2, {{ "slurry_active", 1 }, { "slurry_type", 1 }, { "slurry_cutoff", 700, 250 },
-            { "slurry_resonance", 70, 10 }, { "slurry_drive", 30, 10 }, { "slurry_mix", 100 }} }
+            { "slurry_resonance", 70, 10 }, { "slurry_drive", 30, 10 }, { "slurry_mix", 100 }} },
+        // Split keeps the low end out of the detector, so the kick stops ducking the mix, and Lean pulls the top
+        // down only while it is actually squeezing.
+        { "Clutch Split Glue", 1, {{ "compressor_active", 1 }, { "compressor_grip", 1 },
+            { "compressor_threshold", -20, 4 }, { "compressor_ratio", 3, 1 }, { "compressor_attack", 25, 8 },
+            { "compressor_release", 220, 60 }, { "compressor_split", 80, 15 }, { "compressor_crossover", 180, 50 },
+            { "compressor_lean", -35, 15 }, { "compressor_makeup", 4, 2 }, { "compressor_mix", 100 }} },
+        // The squeeze from one beat comes back on the next, and Bloom pushes the tail between them back up.
+        { "Clutch Ghost Pump", 2, {{ "compressor_active", 1 }, { "compressor_grip", 3 },
+            { "compressor_threshold", -24, 5 }, { "compressor_ratio", 7, 2 }, { "compressor_attack", 4, 2 },
+            { "compressor_release", 180, 50 }, { "compressor_ghost", 70, 15 }, { "compressor_ghost_division", 12 },
+            { "compressor_bloom", 55, 15 }, { "compressor_drive", 25, 10 }, { "compressor_mix", 90, 8 }} }
     }};
     return extras;
 }

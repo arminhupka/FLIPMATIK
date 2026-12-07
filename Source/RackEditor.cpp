@@ -6,6 +6,7 @@
 #include "Modulation.h"
 #include "TimeStretch.h"
 #include "Tonewheel.h"
+#include "Clutch.h"
 #include "Slurry.h"
 
 #include <algorithm>
@@ -166,7 +167,10 @@ constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "pitch_fine", "pitch_glide", "distortion_level", "distortion_bias", "distortion_tight", "distortion_gate",
     "tonewheel_low_freq", "tonewheel_mid1_q", "tonewheel_mid2_q", "tonewheel_high_freq", "tonewheel_output",
     "slurry_mix", "resonator_gain",
-    "spectral_smear_tilt", "spectral_smear_blur", "spectral_smear_shimmer" };
+    "spectral_smear_tilt", "spectral_smear_blur", "spectral_smear_shimmer",
+    "compressor_threshold", "compressor_ratio", "compressor_attack", "compressor_release", "compressor_makeup",
+    "compressor_lean", "compressor_bloom", "compressor_split", "compressor_crossover", "compressor_ghost",
+    "compressor_drive", "compressor_mix" };
 
 // The modulation sources in the order of their jacks: parameter prefix and cable colour.
 constexpr std::array<const char*, 9> sourcePrefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_",
@@ -992,6 +996,7 @@ public:
             case 16: // Destructor
             case 17: // Tonewheel
             case 18: // Slurry
+            case 19: // Clutch
                 return cream;
             default:
                 return metalInk;
@@ -1615,7 +1620,8 @@ constexpr std::array<FeatureKnobs, editorModuleCount> featured {{
     {{ "semitones", "formant", "fine", "mix" }},
     {{ "drive", "tone", "level", "mix" }},
     {{ "low_gain", "mid1_gain", "mid2_gain", "high_gain" }},
-    {{ "cutoff", "resonance", "drive", "mix" }}
+    {{ "cutoff", "resonance", "drive", "mix" }},
+    {{ "threshold", "ratio", "lean", "mix" }}
 }};
 
 juce::String controlName(juce::RangedAudioParameter& parameter, const juce::String& prefix)
@@ -2147,6 +2153,107 @@ private:
     juce::VBlankAttachment frames { this, [this] { tick(); } };
 };
 
+// The Clutch card's screen: the last two seconds of gain reduction, hanging down from the top of the graph the way
+// a meter needle falls, with the reduction happening right now read out beside the character's name. Bloom pushes a
+// second trace up from the floor, so upward and downward dynamics are told apart at a glance.
+class ClutchScreen final : public juce::Component
+{
+public:
+    ClutchScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : active(state.getRawParameterValue(prefix + "active")), grip(state.getParameter(prefix + "grip"))
+    {
+        setComponentID(prefix + "screen");
+        setTitle("Gain reduction of the Clutch card");
+        setInterceptsMouseClicks(false, false);
+    }
+
+    std::function<ClutchPicture()> source;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        g.setColour(juce::Colours::white.withAlpha(.1f));
+        g.drawRoundedRectangle(area.translated(0, 1), 5, 1);
+        g.setColour(juce::Colour(0xff17060b));
+        g.fillRoundedRectangle(area, 5);
+        g.setGradientFill(juce::ColourGradient(juce::Colours::black.withAlpha(.55f), 0, area.getY(),
+                                               juce::Colours::transparentBlack, 0, area.getY() + 10, false));
+        g.fillRoundedRectangle(area, 5);
+        g.setColour(juce::Colours::black.withAlpha(.7f));
+        g.drawRoundedRectangle(area, 5, 1);
+
+        const auto graph = area.reduced(9, 0).withTrimmedTop(17).withTrimmedBottom(7);
+        const auto alpha = on ? 1.f : .35f;
+        // A line every 6 dB down to the floor, so the depth of the squeeze can be read off.
+        for (int db = 6; db < floorDb; db += 6)
+        {
+            g.setColour(cyan.withAlpha(.1f * alpha));
+            g.drawHorizontalLine(juce::roundToInt(graph.getY() + graph.getHeight() * static_cast<float>(db) / floorDb),
+                                 graph.getX(), graph.getRight());
+        }
+
+        const auto picture = on && source ? source() : ClutchPicture {};
+        const auto count = static_cast<int>(picture.history.size());
+        const auto slot = graph.getWidth() / static_cast<float>(count);
+        juce::Path trace;
+        for (int i = 0; i < count; ++i)
+        {
+            const auto depth = juce::jlimit(0.f, 1.f, picture.history[static_cast<size_t>(i)] / floorDb);
+            const juce::Point<float> p(graph.getX() + slot * (static_cast<float>(i) + .5f),
+                                       graph.getY() + graph.getHeight() * depth);
+            i == 0 ? trace.startNewSubPath(graph.getX(), graph.getY()), trace.lineTo(p) : trace.lineTo(p);
+        }
+        if (!trace.isEmpty())
+        {
+            auto curtain = trace;
+            curtain.lineTo(graph.getRight(), graph.getY());
+            curtain.closeSubPath();
+            g.setGradientFill(juce::ColourGradient(cyan.withAlpha(.42f * alpha), 0, graph.getY(),
+                                                   juce::Colours::transparentBlack, 0, graph.getBottom(), false));
+            g.fillPath(curtain);
+            g.setColour(cyan.withAlpha(.95f * alpha));
+            g.strokePath(trace, juce::PathStrokeType(1.4f));
+        }
+
+        // The lift, if any, grows up off the floor in the other colour.
+        if (picture.liftDb > .05f)
+        {
+            const auto height = graph.getHeight() * juce::jlimit(0.f, 1.f, picture.liftDb / 12.f) * .5f;
+            g.setGradientFill(juce::ColourGradient(sodium.withAlpha(.5f * alpha), 0, graph.getBottom(),
+                                                   juce::Colours::transparentBlack, 0, graph.getBottom() - height, false));
+            g.fillRect(graph.withTop(graph.getBottom() - height));
+        }
+
+        const auto status = area.reduced(7, 3).removeFromTop(12);
+        g.setFont(readoutFont(10.5f));
+        g.setColour(cyan.withAlpha(.85f * alpha));
+        const auto names = Clutch::gripNames();
+        const auto index = juce::jlimit(0, names.size() - 1, juce::roundToInt(grip->convertFrom0to1(grip->getValue())));
+        g.drawText(names[index].toUpperCase(), status, juce::Justification::centredLeft);
+        g.setColour(sodium.withAlpha(.85f * alpha));
+        g.drawText("-" + juce::String(picture.reductionDb, 1) + " DB", status, juce::Justification::centredRight);
+        retro::crtGlass(g, area, 5);
+    }
+
+private:
+    static constexpr float floorDb = 24.f;
+
+    void tick()
+    {
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        if (on || wasOn)
+            repaint();
+        wasOn = on;
+    }
+
+    const juce::Colour cyan { 0xff2ff0d8 }, sodium { 0xfff5d76b };
+    const std::atomic<float>* active;
+    juce::RangedAudioParameter* grip;
+    bool wasOn = true;
+    juce::VBlankAttachment frames { this, [this] { tick(); } };
+};
+
 // The Convolution card's screen: the outline of the impulse the card plays, its first moment on the left and its
 // tail running out to the right, so Size and Decay can be seen. The IR's name and length sit along the top.
 class ImpulseScreen final : public juce::Component
@@ -2616,6 +2723,11 @@ public:
             spectralScreen = std::make_unique<SpectralScreen>(state, prefix);
             addAndMakeVisible(*spectralScreen);
         }
+        if (prefix.endsWith("compressor_"))
+        {
+            clutchScreen = std::make_unique<ClutchScreen>(state, prefix);
+            addAndMakeVisible(*clutchScreen);
+        }
         if (prefix.endsWith("convolution_"))
         {
             impulseScreen = std::make_unique<ImpulseScreen>(state, prefix);
@@ -2665,7 +2777,8 @@ public:
                 : prefix.endsWith("convolution_") ? "ir" : prefix.endsWith("resonator_") ? "chord"
                 : prefix.endsWith("vocoder_") ? "carrier" : prefix.endsWith("pitch_") ? "formant_mode"
                 : prefix.endsWith("distortion_") ? "mode" : prefix.endsWith("slurry_") ? "type"
-                : prefix.endsWith("chorus_") ? "stereo" : prefix.endsWith("tape_") ? "noise_type" : nullptr;
+                : prefix.endsWith("chorus_") ? "stereo" : prefix.endsWith("tape_") ? "noise_type"
+                : prefix.endsWith("compressor_") ? "grip" : nullptr;
             if (quickParameter != nullptr)
             {
                 const auto id = prefix + quickParameter;
@@ -2797,6 +2910,13 @@ public:
             spectralScreen->source = std::move(source);
     }
 
+    // Supplies the live gain reduction for the screen on a Clutch card.
+    void setClutchSource(std::function<ClutchPicture()> source)
+    {
+        if (clutchScreen)
+            clutchScreen->source = std::move(source);
+    }
+
     // Supplies the live grains for the screen on a Grain card.
     void setGrainSource(std::function<GrainPicture()> source)
     {
@@ -2850,6 +2970,8 @@ public:
             grainScreen->setBounds(retro::cardScreen(type));
         if (spectralScreen)
             spectralScreen->setBounds(retro::cardScreen(type));
+        if (clutchScreen)
+            clutchScreen->setBounds(retro::cardScreen(type));
         if (impulseScreen)
             impulseScreen->setBounds(retro::cardScreen(type));
         if (resonatorScreen)
@@ -2989,6 +3111,7 @@ private:
     std::unique_ptr<VhsScreen> vhsScreen;
     std::unique_ptr<GrainScreen> grainScreen;
     std::unique_ptr<SpectralScreen> spectralScreen;
+    std::unique_ptr<ClutchScreen> clutchScreen;
     std::unique_ptr<ImpulseScreen> impulseScreen;
     std::unique_ptr<ResonatorScreen> resonatorScreen;
     std::unique_ptr<VocoderScreen> vocoderScreen;
@@ -9115,6 +9238,7 @@ private:
                         slot->drawer->setGrainSource([this, instance] { return model.grainPicture(instance); });
                     if (juce::String(modules[type].prefix) == "spectral")
                         slot->drawer->setSpectralSource([this, instance] { return model.spectralPicture(instance); });
+                        slot->drawer->setClutchSource([this, instance] { return model.clutchPicture(instance); });
                     if (juce::String(modules[type].prefix) == "convolution")
                         slot->drawer->setConvolutionSource([this, instance] { return model.convolutionPicture(instance); });
                     if (juce::String(modules[type].prefix) == "resonator")
