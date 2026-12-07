@@ -2073,18 +2073,38 @@ void checkStretchCard(int argc, char** argv)
 // closes the window: only an active licence does. So the window must survive a Sign in that did not activate
 // anything, and must come back when the editor is reopened while the plug-in is still locked.
 //
-// Nothing here touches the network. An empty serial is rejected by LicenseManager before it builds a request, and an
-// unactivated plug-in has no stored licence to revalidate, so no request is made at construction either.
+// The invariant asserted here is "the window is up exactly while the plug-in is locked", NOT "the window is up".
+// This machine may legitimately hold an activated licence - a developer who signed in to test activation - and an
+// earlier version of this test assumed an unactivated machine, so it failed on any build machine that had ever
+// signed in. The serial field's own behaviour is checked either way, because that is the regression that matters:
+// its input filter used to cap at 19 characters and silently truncate every real six-group key.
+//
+// Nothing here touches the network. An empty serial is rejected by LicenseManager before it builds a request, and
+// an unactivated plug-in has no stored licence to revalidate, so no request is made at construction either. On an
+// activated machine the stored licence is read from disk, which is also offline.
 void checkLoginWindow(int argc, char** argv)
 {
     rack::showLoginWindow = true;
     const std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+
+    // RackProcessor inherits EditorModel privately, so the manager cannot be reached from here. The stored
+    // licence is the same thing the plug-in reads at construction, and reading it touches no network.
+    const LicenseManager probe;
+    const auto locked = !probe.hasStoredLicense();
+    std::cout << (locked ? "  (no stored licence: the sign-in window must be up)\n"
+                         : "  (this machine holds a stored licence: the sign-in window must stay down)\n");
+
     {
         const auto editor = openEditor(*processor);
         dispatch();
         auto& login = control<juce::Component>(*editor, "login_window");
-        check(login.isVisible(), "The sign-in window did not open with the plug-in");
-        check(login.getBounds().contains(editor->getLocalBounds().getCentre()), "The sign-in window does not cover the rack");
+        check(login.isVisible() == locked,
+              locked ? "The sign-in window did not open while the plug-in was locked"
+                     : "The sign-in window opened even though the licence is active");
+        if (locked)
+            check(login.getBounds().contains(editor->getLocalBounds().getCentre()), "The sign-in window does not cover the rack");
+
+        // Checked whether or not the window is showing: find() walks by component ID, not visibility.
         auto& serial = control<juce::TextEditor>(*editor, "login_serial");
         serial.insertTextAtCaret("abcd-1234-efgh-5678-ijkl-9012 !");
         check(serial.getText() == "ABCD-1234-EFGH-5678-IJKL-9012",
@@ -2098,12 +2118,12 @@ void checkLoginWindow(int argc, char** argv)
         serial.setText({}, false);
         control<juce::Button>(*editor, "login_signin").triggerClick();
         dispatch();
-        check(login.isVisible(), "Sign in closed the sign-in window without a licence");
+        check(login.isVisible() == locked, "Sign in changed the sign-in window's state without activating anything");
     }
     const auto again = openEditor(*processor);
     dispatch();
-    check(control<juce::Component>(*again, "login_window").isVisible(),
-          "The sign-in window did not come back while the plug-in was still locked");
+    check(control<juce::Component>(*again, "login_window").isVisible() == locked,
+          "Reopening the editor did not restore the sign-in window's state");
     rack::showLoginWindow = false;
 }
 

@@ -3,6 +3,9 @@
 #include <juce_core/juce_core.h>
 #include "FlipmatikPresets.h"
 
+#include <array>
+#include <utility>
+
 namespace rack
 {
 // %APPDATA%/Producersources/FLIPMATIK (~/Library/Application Support/Producersources/FLIPMATIK on macOS).
@@ -27,37 +30,86 @@ inline juce::File dataDirectory()
     return current;
 }
 
+// Bumped whenever Resources/Presets changes shape, so an installed library can be brought forward.
+// 1 = the original "1. ESSENTIALS" / "2. CREATIVE FX" / "3. BASIC FX" layout.
+// 2 = zero-padded categories ("002 ESSENTIALS") plus the new "001 FLIPMATICS".
+inline constexpr int presetLibraryVersion = 2;
+
+// Categories that were renumbered in version 2. An installed library is renamed in place so the user's own
+// edits and additions inside a category survive, instead of ending up duplicated beside a fresh copy.
+inline constexpr std::array<std::pair<const char*, const char*>, 3> presetCategoryRenames {{
+    { "1. ESSENTIALS",  "002 ESSENTIALS" },
+    { "2. CREATIVE FX", "003 CREATIVE FX" },
+    { "3. BASIC FX",    "004 BASIC FX" }
+}};
+
 // The preset library in the data directory. The presets are built into the plug-in; whenever the folder is
-// missing or holds no presets, they are unpacked there. Existing files are never overwritten.
+// missing or holds no presets, they are unpacked there. Existing files are never overwritten: an upgrade
+// renames the categories it knows about and then copies in only the files that are not already present, so
+// a user who edited or added presets keeps every one of them.
 inline juce::File presetLibraryDirectory()
 {
     static const auto directory = []
     {
         const auto root = dataDirectory();
         const auto target = root.getChildFile("Presets");
-        if (target.findChildFiles(juce::File::findFiles, true, "*.vstpreset").isEmpty())
+        const auto staging = root.getChildFile("Presets.unpacking");
+        const auto marker = target.getChildFile(".library-version");
+
+        // Unpacks the built-in library beside the target. Returns the "Presets" folder inside it, or a
+        // nonexistent file if anything went wrong.
+        const auto unpack = [&]
         {
             juce::MemoryInputStream stream(FlipmatikPresets::FlipmatikPresets_zip, FlipmatikPresets::FlipmatikPresets_zipSize, false);
             juce::ZipFile zip(stream);
-            // Unpack beside the target and move it into place, so an interrupted run (a host closing while
-            // the library is written) never leaves a half-filled folder that would pass for a complete one.
-            const auto staging = root.getChildFile("Presets.unpacking");
             staging.deleteRecursively();
-            if (zip.uncompressTo(staging, true).wasOk() && staging.getChildFile("Presets").isDirectory())
+            if (zip.uncompressTo(staging, true).wasOk())
+                return staging.getChildFile("Presets");
+            return juce::File();
+        };
+
+        if (target.findChildFiles(juce::File::findFiles, true, "*.vstpreset").isEmpty())
+        {
+            // Nothing installed. Unpack beside the target and move it into place, so an interrupted run (a
+            // host closing while the library is written) never leaves a half-filled folder that would pass
+            // for a complete one.
+            if (const auto fresh = unpack(); fresh.isDirectory())
             {
                 target.deleteRecursively();
-                staging.getChildFile("Presets").moveFileTo(target);
+                fresh.moveFileTo(target);
             }
             staging.deleteRecursively();
         }
         else
         {
-            // Debris of an earlier unpacking that was cut short.
-            const auto leftover = root.getChildFile("Presets.unpacking");
-            if (leftover.exists())
-                leftover.deleteRecursively();
+            // A library is already there. Bring it forward if it predates the current layout.
+            const auto installed = marker.existsAsFile() ? marker.loadFileAsString().trim().getIntValue() : 1;
+            if (installed < presetLibraryVersion)
+            {
+                for (const auto& [from, to] : presetCategoryRenames)
+                {
+                    const auto previous = target.getChildFile(from);
+                    const auto renamed = target.getChildFile(to);
+                    if (previous.isDirectory() && !renamed.exists())
+                        previous.moveFileTo(renamed);
+                }
+
+                if (const auto fresh = unpack(); fresh.isDirectory())
+                    for (const auto& file : fresh.findChildFiles(juce::File::findFiles, true, "*"))
+                    {
+                        const auto destination = target.getChildFile(file.getRelativePathFrom(fresh));
+                        if (!destination.exists())
+                        {
+                            destination.getParentDirectory().createDirectory();
+                            file.copyFileTo(destination);
+                        }
+                    }
+            }
+            staging.deleteRecursively();
         }
+
         target.createDirectory();
+        marker.replaceWithText(juce::String(presetLibraryVersion));
         return target;
     }();
     return directory;

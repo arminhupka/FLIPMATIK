@@ -14,10 +14,10 @@ endforeach()
 
 add_test(NAME FLIPMATIK.Transport COMMAND FLIPMATIKTransportTest)
 add_test(NAME FLIPMATIK.Spectral COMMAND FLIPMATIKSpectralTest
-    "${PROJECT_SOURCE_DIR}/Resources/Presets/3. BASIC FX/REVERSE/-OCTAVE 1-2.vstpreset")
+    "${PROJECT_SOURCE_DIR}/Resources/Presets/004 BASIC FX/REVERSE/-OCTAVE 1-2.vstpreset")
 add_test(NAME FLIPMATIK.Editor COMMAND FLIPMATIKEditorTest
     "${CMAKE_CURRENT_BINARY_DIR}/editor-preview.png"
-    "${PROJECT_SOURCE_DIR}/Resources/Presets/3. BASIC FX/REVERSE/-OCTAVE 1-2.vstpreset"
+    "${PROJECT_SOURCE_DIR}/Resources/Presets/004 BASIC FX/REVERSE/-OCTAVE 1-2.vstpreset"
     "${CMAKE_CURRENT_BINARY_DIR}/editor-chorus.png"
     "${CMAKE_CURRENT_BINARY_DIR}/editor-wide.png"
     "${CMAKE_CURRENT_BINARY_DIR}/editor-four-effects.png"
