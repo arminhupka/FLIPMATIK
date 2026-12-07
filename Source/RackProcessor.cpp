@@ -2345,7 +2345,7 @@ private:
         rack::SonicCellControls c;
         c.mode = juce::jlimit(0, 3, option(cellMode, layer));
         c.mutation = route(percent(cellMutation, layer), m, rack::cellMutationTarget, 0, 1);
-        c.transport = percent(cellTransport, layer);
+        c.transport = route(percent(cellTransport, layer), m, rack::cellTransportTarget, 0, 1);
         c.distance = route(percent(cellDistance, layer), m, rack::cellDistanceTarget, 0, 1);
         c.motion = route(percent(cellMotion, layer), m, rack::cellMotionTarget, 0, 1);
         c.evolve = route(percent(cellEvolve, layer), m, rack::cellEvolveTarget, 0, 1);

@@ -69,6 +69,9 @@ enum ModTarget
     cellDryDotTarget, cellWetDotTarget, riptideDryDotTarget, riptideWetDotTarget,
     // Pigment's Material engine. Appended after the dots, so the pair-per-module arithmetic above is untouched.
     pigmentExciteTarget, pigmentTextureTarget,
+    // SONIC CELL's transport amount. Appended last for the same reason everything above it was: a saved cable
+    // stores the target's index, so a target inserted anywhere but the end re-points somebody's finished patch.
+    cellTransportTarget,
     modTargetCount
 };
 // A card's two dots, by module index. The pairs sit together at the end of ModTarget in Module order.
