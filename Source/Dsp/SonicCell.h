@@ -42,6 +42,9 @@ enum class SonicCellMode { recombine, motion, evolve };
 struct SonicCellControls
 {
     int mode = 1;              // SonicCellMode
+    // These are the struct's own defaults, which the older DSP tests build against. What a new card in the rack
+    // starts at is the host parameter's default in RackProcessor, and the processor writes every field here from
+    // the parameters on every block, so the two never have to agree.
     float mutation = .5f;      // 0 to 1; scales every donor-derived delta. At 0 the card is exactly its input.
     float distance = .45f;     // 0 to 1; which quantile of the sorted donor distances this event takes
     float motion = .35f;       // 0 to 1; how much of the donor's spectral movement replaces the recipient's

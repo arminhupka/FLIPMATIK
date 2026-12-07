@@ -50,4 +50,5 @@ add_test(NAME FLIPMATIK.Editor COMMAND FLIPMATIKEditorTest
     "${CMAKE_CURRENT_BINARY_DIR}/editor-login.png"
     "${CMAKE_CURRENT_BINARY_DIR}/editor-patch-bay.png"
     "${CMAKE_CURRENT_BINARY_DIR}/editor-new-cards.png"
-    "${CMAKE_CURRENT_BINARY_DIR}/editor-cell-panel.png")
+    "${CMAKE_CURRENT_BINARY_DIR}/editor-cell-panel.png"
+    "${CMAKE_CURRENT_BINARY_DIR}/editor-pigment-panel.png")

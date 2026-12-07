@@ -3,6 +3,10 @@
 Implements `/Users/lbandy/Documents/SONIC_CELL_DSP_Component_Specification.md`. Cartridge index 22, parameter
 prefix `cell_`, state version 18. The red card.
 
+> **Superseded in part.** Seven faults were found in this build by reading it against its own promises, and six
+> are fixed. Read `2026-12-07-sonic-cell-corrections.md` alongside this note: where the two disagree, the
+> corrections note is what the code does.
+
 This note covers only the places where the specification left a choice, and the places where it asked for
 something this host could not give it. Everything else is as written there.
 

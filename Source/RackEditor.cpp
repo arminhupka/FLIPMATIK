@@ -2514,6 +2514,9 @@ public:
     std::function<PigmentDna()> dna;
     std::function<void(const PigmentDna&)> onDna;
 
+    // The panel's copy shows the photograph large; the card's shows it as a stamp.
+    void showLarge() { big = true; }
+
     // The image formats JUCE can decode. Anything else is left to whatever else wants the drop.
     static bool isImage(const juce::String& path)
     {
@@ -2580,7 +2583,10 @@ public:
         const auto status = inner.removeFromTop(12);
         // The picture takes a little over a quarter of the glass; the bars it was reduced to take the rest.
         auto panel = inner.withTrimmedTop(2).withTrimmedBottom(2);
-        const auto frame = panel.removeFromLeft(juce::jmin(62.f, panel.getWidth() * .3f));
+        // On the card the photograph is a stamp beside the bands, because the card's job is to show the sound.
+        // On the panel it is the point, so it takes most of the width and the bands run beside it.
+        const auto frame = panel.removeFromLeft(big ? panel.getWidth() * .56f
+                                                    : juce::jmin(62.f, panel.getWidth() * .3f));
         drawPhoto(g, frame, held, picture, on, focus, depth, alpha);
 
         const auto graph = panel.withTrimmedLeft(8);
@@ -2628,6 +2634,7 @@ public:
     }
 
 private:
+    bool big = false;
     // The photograph panel. With no picture it is the drop target, drawn as an empty slide mount; with one it is
     // the picture itself, letterboxed to its own proportions and lit by the sound.
     void drawPhoto(juce::Graphics& g, juce::Rectangle<float> frame, const PigmentDna& held,
@@ -5030,6 +5037,7 @@ public:
         if (pigmentInstance >= 0)
         {
             photograph = std::make_unique<PigmentScreen>(state, prefix);
+            photograph->showLarge();
             photograph->setComponentID("pigment_panel");
             addAndMakeVisible(*photograph);
         }
@@ -8282,15 +8290,20 @@ public:
         {
             const auto x = static_cast<float>(view.getRight() - 10 - railRight(bus));
             const auto top = static_cast<float>(view.getBottom());
-            const auto foot = returns.empty() ? top + 10.f
-                                              : static_cast<float>(returns[static_cast<size_t>(bus)]->getY());
-            g.setColour(patchBusColour(bus).withAlpha(.5f));
-            g.drawLine(x, top, x, foot, 2.2f);
-            if (! returns.empty())
-            {
-                const auto target = returns[static_cast<size_t>(bus)]->getBounds().toFloat();
-                g.drawLine(x, foot, target.getCentreX(), foot, 2.2f);
-            }
+            if (returns.size() <= static_cast<size_t>(bus))
+                continue;
+            const auto target = returns[static_cast<size_t>(bus)]->getBounds().toFloat();
+            // A rail leaves the list and curves down into its own Return knob, so a tap plainly ends up
+            // somewhere. Drawn as a curve rather than a line and a right angle: a right angle across the width
+            // of the panel reads as a border, not as a cable going anywhere.
+            juce::Path drop;
+            drop.startNewSubPath(x, top);
+            drop.lineTo(x, target.getY() - 26.f);
+            drop.cubicTo(x, target.getY() - 8.f, target.getCentreX(), target.getY() - 26.f,
+                         target.getCentreX(), target.getY() - 2.f);
+            g.setColour(patchBusColour(bus).withAlpha(.45f));
+            g.strokePath(drop, juce::PathStrokeType(2.4f, juce::PathStrokeType::curved,
+                                                    juce::PathStrokeType::rounded));
         }
         if (list.empty())
         {
@@ -8341,8 +8354,8 @@ private:
     };
 
     // Where a row's own bits of the diagram sit, measured in from the right edge of the scrolling content.
-    static int railRight(int bus) { return bus == 0 ? 54 : 22; }
-    static constexpr int spineRight = 116;
+    static int railRight(int bus) { return bus == 0 ? 60 : 24; }
+    static constexpr int spineRight = 128;
 
     juce::Point<float> node(int index) const
     {
@@ -8368,8 +8381,8 @@ private:
             for (const auto& row : list)
                 used = used || row->tap.getSelectedItemIndex() == bus + 1
                             || row->feed.getSelectedItemIndex() == bus + 1;
-            g.setColour(patchBusColour(bus).withAlpha(used ? .55f : .18f));
-            g.drawLine(x, 0.f, x, floor, 2.2f);
+            g.setColour(patchBusColour(bus).withAlpha(used ? .7f : .3f));
+            g.drawLine(x, 0.f, x, floor, 2.6f);
         }
 
         // The chain, running down the list. The segment above a card that feeds from a bus is drawn broken,
@@ -8384,19 +8397,19 @@ private:
                 const auto broken = list[i]->feed.getSelectedItemIndex() > 0;
                 if (broken)
                 {
-                    g.setColour(juce::Colour(0xff4a5a62));
-                    const float dashes[] = { 3.f, 4.f };
-                    g.drawDashedLine(juce::Line<float>(above, here), dashes, 2, 1.6f);
+                    g.setColour(juce::Colour(0xff55676f));
+                    const float dashes[] = { 3.f, 5.f };
+                    g.drawDashedLine(juce::Line<float>(above, here), dashes, 2, 2.f);
                 }
                 else
                 {
-                    g.setColour(juce::Colour(0xffa8bcc6).withAlpha(.75f));
-                    g.drawLine(above.x, above.y, here.x, here.y, 2.4f);
+                    g.setColour(juce::Colour(0xffa8bcc6).withAlpha(.85f));
+                    g.drawLine(above.x, above.y, here.x, here.y, 2.8f);
                     // A chevron halfway down, so which way the sound is going is never a guess.
                     const auto middle = (above + here) * .5f;
                     juce::Path arrow;
-                    arrow.addTriangle(middle.x - 3.2f, middle.y - 2.6f, middle.x + 3.2f, middle.y - 2.6f,
-                                      middle.x, middle.y + 3.f);
+                    arrow.addTriangle(middle.x - 4.2f, middle.y - 3.4f, middle.x + 4.2f, middle.y - 3.4f,
+                                      middle.x, middle.y + 4.f);
                     g.fillPath(arrow);
                 }
             }
@@ -8426,19 +8439,22 @@ private:
             // The cables. A tap leaves the card's output and is plugged into the rail; a feed leaves the rail and
             // is plugged into the card's input. Which end carries the plug is which end the signal arrives at.
             const auto here = node(static_cast<int>(i));
-            const auto out = here.translated(9.f, 5.f);
-            const auto in = here.translated(9.f, -5.f);
+            const auto out = here.translated(8.f, 6.f);
+            const auto in = here.translated(8.f, -6.f);
+            // Hung, not stepped. The physics is advanced once a frame in timerCallback; integrating it here as
+            // well would run gravity on every repaint, and the panel would be drawing a cable still swinging
+            // from the last one.
             if (tapped > 0)
             {
                 const auto to = railAt(tapped - 1, out.y);
-                cord::step(list[i]->tapRope, out, to, std::nullopt, floor, true);
+                cord::step(list[i]->tapRope, out, to, to.translated(-13.f, 0.f), floor, false);
                 cord::strokeCable(g, cord::ropePath(list[i]->tapRope), patchBusColour(tapped - 1), 1.f);
                 cord::paintPlug(g, to, out, patchBusColour(tapped - 1), 1.f);
             }
             if (fed > 0)
             {
                 const auto from = railAt(fed - 1, in.y);
-                cord::step(list[i]->feedRope, from, in, std::nullopt, floor, true);
+                cord::step(list[i]->feedRope, from, in, in.translated(13.f, 0.f), floor, false);
                 cord::strokeCable(g, cord::ropePath(list[i]->feedRope), patchBusColour(fed - 1), 1.f);
                 cord::paintPlug(g, in, from, patchBusColour(fed - 1), 1.f);
             }
@@ -8466,21 +8482,25 @@ private:
             const auto here = node(static_cast<int>(i));
             if (const auto tapped = list[i]->tap.getSelectedItemIndex(); tapped > 0)
             {
-                const auto out = here.translated(9.f, 5.f);
-                moved = cord::step(list[i]->tapRope, out, railAt(tapped - 1, out.y), std::nullopt, floor, true)
-                      || moved;
+                const auto out = here.translated(8.f, 6.f);
+                const auto to = railAt(tapped - 1, out.y);
+                // The plug's stiff tail, so the cable arrives at the rail along the way it is pointing rather
+                // than falling into it: the same thing the rack does where a lead meets a knob.
+                moved = cord::step(list[i]->tapRope, out, to, to.translated(-13.f, 0.f), floor, true) || moved;
             }
             if (const auto fed = list[i]->feed.getSelectedItemIndex(); fed > 0)
             {
-                const auto in = here.translated(9.f, -5.f);
-                moved = cord::step(list[i]->feedRope, railAt(fed - 1, in.y), in, std::nullopt, floor, true) || moved;
+                const auto in = here.translated(8.f, -6.f);
+                moved = cord::step(list[i]->feedRope, railAt(fed - 1, in.y), in, in.translated(13.f, 0.f), floor,
+                                   true) || moved;
             }
         }
         if (moved)
             rows.repaint();
     }
 
-    static constexpr int rowHeight = 30, nameWidth = 120, boxWidth = 86;
+    // A little more air than the selectors need, so the cables between two rows have somewhere to hang.
+    static constexpr int rowHeight = 34, nameWidth = 120, boxWidth = 86;
 
     juce::AudioProcessorValueTreeState& state;
     std::vector<int> instances;

@@ -1806,7 +1806,7 @@ void checkPigmentCard()
 // Every card whose face carries a screen has to give that screen a size. A screen that is built and made visible
 // but never laid out is a component of zero by zero: it costs nothing, throws nothing, and draws nothing, so the
 // card simply comes up blank. That is what happened to Pigment, Sonic Cell and Riptide, and nothing caught it.
-void checkCardScreens(int argc, char** argv, int rackSnapshot, int panelSnapshot)
+void checkCardScreens(int argc, char** argv, int rackSnapshot, int panelSnapshot, int pigmentSnapshot)
 {
     const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
     auto& processor = *owner;
@@ -1856,6 +1856,27 @@ void checkCardScreens(int argc, char** argv, int rackSnapshot, int panelSnapshot
     check(find(editor, "effects_inspector") != nullptr, "The Sonic Cell card did not open its panel");
     if (argc > panelSnapshot)
         snapshot(editor, argv[panelSnapshot]);
+    click(editor, "close_controls");
+    dispatch();
+
+    // Pigment's panel carries the photograph at a size you can read. On the card it is the width of a postage
+    // stamp, which tells you a picture is loaded and not which one.
+    click(editor, "pigment_controls");
+    dispatch();
+    check(find(editor, "effects_inspector") != nullptr, "The Pigment card did not open its panel");
+    auto* big = find(editor, "pigment_panel");
+    check(big != nullptr, "Pigment's panel has no photograph on it");
+    check(big->isVisible(), "Pigment's big photograph is not visible");
+    const auto& small = control<juce::Component>(editor, "pigment_screen");
+    check(big->getWidth() > small.getWidth() * 2 && big->getHeight() > small.getHeight(),
+          "Pigment's panel view is no bigger than the stamp on its card: "
+              + std::to_string(big->getWidth()) + "x" + std::to_string(big->getHeight()) + " against "
+              + std::to_string(small.getWidth()) + "x" + std::to_string(small.getHeight()));
+    // Tap and Feed belong to the patch bay, not to a card's own panel.
+    check(find(editor, "pigment_tap") == nullptr && find(editor, "pigment_feed") == nullptr,
+          "Tap and Feed are still on the card's panel");
+    if (argc > pigmentSnapshot)
+        snapshot(editor, argv[pigmentSnapshot]);
 }
 
 void checkPatchBay(int argc, char** argv, int snapshotIndex)
@@ -2345,7 +2366,7 @@ int main(int argc, char** argv)
         checkSpectralCard(argc, argv);
         checkConvolutionCard(argc, argv);
         checkFullRack(argc, argv);
-        checkCardScreens(argc, argv, 34, 35);
+        checkCardScreens(argc, argv, 34, 35, 36);
         checkPatchBay(argc, argv, 33);
         checkPigmentCard();
         checkLogoFlip(argc, argv);
