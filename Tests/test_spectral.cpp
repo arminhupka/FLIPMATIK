@@ -710,6 +710,103 @@ void busPanPlacesTheReturn()
               + std::to_string(middle) + " centred, where constant power wants about 1.41 times");
 }
 
+
+// SONIC CELL does something the moment it is switched on.
+//
+// The card read as doing nothing, and it had two good reasons to. It opened in Motion, one of three modes that
+// are bounded gains on what is already in the sound -- and a bounded gain can emphasise a partial but can never
+// put one where there is none, which is the whole thing the card claims to do. Transport can, and it was there,
+// but its amount opened at nothing, so choosing the mode changed nothing until a second control was found. A new
+// card now opens in Transport with its amount well up.
+//
+// Measured against the same rack with the card switched off: a note sequence in, and what comes out has to be
+// audibly a different sound, not a shade of the same one.
+void sonicCellDoesSomethingOutOfTheBox()
+{
+    constexpr double rate = 48000;
+    // Four notes, each plucked, so the card has events to learn from and something pitched to rebuild.
+    Signal x(static_cast<size_t>(rate * 4.0));
+    const double notes[] { 196.0, 261.6, 329.6, 246.9 };
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        const auto t = static_cast<double>(i) / rate;
+        const auto step = static_cast<size_t>(t / .5) % 4;
+        const auto since = std::fmod(t, .5);
+        const auto envelope = std::exp(-4.0 * since);
+        double value = 0;
+        for (int h = 1; h <= 6; ++h)
+            value += std::sin(2.0 * juce::MathConstants<double>::pi * notes[step] * h * t) / h;
+        x[i] = static_cast<float>(.3 * envelope * value);
+    }
+    auto run = [&](bool on)
+    {
+        std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        setParam(*processor, "cell_active", on ? 1 : 0);
+        return runPlugin(*processor, x);
+    };
+    const auto off = run(false), on = run(true);
+    const auto from = x.size() / 2;
+    double changed = 0, there = 0;
+    for (size_t i = from; i < x.size(); ++i)
+    {
+        check(std::isfinite(on[i]), "SONIC CELL left something that is not a number behind");
+        changed += static_cast<double>(on[i] - off[i]) * (on[i] - off[i]);
+        there += static_cast<double>(off[i]) * off[i];
+    }
+    const auto difference = std::sqrt(changed / juce::jmax(1.0e-18, there));
+    std::cout << "  cell: switched on it changes " << difference * 100.0 << " % of the sound\n";
+    check(difference > .25, "SONIC CELL at its own defaults barely changed the sound: "
+                                + std::to_string(difference * 100.0) + " %");
+
+    // And the card's own report says it is transporting, not merely shaping gains.
+    std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    setParam(*processor, "cell_active", 1);
+    check(getParam(*processor, "cell_mode") >= 2.5f, "A new SONIC CELL does not open in Transport");
+    check(getParam(*processor, "cell_transport") > 20.0f, "A new SONIC CELL opens with nothing to transport");
+}
+
+// Three controls a new card wants somewhere a saved session must not be moved to: Pigment's Follow, SONIC CELL's
+// mode and its Transport amount. A session that never stored one of them was mixed against the value it did not
+// have, so it has to get that value back and not the new default -- a card that opens in a different mode, or a
+// body that starts following the melody, is a different sound in somebody's finished mix.
+void sessionsKeepTheDefaultsTheyWereMixedAgainst()
+{
+    std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    juce::MemoryBlock saved;
+    processor->getStateInformation(saved);
+    auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
+    xml->setAttribute("stateVersion", 22);
+    // Strip the three, as a session saved before they existed would not have them.
+    for (const auto* id : { "pigment_track", "cell_mode", "cell_transport" })
+        for (auto* child : xml->getChildWithTagNameIterator("PARAM"))
+            if (child->getStringAttribute("id") == id)
+                child->setAttribute("id", juce::String("removed_") + id);
+    juce::MemoryBlock old;
+    juce::AudioProcessor::copyXmlToBinary(*xml, old);
+    processor->setStateInformation(old.getData(), static_cast<int>(old.getSize()));
+    check(std::abs(getParam(*processor, "pigment_track")) < .01f,
+          "A session saved before Pigment followed the melody came back following it: "
+              + std::to_string(getParam(*processor, "pigment_track")));
+    check(std::abs(getParam(*processor, "cell_mode") - 1.0f) < .01f,
+          "A session saved before SONIC CELL had Transport came back in it: "
+              + std::to_string(getParam(*processor, "cell_mode")));
+    check(std::abs(getParam(*processor, "cell_transport")) < .01f,
+          "A session saved before SONIC CELL could transport came back transporting: "
+              + std::to_string(getParam(*processor, "cell_transport")));
+
+    // And a session that DID store them keeps what it stored.
+    std::unique_ptr<juce::AudioProcessor> second(createPluginFilter());
+    setParam(*second, "pigment_track", 40);
+    setParam(*second, "cell_mode", 2);
+    setParam(*second, "cell_transport", 80);
+    juce::MemoryBlock kept;
+    second->getStateInformation(kept);
+    std::unique_ptr<juce::AudioProcessor> third(createPluginFilter());
+    third->setStateInformation(kept.getData(), static_cast<int>(kept.getSize()));
+    check(std::abs(getParam(*third, "pigment_track") - 40.0f) < .5f, "A stored Pigment Follow was overwritten");
+    check(std::abs(getParam(*third, "cell_mode") - 2.0f) < .01f, "A stored SONIC CELL mode was overwritten");
+    check(std::abs(getParam(*third, "cell_transport") - 80.0f) < .5f, "A stored Transport amount was overwritten");
+}
 // A bus should carry a card's sound, not a subtraction. Tapping Shifty at Mix 100 % into bus A and listening to
 // the return alone must be the shifted tone.
 void tapCarriesTheCardsWet()
@@ -2825,6 +2922,8 @@ int main(int argc, char** argv)
         dotsAtTheirDefaultsChangeNothing();
         tapCarriesTheCardsWet();
     busPanPlacesTheReturn();
+    sonicCellDoesSomethingOutOfTheBox();
+    sessionsKeepTheDefaultsTheyWereMixedAgainst();
         patchBusCarriesTheWet();
         patchBusFeedFromNothingIsSilent();
         {

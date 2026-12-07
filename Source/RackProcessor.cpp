@@ -714,7 +714,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     // is on by default, and Evolve starts at nothing, so a card just inserted is the mildest version of itself.
     // See docs/superpowers/specs/2026-12-07-sonic-cell-design.md.
     toggle(cellActive, "Sonic Cell Active", false);
-    choice(cellMode, "Sonic Cell Mode", { "Recombine", "Motion", "Evolve", "Transport" }, 1);
+    // A new card opens in Transport, because Transport is the only mode that can put a partial where the input
+    // has none: the other three are bounded gains on what is already there, and a bounded gain can emphasise but
+    // never create, which is why the card read as "doing something, but nothing useful". A session saved before
+    // this keeps whichever mode it stored, and one saved before the mode existed at all is put back to Motion.
+    choice(cellMode, "Sonic Cell Mode", { "Recombine", "Motion", "Evolve", "Transport" }, 3);
     // Mutation and Punch compound: at the old 50 and 65, a card held at an attack was mutating at 17.5% of full,
     // before the band confidences and the smoothing took their own share of it, and the card read as doing almost
     // nothing. 70 is clearly transformative where it matters and still leaves Punch its whole range to stand the
@@ -874,9 +878,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     choice(pigmentEngine, "Pigment Engine", { "Colour", "Material" }, 1);
     number(pigmentExcite, "Pigment Excite", "%", 0, 100, .1f, 60);
     number(pigmentTexture, "Pigment Texture", "%", 0, 100, .1f, 35);
-    // Registered last, so no host-visible parameter index moves. Zero by default: a session that opens in
-    // Transport mode with the control untouched sounds exactly like the corrected gain engine.
-    number(cellTransport, "Sonic Cell Transport", "%", 0, 100, .1f, 0);
+    // Registered last, so no host-visible parameter index moves. A new card opens with it well up, because
+    // Transport at nothing is the gain engine exactly and a mode that does nothing until a second knob is found
+    // is a mode nobody will find. A session saved before it existed is put back to 0, so nothing already mixed
+    // moves under anybody.
+    number(cellTransport, "Sonic Cell Transport", "%", 0, 100, .1f, 65);
     // Pigment's body follows the melody. Full by default: a body that plays one note whatever is fed to it is
     // not what anybody wants from the card, and a session saved before this existed is put back to 0 when its
     // state is restored, so nothing already mixed changes.
@@ -1430,14 +1436,19 @@ private:
                     if (auto engine = migrated.getChildWithProperty("id", copyId(parameterIds[pigmentEngine], copy));
                         engine.isValid())
                         engine.setProperty("value", 0.0f, nullptr);
-            // Racks saved before Pigment's body followed the melody were mixed against a body that played the
-            // picture's own fixed ladder whatever went in. That is a different sound, not a worse version of the
-            // same one, so they reopen with Follow at nothing; a new instance follows the note.
-            if (version <= 22)
+            // Three controls whose defaults a new card wants somewhere a saved session must not be moved to.
+            // A session that never stored one of them was mixed against the value it did not have, so it gets
+            // that value back rather than the new default; a session that stored one keeps what it stored.
+            //
+            //   Pigment Follow: a body that played the picture's own fixed ladder whatever went in.
+            //   Sonic Cell Mode: Motion, the mode the card opened in before Transport existed.
+            //   Sonic Cell Transport: nothing, which is the gain engine exactly.
+            for (const auto& [parameter, before] : std::initializer_list<std::pair<Parameter, float>> {
+                     { pigmentTrack, 0.0f }, { cellMode, 1.0f }, { cellTransport, 0.0f } })
                 for (int copy = 0; copy < rack::cartridgeCopies; ++copy)
-                    if (auto following = migrated.getChildWithProperty("id", copyId(parameterIds[pigmentTrack], copy));
-                        following.isValid())
-                        following.setProperty("value", 0.0f, nullptr);
+                    if (const auto id = copyId(parameterIds[parameter], copy);
+                        !restored.getChildWithProperty("id", id).isValid())
+                        migrated.getChildWithProperty("id", id).setProperty("value", before, nullptr);
             // Racks saved before the Resampler had Bits ran it at full depth; keep them sounding the same.
             for (int copy = 0; copy < rack::cartridgeCopies; ++copy)
                 if (const auto id = copyId(parameterIds[resamplerBits], copy); !restored.getChildWithProperty("id", id).isValid())
