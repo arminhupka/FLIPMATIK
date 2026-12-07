@@ -43,6 +43,51 @@ public:
     }
     static juce::StringArray bandNames() { return { "8", "16", "24" }; }
 
+    // What a carrier is, beyond its waveform.
+    //
+    // A channel vocoder flattens the carrier band by band before the voice shapes it, which is what keeps words
+    // clear -- and which also erases the carrier's own spectrum completely. Nine carriers were flattened to
+    // nothing and then given the same envelope, so all that was left to tell them apart was their fine structure
+    // inside a band: they came out as nine very slightly different versions of one sound. Letting a carrier keep
+    // some of its own spectrum is what makes Glass hollow and Sub bass and Metal clangy, and it costs exactly the
+    // intelligibility the flattening was buying -- which is a trade the carrier itself should make, not the card.
+    struct Character
+    {
+        float flatten;   // 1 flattened to nothing, as all nine were; less lets the carrier's own spectrum through
+        float tilt;      // -1 the voice leans low .. +1 it leans high
+        float response;  // multiplies how long the bands take to let go
+        float drive;     // 0 clean .. 1 dirty on the way out
+        float breath;    // noise mixed into the carrier before the bands see it
+        float trim;      // output trim, so no carrier is conspicuously louder. Held to by a test.
+    };
+
+    static const Character& character(int which)
+    {
+        // The five carriers the card shipped with keep the sound they shipped with: fully flattened and neutral
+        // in every other respect, which is exactly what the code did to all nine.
+        static const std::array<Character, 9> all {{
+            { 1, 0, 1, 0, 0, 1 },                    // Choir
+            { 1, 0, 1, 0, 0, 1 },                    // Robot
+            { 1, 0, 1, 0, 0, 1 },                    // Buzz
+            { 1, 0, 1, 0, 0, 1 },                    // Whisper
+            { 1, 0, 1, 0, 0, 1 },                    // Organ
+            // Glass keeps three quarters of its own spectrum, which is a sine and two odd partials: almost
+            // nothing between them, so the voice comes out hollow and glassy instead of full. Bright, and its
+            // bands let go quickly enough to chime.
+            { .25f, .55f, .7f, 0, 0, 1.23f },        // Glass
+            // Reed breathes. Half its own pulse spectrum, a little air mixed in, dirt on the way out and bands
+            // that hold nearly twice as long, so it slurs between words the way a reed instrument does.
+            { .45f, -.10f, 1.8f, .35f, .12f, .51f },  // Reed
+            // Sub is bass and nothing else: it keeps almost all of its own spectrum, which is a sine an octave
+            // under the root, and leans the voice hard downwards on top of that.
+            { .15f, -.85f, 1.3f, .15f, 0, .58f },    // Sub
+            // Metal keeps its inharmonic ring-modulated spectrum, lets go fast and arrives dirty: struck metal
+            // singing the chord rather than a choir with a metallic tint.
+            { .30f, .30f, .45f, .55f, 0, .44f }       // Metal
+        }};
+        return all[static_cast<size_t>(juce::jlimit(0, carrierNames().size() - 1, which))];
+    }
+
     void prepare(double sampleRate, VocoderControls controls)
     {
         rate = sampleRate;
@@ -53,6 +98,8 @@ public:
         built = {};
         built.bands = -1;
         random.setSeed(0x70c0);
+        lean.fill(1.0f);
+        leanFor = -1;
         sibilant = {};
         attack = static_cast<float>(1.0 - std::exp(-1.0 / (rate * .002)));
         carrierFollow = static_cast<float>(1.0 - std::exp(-1.0 / (rate * .01)));
@@ -72,7 +119,8 @@ public:
     void setTargets(VocoderControls controls)
     {
         carrier = juce::jlimit(0, carrierNames().size() - 1, controls.carrier);
-        release = static_cast<float>(1.0 - std::exp(-1.0 / (rate * juce::jlimit(2.0f, 200.0f, controls.responseMs) * .001)));
+        release = static_cast<float>(1.0 - std::exp(-1.0 / (rate * juce::jlimit(2.0f, 400.0f, controls.responseMs
+                                                                                 * character(carrier).response) * .001)));
         formant.setTargetValue(juce::jlimit(-12.0f, 12.0f, controls.formant));
         sibilance.setTargetValue(controls.sibilance);
         mix.setTargetValue(controls.mix);
@@ -87,13 +135,19 @@ public:
         }
         if (formant.getTargetValue() != shiftedFor)
             moveFormants(formant.getTargetValue());
+        if (leanFor != carrier)
+            leanBands();
     }
 
     void process(std::array<float, 2>& frame, int channelCount, float wet)
     {
         formant.getNextValue();
         const auto input = channelCount > 1 ? .5f * (frame[0] + frame[1]) : frame[0];
-        const auto carriers = carrierFrame();
+        const auto& voicing = character(carrier);
+        auto carriers = carrierFrame();
+        if (voicing.breath > 0)
+            for (auto& value : carriers)
+                value += (random.nextFloat() * 2.0f - 1.0f) * voicing.breath;
 
         std::array<float, 2> voice {};
         for (int b = 0; b < bandCount; ++b)
@@ -105,15 +159,21 @@ public:
             auto& level = modulatorLevels[band];
             const auto rectified = std::abs(analysed);
             level += (rectified > level ? attack : release) * (rectified - level);
+            const auto weight = level * lean[band];
 
             for (size_t c = 0; c < 2; ++c)
             {
-                // The carrier in this band, flattened to unit level, then given the input's level.
+                // The carrier in this band, flattened as far as this carrier asks to be, then given the input's
+                // level. Dividing by the band's own level all the way is what used to make every carrier the
+                // same; dividing part of the way leaves the carrier's own spectrum in the sound. Interpolating
+                // the divisor towards one rather than taking a power of it keeps it cheap and, where the carrier
+                // has nothing in a band, keeps it from dividing by nearly nothing.
                 const auto shaped = static_cast<float>(filter.synthesis[c][1].process(
                     filter.synthesis[c][0].process(carriers[c], synthesis[band]), synthesis[band]));
                 auto& carrierLevel = carrierLevels[band][c];
                 carrierLevel += carrierFollow * (std::abs(shaped) - carrierLevel);
-                voice[c] += shaped / std::max(carrierLevel, 1.0e-3f) * level;
+                const auto divisor = std::max(.02f, 1.0f + voicing.flatten * (std::max(carrierLevel, 1.0e-3f) - 1.0f));
+                voice[c] += shaped / divisor * weight;
             }
         }
 
@@ -126,7 +186,9 @@ public:
         for (int channel = 0; channel < channelCount; ++channel)
         {
             const auto index = static_cast<size_t>(channel);
-            auto sung = std::tanh(.9f * (channelCount > 1 ? voice[index] : .5f * (voice[0] + voice[1])) + hiss);
+            auto sung = std::tanh((.9f + 3.5f * voicing.drive)
+                                      * (channelCount > 1 ? voice[index] : .5f * (voice[0] + voice[1])) + hiss)
+                      * voicing.trim;
             if (!std::isfinite(sung))
                 sung = 0;
             frame[index] = std::lerp(frame[index], std::lerp(frame[index], sung, amount), wet);
@@ -188,10 +250,24 @@ private:
             centres[static_cast<size_t>(b)] = low * std::pow(ratio, b);
             analysis[static_cast<size_t>(b)] = bandPass(centres[static_cast<size_t>(b)], q, rate);
         }
+        leanBands();
         filters = {};
         modulatorLevels = {};
         carrierLevels = {};
         moveFormants(formant.getTargetValue());
+    }
+
+    // Which end of the voice a carrier leans on: nine decibels either way across the bank, which is a tilt a
+    // listener hears as the carrier's own weight rather than as an equaliser somebody left on.
+    void leanBands()
+    {
+        const auto tilt = character(carrier).tilt;
+        for (int b = 0; b < bandCount; ++b)
+        {
+            const auto u = bandCount > 1 ? static_cast<float>(b) / static_cast<float>(bandCount - 1) : .5f;
+            lean[static_cast<size_t>(b)] = std::exp2(tilt * (2.0f * u - 1.0f) * 1.5f);
+        }
+        leanFor = carrier;
     }
 
     // Formant moves the bands the carrier is shaped in, so the voice's resonances sit higher or lower.
@@ -376,6 +452,8 @@ private:
     LoudnessMatch match;
     std::array<std::atomic<float>, maxBands> shown {};
     std::atomic<int> shownBands { 16 };
+    std::array<float, maxBands> lean {};
+    int leanFor = -1;
     int meterCountdown = 0;
 };
 }
