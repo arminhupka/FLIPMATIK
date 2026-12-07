@@ -192,6 +192,21 @@ constexpr std::array<const char*, modTargetCount> modulationKnobs {
     // SONIC CELL's transport amount, last in ModTarget and so last here.
     "cell_transport" };
 
+// modulationKnobs is sized by modTargetCount, so a target appended to ModTarget without a name appended here
+// still compiles: a short initialiser list is legal and value-initialises the rest, leaving a null const char*
+// behind the new target. That is a crash waiting on whoever next opens the modulation panel, and nothing says a
+// word about it at build time. This makes it say one.
+constexpr bool everyModTargetIsNamed()
+{
+    for (const auto* name : modulationKnobs)
+        if (name == nullptr)
+            return false;
+    return true;
+}
+static_assert(everyModTargetIsNamed(),
+              "A ModTarget was appended without its name in modulationKnobs. Append the parameter id as the last "
+              "element, matching the new target's place at the end of the enum.");
+
 // The modulation sources in the order of their jacks: parameter prefix and cable colour.
 constexpr std::array<const char*, 9> sourcePrefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_",
                                                      "shape_", "shape2_" };
