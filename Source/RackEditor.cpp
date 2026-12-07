@@ -8280,6 +8280,15 @@ public:
                                                         modules.size(), patchBusColour(bus), false);
             addAndMakeVisible(*tile);
             returns.push_back(std::move(tile));
+            // Where that bus lands in the stereo field. A bus carries the wet of every card that taps it, so it
+            // is a mix of its own and wants placing like one.
+            if (auto* panning = state.getParameter(bus == 0 ? "bus_a_pan" : "bus_b_pan"))
+            {
+                auto knob = std::make_unique<ParameterTile>(state, *panning, bus == 0 ? "A Pan" : "B Pan",
+                                                            modules.size(), patchBusColour(bus), false);
+                addAndMakeVisible(*knob);
+                pans.push_back(std::move(knob));
+            }
         }
         rows.setPaintingIsUnclipped(false);
         rows.onPaint = [this](juce::Graphics& g) { paintRows(g); };
@@ -8305,16 +8314,13 @@ public:
         // what left this panel confusing; one concrete chain anybody can picture is what it needed.
         g.setFont(readoutFont(10.f));
         const auto note = noteArea.toNearestInt();
-        const auto third = note.getHeight() / 3;
-        g.setColour(juce::Colour(0xff8fa3ad));
-        g.drawText("Say the rack holds a Delay, then a Distortion, then a Clutch.", note.withHeight(third),
-                   juce::Justification::centred);
+        const auto half = note.getHeight() / 2;
         g.setColour(juce::Colour(0xffc4d4dc));
-        g.drawText("Delay TAP to A, Distortion FEED from A: only the repeats get distorted.",
-                   note.withHeight(third).translated(0, third), juce::Justification::centred);
+        g.drawText("TAP sends a card's wet to a bus. FEED takes a card's input from one.",
+                   note.withHeight(half), juce::Justification::centred);
         g.setColour(juce::Colour(0xff8fa3ad));
-        g.drawText("The Clutch is left on Main, so it still hears everything and compresses it.",
-                   note.withHeight(third).translated(0, 2 * third), juce::Justification::centred);
+        g.drawText("A card left on Main hears the card above it, as it always did.",
+                   note.withHeight(half).translated(0, half), juce::Justification::centred);
         // The column captions sit over the scroll view.
         g.setFont(readoutFont(10.5f));
         g.setColour(juce::Colour(0xffb9c8d0));
@@ -8370,7 +8376,7 @@ public:
         auto area = getLocalBounds().reduced(14, 12);
         close.setBounds(area.removeFromTop(0).withSize(18, 18).withX(getWidth() - 32).withY(12));
         headerArea = area.removeFromTop(26).toFloat();
-        noteArea = area.removeFromTop(40).toFloat();
+        noteArea = area.removeFromTop(30).toFloat();
         captionArea = area.removeFromTop(18).toFloat();
         auto footer = area.removeFromBottom(74);
         // The list stops short of the footer: the band left over is the lane the two Return cables run along
@@ -8384,9 +8390,14 @@ public:
             list[i]->tap.setBounds(x, top + 4, boxWidth, rowHeight - 10);
             list[i]->feed.setBounds(x + boxWidth + 10, top + 4, boxWidth, rowHeight - 10);
         }
-        const auto slot = footer.getWidth() / juce::jmax<int>(1, static_cast<int>(returns.size()));
+        const auto tiles = static_cast<int>(returns.size() + pans.size());
+        const auto slot = footer.getWidth() / juce::jmax(1, tiles);
         for (size_t i = 0; i < returns.size(); ++i)
-            returns[i]->setBounds(footer.removeFromLeft(slot).reduced(6, 2));
+        {
+            returns[i]->setBounds(footer.removeFromLeft(slot).reduced(4, 2));
+            if (i < pans.size())
+                pans[i]->setBounds(footer.removeFromLeft(slot).reduced(4, 2));
+        }
     }
 
 private:
@@ -8650,7 +8661,7 @@ private:
     juce::AudioProcessorValueTreeState& state;
     std::vector<int> instances;
     std::vector<std::unique_ptr<Row>> list;
-    std::vector<std::unique_ptr<ParameterTile>> returns;
+    std::vector<std::unique_ptr<ParameterTile>> returns, pans;
     juce::Viewport view;
     Rows rows;
     juce::Rectangle<float> headerArea, noteArea, captionArea;
@@ -10152,7 +10163,7 @@ public:
             const auto over = rackArea().withBottom(tray.getBottom());
             // Wide enough for the routing diagram beside the two selectors: the diagram is the panel's answer to
             // "where does the sound go", so it gets room rather than the leftovers.
-            patchBay->setBounds(over.withSizeKeepingCentre(juce::jmin(560, over.getWidth() - 20),
+            patchBay->setBounds(over.withSizeKeepingCentre(juce::jmin(640, over.getWidth() - 20),
                                                            juce::jmin(470, over.getHeight() - 10)));
             patchBay->toFront(false);
         }

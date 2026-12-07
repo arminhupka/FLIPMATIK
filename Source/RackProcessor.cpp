@@ -114,6 +114,8 @@ enum Parameter
     pigmentEngine, pigmentExcite, pigmentTexture,
     // SONIC CELL's transport engine. Appended after those, for the same reason they were appended after the dots.
     cellTransport,
+    // Where each bus comes back in the stereo field. Appended after it, like everything else.
+    busAPan, busBPan,
     parameterCount
 };
 
@@ -193,7 +195,8 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "slurry_dry_dot", "slurry_wet_dot", "compressor_dry_dot", "compressor_wet_dot", "pigment_dry_dot", "pigment_wet_dot",
     "cell_dry_dot", "cell_wet_dot", "riptide_dry_dot", "riptide_wet_dot",
     "pigment_engine", "pigment_excite", "pigment_texture",
-    "cell_transport"
+    "cell_transport",
+    "bus_a_pan", "bus_b_pan"
 };
 
 enum Module
@@ -826,6 +829,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     // Registered last, so no host-visible parameter index moves. Zero by default: a session that opens in
     // Transport mode with the control untouched sounds exactly like the corrected gain engine.
     number(cellTransport, "Sonic Cell Transport", "%", 0, 100, .1f, 0);
+    // A bus carries the wet of every card that taps it, so where it lands in the stereo field is a mix decision
+    // of its own: centre is unity, either extreme is that side alone, constant power in between.
+    number(busAPan, "Bus A Pan", "", -100, 100, 1, 0);
+    number(busBPan, "Bus B Pan", "", -100, 100, 1, 0);
 
     for (auto& parameter : extraCopies)
         layout.add(std::move(parameter));
@@ -922,7 +929,10 @@ public:
         }
         rack::initialise(mix, sampleRate, percent(globalMix));
         for (size_t b = 0; b < rack::busCount; ++b)
+        {
             rack::initialise(busReturn[b], sampleRate, percent(b == 0 ? busAReturn : busBReturn), .02);
+            rack::initialise(busPan[b], sampleRate, percent(b == 0 ? busAPan : busBPan), .02);
+        }
         // Bypass crossfades to the dry path in about 20 ms; it never touches the transport, so the tape does not slow.
         rack::initialise(bypass, sampleRate, value(globalBypass) > .5f ? 1.0f : 0.0f, .02);
         transport.prepare(sampleRate, channels);
@@ -1050,7 +1060,10 @@ public:
             }
         }
         for (size_t b = 0; b < rack::busCount; ++b)
+        {
             busReturn[b].setTargetValue(percent(b == 0 ? busAReturn : busBReturn));
+            busPan[b].setTargetValue(juce::jlimit(-1.0f, 1.0f, percent(b == 0 ? busAPan : busBPan)));
+        }
         displayTempo.store(static_cast<float>(banks[0].delayEffect.currentTempo()), std::memory_order_relaxed);
         globals.setTargets(globalControls());
         mix.setTargetValue(percent(globalMix));
@@ -1245,7 +1258,7 @@ public:
     void getStateInformation(juce::MemoryBlock& output) override
     {
         auto updated = state.copyState();
-        updated.setProperty("stateVersion", 21, nullptr);
+        updated.setProperty("stateVersion", 22, nullptr);
         if (const auto [order, custom] = layout.load(); custom)
             updated.setProperty("cartridges", cartridgeList(order), nullptr);
         updated.setProperty("shapeCurve", shapeCurve(0).toText(), nullptr);
@@ -1324,7 +1337,7 @@ private:
         {
             const auto restored = juce::ValueTree::fromXml(*xml);
             const auto version = static_cast<int>(restored.getProperty("stateVersion", 1));
-            if (version < 1 || version > 21)
+            if (version < 1 || version > 22)
                 return false;
 
             rackGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -1995,17 +2008,26 @@ private:
             for (size_t b = 0; b < rack::busCount; ++b)
             {
                 const auto level = busReturn[b].getNextValue();
+                const auto pan = busPan[b].getNextValue();
                 if (level <= .0001f)
                     continue;
+                // Constant power, so a bus swept across the field keeps its weight: centre is unity on both
+                // sides rather than the -3 dB a linear law would leave in the middle.
+                const auto angle = (pan * .5f + .5f) * 1.5707963f;
+                const auto left = std::cos(angle) * 1.4142136f, right = std::sin(angle) * 1.4142136f;
                 for (int c = 0; c < channelCount; ++c)
                 {
                     const auto cs = static_cast<size_t>(c);
-                    main[cs] += buses[b][cs] * level;
+                    const auto side = channelCount > 1 ? (c == 0 ? left : right) : 1.0f;
+                    main[cs] += buses[b][cs] * level * side;
                 }
             }
         else
-            for (auto& smoothed : busReturn)
-                smoothed.getNextValue();
+            for (size_t b = 0; b < rack::busCount; ++b)
+            {
+                busReturn[b].getNextValue();
+                busPan[b].getNextValue();
+            }
     }
 
     float value(Parameter parameter, int layer = 0) const
@@ -2463,7 +2485,7 @@ private:
     juce::AudioProcessorValueTreeState state;
     juce::ValueTree defaultState;
     std::atomic<int> machinesQuiet { 0 };
-    std::array<juce::SmoothedValue<float>, rack::busCount> busReturn;
+    std::array<juce::SmoothedValue<float>, rack::busCount> busReturn, busPan;
     // The SHAPE curve: edited on the message thread (and by state loading), published to the audio thread baked.
     std::array<rack::ShapeTableExchange, 2> shapeExchange;
     std::array<rack::ShapeCurve, 2> shapeModel;
