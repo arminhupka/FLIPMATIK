@@ -1018,6 +1018,38 @@ Signal partialEvents(int count, double base, const std::vector<double>& ratios, 
     return y;
 }
 
+// What the mode costs. Transport runs a phase vocoder on every frame of both channels, which is real work, and a
+// rack can hold several of these cards at once -- so the figure belongs in the suite rather than in a guess.
+void cellTransportCost()
+{
+    constexpr double rate = 48000;
+    const auto x = noise(static_cast<size_t>(rate * 4), .3f, 77);
+    auto run = [&](int mode, float transport)
+    {
+        rack::SonicCellControls controls;
+        controls.mode = mode;
+        controls.mutation = 1;
+        controls.transport = transport;
+        rack::SonicCell cell;
+        cell.setPresent(true, true);
+        cell.prepare(rate, controls);
+        cell.setTargets(controls);
+        const auto began = std::chrono::steady_clock::now();
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            std::array<float, 2> frame { x[i], x[i] };
+            cell.process(frame, 2, 1.0f);
+        }
+        const auto took = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+        return (x.size() / rate) / took; // times realtime
+    };
+    const auto gain = run(static_cast<int>(rack::SonicCellMode::motion), 0.0f);
+    const auto moved = run(static_cast<int>(rack::SonicCellMode::transport), 1.0f);
+    std::cout << "  transport: gain engine " << gain << "x realtime, transport " << moved << "x realtime\n";
+    check(moved > 20.0, "Transport is too expensive to put several of in a rack: only "
+                            + std::to_string(moved) + " times realtime");
+}
+
 // Isolation: Transport mode with the control down and Mutation at zero must reconstruct the input, because every
 // ratio is one and a phase vocoder at a ratio of one is the identity. If this does not hold nothing above it can.
 void cellTransportVocoderIsTransparent()
@@ -2667,6 +2699,7 @@ int main(int argc, char** argv)
         cellMutationFadesRatherThanSnaps();
         cellDoesNotCatchUpOnABacklog();
         cellTransportVocoderIsTransparent();
+        cellTransportCost();
         cellTransportPutsEnergyWhereThereWasNone();
         cellTransportLeavesTheNoteAlone();
         cellTransportZeroIsTheBaseline();
