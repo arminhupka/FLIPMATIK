@@ -4,18 +4,50 @@ project(FLIPMATIK VERSION 0.8.4 LANGUAGES C CXX)
 set(JUCE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/JUCE" CACHE PATH "Local JUCE checkout")
 add_subdirectory("${JUCE_SOURCE_DIR}" juce)
 
+# A build that is not the shipping one must never be called plain "FLIPMATIK": installed beside the real plug-in it
+# would be indistinguishable in the host's list, and the host would hand it the shipping plug-in's cached scan and
+# its saved sessions. Setting a suffix renames the product, the bundle id and the four-character code the host keys
+# its cache on, so a test build is its own plug-in:
+#
+#     cmake -B build-lab -DFLIPMATIK_BUILD_SUFFIX=LAB
+#
+# The licence and the preset library are deliberately NOT suffixed: they key off kProductName in
+# Source/licensing/LicenseConfig.h, which stays "FLIPMATIK", so a test build sees the activation and the presets
+# that are already on the machine.
+set(FLIPMATIK_BUILD_SUFFIX "" CACHE STRING
+    "Marks a build as not the shipping one: suffixes the product name, bundle id and plug-in code.")
+set(flipmatik_product "FLIPMATIK")
+set(flipmatik_bundle "com.producersources.flipmatik")
+set(flipmatik_code "Tpm2")
+if(FLIPMATIK_BUILD_SUFFIX)
+    string(TOUPPER "${FLIPMATIK_BUILD_SUFFIX}" flipmatik_suffix)
+    string(REGEX REPLACE "[^A-Za-z0-9]" "" flipmatik_suffix "${flipmatik_suffix}")
+    if(flipmatik_suffix STREQUAL "")
+        message(FATAL_ERROR "FLIPMATIK_BUILD_SUFFIX needs at least one letter or digit.")
+    endif()
+    string(TOLOWER "${flipmatik_suffix}" flipmatik_suffix_lower)
+    set(flipmatik_product "FLIPMATIK ${flipmatik_suffix}")
+    set(flipmatik_bundle "com.producersources.flipmatik${flipmatik_suffix_lower}")
+    # Exactly four characters, as JUCE requires, and distinct from Tpm2 for any suffix.
+    string(SUBSTRING "${flipmatik_suffix_lower}xxx" 0 3 flipmatik_code_tail)
+    set(flipmatik_code "T${flipmatik_code_tail}")
+    message(STATUS "flipmatik: test build \"${flipmatik_product}\" (${flipmatik_bundle}, code ${flipmatik_code})")
+else()
+    message(STATUS "flipmatik: shipping identity \"FLIPMATIK\" (code Tpm2)")
+endif()
+
 juce_add_plugin(FLIPMATIK
     COMPANY_NAME "Producersources"
-    BUNDLE_ID "com.producersources.flipmatik"
-    PRODUCT_NAME "FLIPMATIK"
+    BUNDLE_ID "${flipmatik_bundle}"
+    PRODUCT_NAME "${flipmatik_product}"
     PLUGIN_MANUFACTURER_CODE Tprj
-    PLUGIN_CODE Tpm2
+    PLUGIN_CODE "${flipmatik_code}"
     VST3_CATEGORIES Fx Modulation
     NEEDS_MIDI_INPUT TRUE
     FORMATS VST3 Standalone
     COPY_PLUGIN_AFTER_BUILD FALSE)
 
-set_target_properties(FLIPMATIK_Standalone PROPERTIES OUTPUT_NAME "FLIPMATIK")
+set_target_properties(FLIPMATIK_Standalone PROPERTIES OUTPUT_NAME "${flipmatik_product}")
 set(flipmatik_font_licenses
     "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Fonts/Fontshare-FFL.txt"
     "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Fonts/AzeretMono-OFL.txt")
