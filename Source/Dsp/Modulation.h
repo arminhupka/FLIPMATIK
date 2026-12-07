@@ -73,6 +73,8 @@ enum ModTarget
     // SONIC CELL's transport amount. Appended last for the same reason everything above it was: a saved cable
     // stores the target's index, so a target inserted anywhere but the end re-points somebody's finished patch.
     cellTransportTarget,
+    // How far Pigment's body is tuned to the note playing. Last, for the same reason.
+    pigmentTrackTarget,
     modTargetCount
 };
 // A card's two dots, by module index. The pairs sit together at the end of ModTarget in Module order.
@@ -498,6 +500,7 @@ private:
         names.add("Pigment Excite");
         names.add("Pigment Texture");
         names.add("Sonic Cell Transport");
+        names.add("Pigment Follow");
         // One name per target, or a cable lands on the wrong knob. The editor's own test walks every target and
         // checks each name against the parameter it is meant to drive; this catches the count on the spot.
         jassert(names.size() == static_cast<int>(modTargetCount));

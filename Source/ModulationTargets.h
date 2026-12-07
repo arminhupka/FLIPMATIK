@@ -50,7 +50,9 @@ inline constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "cell_dry_dot", "cell_wet_dot", "riptide_dry_dot", "riptide_wet_dot",
     "pigment_excite", "pigment_texture",
     // SONIC CELL's transport amount, last in ModTarget and so last here.
-    "cell_transport" };
+    "cell_transport",
+    // Pigment's Follow, last in ModTarget and so last here.
+    "pigment_track" };
 
 
 // modulationKnobs is sized by modTargetCount, so a target appended to ModTarget without a name appended here

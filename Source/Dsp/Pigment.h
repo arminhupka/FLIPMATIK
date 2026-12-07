@@ -461,6 +461,143 @@ private:
     std::atomic<unsigned> generation { 0 };
 };
 
+// A monophonic pitch follower, cheap enough to run beside the resonators it tunes.
+//
+// Pigment's Material body was a ladder of fixed frequencies: the picture chose them and the input only struck
+// them, so whatever melody went in, the same notes came out. To sing the melody the body has to be tuned to it,
+// which means knowing what note is playing.
+//
+// The signal is lowpassed and decimated to a sixteenth of the sample rate -- a one-pole at 1.2 kHz and then the
+// mean of sixteen samples, whose nulls land exactly on the multiples of the decimated rate, so the decimation is
+// anti-aliased for nothing. Over the last fifty milliseconds it runs YIN's cumulative mean normalised difference,
+// which is an autocorrelation written so that twice the period reads as a worse match rather than an equally good
+// one, and takes the FIRST lag that matches well: the first is the fundamental and a later one is a multiple of
+// it. Anything that is not a note -- a drum, noise, a chord -- matches nothing well, so it reports no pitch and
+// the body keeps the picture's own ladder, which is the right answer for percussion.
+struct PitchFollower
+{
+    static constexpr int decimation = 16;
+    static constexpr int window = 150;      // samples of the decimated signal: about 50 ms at 3 kHz
+    static constexpr int shortestLag = 4;   // the highest note it will report
+    static constexpr int longestLag = 75;   // the lowest
+    static constexpr int capacity = window + longestLag;
+    static constexpr int hop = 48;          // a fresh reading every sixteen milliseconds
+    static constexpr double threshold = .16;
+
+    void prepare(double rate)
+    {
+        decimatedRate = juce::jmax(1.0, rate) / decimation;
+        history.fill(0.0f);
+        write = 0;
+        filled = 0;
+        sinceHop = 0;
+        lowpass = 0;
+        boxcar = 0;
+        inBox = 0;
+        hertz = 0;
+        strength = 0;
+        pole = static_cast<float>(1.0 - std::exp(-juce::MathConstants<double>::twoPi * 1200.0 / juce::jmax(1.0, rate)));
+    }
+
+    // One input sample in. Costs three operations; the search itself runs once every `hop` decimated samples.
+    void push(float x)
+    {
+        lowpass += (x - lowpass) * pole;
+        boxcar += lowpass;
+        if (++inBox < decimation)
+            return;
+        history[static_cast<size_t>(write)] = boxcar / static_cast<float>(decimation);
+        boxcar = 0;
+        inBox = 0;
+        write = (write + 1) % capacity;
+        if (filled < capacity)
+            ++filled;
+        if (++sinceHop < hop)
+            return;
+        sinceHop = 0;
+        if (filled >= capacity)
+            estimate();
+    }
+
+    // The note playing, in hertz, and how sure of it the follower is (0 to 1). A reading is held through the gaps
+    // between notes and fades rather than dropping out, so the body glides between notes instead of snapping back
+    // to the picture's ladder in every pause.
+    float pitch() const { return hertz; }
+    float confidence() const { return strength; }
+
+private:
+    // The i-th oldest sample held. `write` is where the next one goes, which is also the oldest one there is.
+    float at(int i) const { return history[static_cast<size_t>((write + i) % capacity)]; }
+
+    void estimate()
+    {
+        double energy = 0;
+        for (int j = 0; j < window; ++j)
+            energy += static_cast<double>(at(j)) * at(j);
+        if (energy < 1.0e-8 * window)
+        {
+            // Silence says nothing about the note. Let the last reading fade instead of reporting a wrong one.
+            strength *= .5f;
+            return;
+        }
+
+        std::array<double, longestLag + 1> raw {}, normalised {};
+        double running = 0;
+        for (int lag = 1; lag <= longestLag; ++lag)
+        {
+            double total = 0;
+            for (int j = 0; j < window; ++j)
+            {
+                const auto difference = static_cast<double>(at(j)) - static_cast<double>(at(j + lag));
+                total += difference * difference;
+            }
+            raw[static_cast<size_t>(lag)] = total;
+            running += total;
+            normalised[static_cast<size_t>(lag)] = total * static_cast<double>(lag) / juce::jmax(1.0e-18, running);
+        }
+
+        // The first lag that matches well, carried forward to the bottom of its own dip. Taking the global
+        // minimum instead is what makes a tracker jump an octave down on a strong second harmonic.
+        auto chosen = -1;
+        for (int lag = shortestLag; lag <= longestLag; ++lag)
+            if (normalised[static_cast<size_t>(lag)] < threshold)
+            {
+                chosen = lag;
+                while (chosen + 1 <= longestLag
+                       && normalised[static_cast<size_t>(chosen + 1)] < normalised[static_cast<size_t>(chosen)])
+                    ++chosen;
+                break;
+            }
+        if (chosen < 0)
+        {
+            // Nothing in it was periodic: a drum, a chord, noise. Let go of the last note rather than hold it.
+            strength *= .6f;
+            return;
+        }
+
+        // Sub-sample period, from a parabola through the raw difference at the chosen lag and its neighbours.
+        auto period = static_cast<double>(chosen);
+        if (chosen > 1 && chosen < longestLag)
+        {
+            const auto a = raw[static_cast<size_t>(chosen - 1)], b = raw[static_cast<size_t>(chosen)],
+                       c = raw[static_cast<size_t>(chosen + 1)];
+            if (const auto curve = a + c - 2.0 * b; curve > 0)
+                period += juce::jlimit(-.5, .5, .5 * (a - c) / curve);
+        }
+        const auto reading = static_cast<float>(decimatedRate / juce::jmax(1.0, period));
+        const auto sure = static_cast<float>(juce::jlimit(0.0, 1.0, 1.0 - normalised[static_cast<size_t>(chosen)]));
+        // A note arrives at once and a wrong reading should not: the pitch jumps to a confident reading and the
+        // confidence itself rises over a few readings, so one stray frame cannot retune the whole body.
+        hertz = hertz > 20.0f && std::abs(std::log2(reading / hertz)) < .08f ? hertz + (reading - hertz) * .4f : reading;
+        strength += (sure - strength) * .5f;
+    }
+
+    std::array<float, capacity> history {};
+    double decimatedRate = 3000;
+    float lowpass = 0, boxcar = 0, pole = .1f, hertz = 0, strength = 0;
+    int write = 0, filled = 0, sinceHop = 0, inBox = 0;
+};
+
 struct PigmentControls
 {
     float depth = 1;       // 0 to 1; how far the bands are shaped by the picture rather than left flat
@@ -474,6 +611,8 @@ struct PigmentControls
     int engine = 0;        // 0 Colour (the twelve-band bank), 1 Material (the picture as a struck body)
     float excite = .6f;    // 0 to 1; Material only. 0 the input pours through the body, 1 only its transients strike it
     float texture = .35f;  // 0 to 1; Material only. How much of the picture's grain comes through as breath and noise
+    float track = 1;       // 0 to 1; Material only. How far the body is tuned to the note playing instead of to
+                           // the picture's own fixed ladder. See PitchFollower.
 };
 
 // What the card's screen shows: the level each band is ringing at right now and where the scan has reached.
@@ -507,6 +646,8 @@ public:
         initialise(mix, rate, controls.mix, .02);
         initialise(excite, rate, controls.excite, .05);
         initialise(texture, rate, controls.texture, .05);
+        initialise(track, rate, controls.track, .05);
+        follower.prepare(rate);
         for (auto& smoothed : bandGain)
             initialise(smoothed, rate, 0.0f, .03);
         phase = 0;
@@ -540,7 +681,7 @@ public:
 
         setTargets(controls);
         tune();
-        shapeBody(controls.depth, controls.scanAmount, controls.focus, controls.tilt);
+        shapeBody(controls.depth, controls.scanAmount, controls.focus, controls.tilt, controls.track);
     }
 
     void beginBlock(PigmentControls controls, const PigmentDnaExchange& exchange, const juce::AudioPlayHead* playHead)
@@ -568,6 +709,7 @@ public:
         mix.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.mix));
         excite.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.excite));
         texture.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.texture));
+        track.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.track));
         division = juce::jlimit(0, 25, controls.division);
         resonance = juce::jlimit(0.0f, 1.0f, controls.resonance);
         // Both engines keep state that rings on after its input has stopped, so a card handed the other engine
@@ -596,6 +738,11 @@ public:
         // Advanced whichever engine is running, so a card switched mid-note does not start from a stale value.
         const auto exciting = excite.getNextValue();
         const auto texturing = texture.getNextValue();
+        const auto following = track.getNextValue();
+        // The follower listens to the card's input, not to what the card made of it, or the body would be tuned
+        // to its own ring. Only the Material engine uses it, so Colour pays nothing for it.
+        if (engine == 1 && following > .001f)
+            follower.push(channelCount > 1 ? .5f * (samples[0] + samples[1]) : samples[0]);
 
         // The window moves far more slowly than the audio, so its twelve exponentials are worked out once every
         // `windowStep` samples and the band levels glide between them. Full rate here would cost twelve exp() a
@@ -604,7 +751,7 @@ public:
         {
             countdown = windowStep;
             if (engine == 1)
-                shapeBody(shaping, sweeping, sharpness, shift);
+                shapeBody(shaping, sweeping, sharpness, shift, following);
             else
                 aim(shaping, sweeping, sharpness, shift);
         }
@@ -806,8 +953,18 @@ private:
     // Worked out once every `windowStep` samples, like the Colour window: thirty-two exponentials and sixty-four
     // trigonometric calls a sample would cost more than the resonators themselves, for a tuning that follows a
     // scan slow enough to be counted in bars.
-    void shapeBody(float shaping, float sweeping, float sharpness, float shift)
+    void shapeBody(float shaping, float sweeping, float sharpness, float shift, float following)
     {
+        // How far the body is actually tuned to the note playing. Follow is the knob; the follower's confidence
+        // only decides whether there is a note to follow at all, and it decides it as a gate rather than as a
+        // fraction. Using the confidence as a fraction left the modes part-way between the note and the picture's
+        // ladder, which at a very sure 0.97 is still half a semitone flat -- audibly out of tune, for no reason
+        // anybody could hear a purpose in. Either there is a note, and the body plays it, or there is not, and
+        // the picture's own ladder stands, as it should for a drum.
+        const auto note = follower.pitch();
+        const auto sure = juce::jlimit(0.0f, 1.0f, (follower.confidence() - .45f) / .3f);
+        const auto gate = sure * sure * (3.0f - 2.0f * sure);
+        const auto tuned = note > 20.0f ? juce::jlimit(0.0f, 1.0f, following) * gate : 0.0f;
         const auto x = juce::jlimit(0.0, .9999, phase) * materialColumns;
         const auto at = static_cast<int>(x);
         const auto next = (at + 1) % materialColumns;
@@ -834,10 +991,20 @@ private:
 
             // Hue is a bounded detune, never a free pitch. A sixth of an octave either way is enough for a
             // photograph to sound like a struck object rather than a row of equal-tempered notes, and little
-            // enough that the body stays in tune with the music around it.
-            const auto hertz = juce::jlimit(20.0, sampleRate * .45,
-                                            static_cast<double>(materialHertz(m))
-                                                * std::exp2(static_cast<double>(hue - .5f) * detuneOctaves));
+            // enough that the body stays in tune with the music around it. A body tuned to the note playing gets
+            // a fifth of that: enough inharmonicity to sound struck rather than synthesised, and little enough
+            // that it is still plainly the same note.
+            const auto spread = detuneOctaves * (1.0f - .8f * tuned);
+            const auto ladder = static_cast<double>(materialHertz(m)) * std::exp2(static_cast<double>(hue - .5f) * spread);
+            // Tuned to the note, the modes are its harmonics: the picture still decides which of them ring, how
+            // long for and how rough they are, but the pitch is the melody's. Interpolated in log frequency, so
+            // Follow at nothing is the picture's ladder exactly and nothing in between jumps.
+            const auto harmonic = static_cast<double>(note) * static_cast<double>(m + 1);
+            const auto wanted = tuned > 0 ? std::exp2(std::lerp(std::log2(juce::jmax(20.0, ladder)),
+                                                                std::log2(juce::jmax(20.0, harmonic)),
+                                                                static_cast<double>(tuned)))
+                                          : ladder;
+            const auto hertz = juce::jlimit(20.0, sampleRate * .45, wanted);
             const auto ring = juce::jmax(.004f, seconds * (.35f + .65f * colour));
             const auto decay = juce::jlimit(0.0f, .99995f,
                                             std::exp(static_cast<float>(-6.907755 / (ring * sampleRate))));
@@ -958,13 +1125,28 @@ private:
         const auto centre = juce::jlimit(-2.0f, static_cast<float>(pigmentBands) + 1.0f,
                                          scanValue() * (pigmentBands - 1) + shift * (pigmentBands - 1) * .5f);
         const auto width = 1.1f + 9.0f * (1.0f - sharpness);
+        // Depth sharpens the picture's profile as well as fading it in. A hue histogram is scaled so its loudest
+        // bin is 1, and most photographs spread their colour over most of the twelve bins, so the raw profile is
+        // nearly flat and the card was a nearly flat filter bank: it did, audibly, almost nothing. Raising the
+        // profile to a power pulls the picture's own colours clear of the rest, so Depth at the top means "only
+        // what this photograph is made of rings" rather than "a slight tint".
+        const auto sharpen = 1.0f + 3.0f * shaping;
+        auto profiled = 0.0f;
         for (size_t k = 0; k < bandGain.size(); ++k)
         {
             const auto distance = (static_cast<float>(k) - centre) / width;
             const auto window = std::exp(-distance * distance);
-            const auto profile = 1.0f + (dna.hue[k] - 1.0f) * shaping;
-            bandGain[k].setTargetValue(juce::jmax(0.0f, profile * (1.0f + (window - 1.0f) * sweeping)));
+            const auto picture = std::pow(juce::jlimit(0.0f, 1.0f, dna.hue[k]), sharpen);
+            const auto profile = juce::jmax(0.0f, 1.0f + (picture - 1.0f) * shaping);
+            profiled += profile;
+            bandGain[k].setTargetValue(profile * (1.0f + (window - 1.0f) * sweeping));
         }
+        // The level the bank is held to: the profile the photograph gives, with the scan taken out, so the sweep
+        // moves the sound without changing how loud the card is. This was declared and read and never once
+        // written, so the divisor stood at twelve whatever the picture: a photograph with its weight in two or
+        // three bands came out five or six times too quiet, which is why the Colour engine sounded like nothing
+        // was happening.
+        profileSum = profiled;
     }
 
     void tune()
@@ -993,7 +1175,8 @@ private:
     int division = 18, countdown = 0, reportCountdown = 0;
     float resonance = .5f, builtQ = -1;
     double builtRate = 0;
-    juce::SmoothedValue<float> depth, scanAmount, focus, tilt, drive, mix, excite, texture;
+    juce::SmoothedValue<float> depth, scanAmount, focus, tilt, drive, mix, excite, texture, track;
+    PitchFollower follower;
     int engine = 0;
     MaterialGrid grid = flatGrid();
     unsigned gridSeen = 0;

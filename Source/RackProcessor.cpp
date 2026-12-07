@@ -116,6 +116,9 @@ enum Parameter
     cellTransport,
     // Where each bus comes back in the stereo field. Appended after it, like everything else.
     busAPan, busBPan,
+    // How far Pigment's body is tuned to the note playing rather than to the picture's own ladder. Last, like
+    // every other late arrival.
+    pigmentTrack,
     parameterCount
 };
 
@@ -196,7 +199,8 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "cell_dry_dot", "cell_wet_dot", "riptide_dry_dot", "riptide_wet_dot",
     "pigment_engine", "pigment_excite", "pigment_texture",
     "cell_transport",
-    "bus_a_pan", "bus_b_pan"
+    "bus_a_pan", "bus_b_pan",
+    "pigment_track"
 };
 
 enum Module
@@ -873,6 +877,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     // Registered last, so no host-visible parameter index moves. Zero by default: a session that opens in
     // Transport mode with the control untouched sounds exactly like the corrected gain engine.
     number(cellTransport, "Sonic Cell Transport", "%", 0, 100, .1f, 0);
+    // Pigment's body follows the melody. Full by default: a body that plays one note whatever is fed to it is
+    // not what anybody wants from the card, and a session saved before this existed is put back to 0 when its
+    // state is restored, so nothing already mixed changes.
+    number(pigmentTrack, "Pigment Follow", "%", 0, 100, .1f, 100);
     // A bus carries the wet of every card that taps it, so where it lands in the stereo field is a mix decision
     // of its own: centre is unity, either extreme is that side alone, constant power in between.
     number(busAPan, "Bus A Pan", "", -100, 100, 1, 0);
@@ -1313,7 +1321,7 @@ public:
     void getStateInformation(juce::MemoryBlock& output) override
     {
         auto updated = state.copyState();
-        updated.setProperty("stateVersion", 22, nullptr);
+        updated.setProperty("stateVersion", 23, nullptr);
         if (const auto [order, custom] = layout.load(); custom)
             updated.setProperty("cartridges", cartridgeList(order), nullptr);
         updated.setProperty("shapeCurve", shapeCurve(0).toText(), nullptr);
@@ -1392,7 +1400,7 @@ private:
         {
             const auto restored = juce::ValueTree::fromXml(*xml);
             const auto version = static_cast<int>(restored.getProperty("stateVersion", 1));
-            if (version < 1 || version > 22)
+            if (version < 1 || version > 23)
                 return false;
 
             rackGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -1422,6 +1430,14 @@ private:
                     if (auto engine = migrated.getChildWithProperty("id", copyId(parameterIds[pigmentEngine], copy));
                         engine.isValid())
                         engine.setProperty("value", 0.0f, nullptr);
+            // Racks saved before Pigment's body followed the melody were mixed against a body that played the
+            // picture's own fixed ladder whatever went in. That is a different sound, not a worse version of the
+            // same one, so they reopen with Follow at nothing; a new instance follows the note.
+            if (version <= 22)
+                for (int copy = 0; copy < rack::cartridgeCopies; ++copy)
+                    if (auto following = migrated.getChildWithProperty("id", copyId(parameterIds[pigmentTrack], copy));
+                        following.isValid())
+                        following.setProperty("value", 0.0f, nullptr);
             // Racks saved before the Resampler had Bits ran it at full depth; keep them sounding the same.
             for (int copy = 0; copy < rack::cartridgeCopies; ++copy)
                 if (const auto id = copyId(parameterIds[resamplerBits], copy); !restored.getChildWithProperty("id", id).isValid())
@@ -2473,6 +2489,7 @@ private:
         c.engine = juce::jlimit(0, 1, option(pigmentEngine, layer));
         c.excite = route(percent(pigmentExcite, layer), m, rack::pigmentExciteTarget, 0, 1);
         c.texture = route(percent(pigmentTexture, layer), m, rack::pigmentTextureTarget, 0, 1);
+        c.track = route(percent(pigmentTrack, layer), m, rack::pigmentTrackTarget, 0, 1);
         return c;
     }
 
