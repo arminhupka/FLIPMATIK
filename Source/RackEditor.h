@@ -19,6 +19,9 @@
 namespace rack
 {
 inline constexpr size_t editorModuleCount = 20;
+// The patch buses that run alongside the rack's main signal path; see
+// docs/superpowers/specs/2026-12-07-patch-bus-routing-design.md.
+inline constexpr int busCount = 2;
 // The rack holds every effect as many times as there are copies.
 inline constexpr int cartridgeSlots = static_cast<int>(editorModuleCount) * cartridgeCopies;
 

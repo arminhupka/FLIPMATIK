@@ -22,6 +22,7 @@
 #include "Destructor.h"
 #include "Tonewheel.h"
 #include "Clutch.h"
+#include "EffectNames.h"
 #include "Slurry.h"
 #include "TapeTransport.h"
 #include "GenerationLoss.h"
@@ -80,6 +81,14 @@ enum Parameter
     compressorActive, compressorGrip, compressorThreshold, compressorRatio, compressorAttack, compressorRelease,
     compressorKnee, compressorMakeup, compressorLean, compressorBloom, compressorSplit, compressorCrossover,
     compressorGhost, compressorGhostDivision, compressorDrive, compressorMix,
+    // The patch buses: every card can send what it adds to a bus and read its input from one.
+    // Registered last, so no earlier parameter moves.
+    tapeTap, tapeFeed, tremoloTap, tremoloFeed, saturationTap, saturationFeed, resamplerTap, resamplerFeed,
+    chorusTap, chorusFeed, delayTap, delayFeed, reverseTap, reverseFeed, reverbTap, reverbFeed,
+    stretchTap, stretchFeed, vhsTap, vhsFeed, grainTap, grainFeed, spectralTap, spectralFeed,
+    convolutionTap, convolutionFeed, resonatorTap, resonatorFeed, vocoderTap, vocoderFeed, pitchTap, pitchFeed,
+    distortionTap, distortionFeed, tonewheelTap, tonewheelFeed, slurryTap, slurryFeed, compressorTap, compressorFeed,
+    busAReturn, busBReturn,
     parameterCount
 };
 
@@ -135,7 +144,15 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "compressor_active", "compressor_grip", "compressor_threshold", "compressor_ratio", "compressor_attack",
     "compressor_release", "compressor_knee", "compressor_makeup", "compressor_lean", "compressor_bloom",
     "compressor_split", "compressor_crossover", "compressor_ghost", "compressor_ghost_division",
-    "compressor_drive", "compressor_mix"
+    "compressor_drive", "compressor_mix",
+    "tape_tap", "tape_feed", "tremolo_tap", "tremolo_feed", "saturation_tap", "saturation_feed",
+    "resampler_tap", "resampler_feed", "chorus_tap", "chorus_feed", "delay_tap", "delay_feed",
+    "reverse_tap", "reverse_feed", "reverb_tap", "reverb_feed", "stretch_tap", "stretch_feed",
+    "vhs_tap", "vhs_feed", "grain_tap", "grain_feed", "spectral_tap", "spectral_feed",
+    "convolution_tap", "convolution_feed", "resonator_tap", "resonator_feed", "vocoder_tap", "vocoder_feed",
+    "pitch_tap", "pitch_feed", "distortion_tap", "distortion_feed", "tonewheel_tap", "tonewheel_feed",
+    "slurry_tap", "slurry_feed", "compressor_tap", "compressor_feed",
+    "bus_a_return", "bus_b_return"
 };
 
 enum Module
@@ -153,6 +170,18 @@ constexpr std::array cartridgePrefixes { "tape_", "tremolo_", "saturation_", "re
                                          "delay_", "reverse_", "reverb_", "stretch_", "vhs_", "grain_", "spectral_",
                                          "convolution_", "resonator_", "vocoder_", "pitch_", "distortion_",
                                          "tonewheel_", "slurry_", "compressor_" };
+// The patch choices of each module, in Module order, so the chain can read a card's routing by index.
+constexpr std::array<Parameter, moduleCount> tapParameters {
+    tapeTap, tremoloTap, saturationTap, resamplerTap, chorusTap, delayTap,
+    reverseTap, reverbTap, stretchTap, vhsTap, grainTap, spectralTap,
+    convolutionTap, resonatorTap, vocoderTap, pitchTap, distortionTap, tonewheelTap,
+    slurryTap, compressorTap };
+constexpr std::array<Parameter, moduleCount> feedParameters {
+    tapeFeed, tremoloFeed, saturationFeed, resamplerFeed, chorusFeed, delayFeed,
+    reverseFeed, reverbFeed, stretchFeed, vhsFeed, grainFeed, spectralFeed,
+    convolutionFeed, resonatorFeed, vocoderFeed, pitchFeed, distortionFeed, tonewheelFeed,
+    slurryFeed, compressorFeed };
+
 constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationActive, resamplerActive,
                                         chorusActive, delayActive, reverseActive, reverbActive, stretchActive,
                                         vhsActive, grainActive, spectralActive, convolutionActive,
@@ -337,14 +366,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
             for (int copy = 1; copy < rack::cartridgeCopies; ++copy)
                 extraCopies.push_back(make(juce::ParameterID { copyId(parameterIds[key], copy), 2 }, rack::copySuffix(copy)));
     };
-    const auto toggle = [&](Parameter key, const char* name, bool value)
+    const auto toggle = [&](Parameter key, const juce::String& name, bool value)
     {
         add(key, [&](auto id, const juce::String& suffix)
         {
             return std::make_unique<juce::AudioParameterBool>(id, name + suffix, value);
         });
     };
-    const auto choice = [&](Parameter key, const char* name, const juce::StringArray& items, int value)
+    const auto choice = [&](Parameter key, const juce::String& name, const juce::StringArray& items, int value)
     {
         add(key, [&](auto id, const juce::String& suffix)
         {
@@ -537,6 +566,17 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     choice(compressorGhostDivision, "Clutch Ghost Division", rack::GranularCloud::divisionNames(), 12);
     number(compressorDrive, "Clutch Drive", "%", 0, 100, .1f, 0);
     number(compressorMix, "Clutch Mix", "%", 0, 100, .1f, 100);
+    // The patch buses. Tap sends what a card adds to a bus; Feed reads a card's input from one instead of the
+    // main path. Both default to no routing, so a session saved before them sounds the same.
+    // See docs/superpowers/specs/2026-12-07-patch-bus-routing-design.md.
+    for (size_t i = 0; i < moduleCount; ++i)
+    {
+        const juce::String effect(rack::effectNames[i].name);
+        choice(tapParameters[i], effect + " Tap", { "Off", "A", "B" }, 0);
+        choice(feedParameters[i], effect + " Feed", { "Main", "A", "B" }, 0);
+    }
+    number(busAReturn, "Bus A Return", "%", 0, 200, .1f, 100);
+    number(busBReturn, "Bus B Return", "%", 0, 200, .1f, 100);
     toggle(transportStop, "Tape Stop", false);
     number(transportStopTime, "Tape Stop Time", "ms", 50, 4000, 1, 900, 700);
     number(transportStartTime, "Tape Start Time", "ms", 20, 2000, 1, 350, 300);
@@ -731,6 +771,8 @@ public:
             }
         }
         rack::initialise(mix, sampleRate, percent(globalMix));
+        for (size_t b = 0; b < rack::busCount; ++b)
+            rack::initialise(busReturn[b], sampleRate, percent(b == 0 ? busAReturn : busBReturn), .02);
         // Bypass crossfades to the dry path in about 20 ms; it never touches the transport, so the tape does not slow.
         rack::initialise(bypass, sampleRate, value(globalBypass) > .5f ? 1.0f : 0.0f, .02);
         transport.prepare(sampleRate, channels);
@@ -847,6 +889,8 @@ public:
             for (size_t i = 0; i < enabledParameters.size(); ++i)
                 bank.moduleWet[i].setTargetValue(value(enabledParameters[i], layer));
         }
+        for (size_t b = 0; b < rack::busCount; ++b)
+            busReturn[b].setTargetValue(percent(b == 0 ? busAReturn : busBReturn));
         displayTempo.store(static_cast<float>(banks[0].delayEffect.currentTempo()), std::memory_order_relaxed);
         globals.setTargets(globalControls());
         mix.setTargetValue(percent(globalMix));
@@ -1632,8 +1676,15 @@ private:
         shapeExchange[slot].store(rack::bake(curve));
     }
 
-    void renderChainFrame(std::array<float, 2>& frame, int channelCount, const std::array<rack::MotionFrames, rack::cartridgeCopies>& motions)
+    // `main` is the rack's single signal path. Alongside it run two patch buses: a card whose Tap is set adds
+    // what it contributed (its output minus its input) to that bus, and a card whose Feed is set reads its input
+    // from a bus and writes it back instead of touching the main path. Both buses start every frame at silence and
+    // are summed into the main path at the end, so a card can only ever feed from what an earlier card tapped and
+    // no routing the user can dial up can ring.
+    void renderChainFrame(std::array<float, 2>& main, int channelCount, const std::array<rack::MotionFrames, rack::cartridgeCopies>& motions)
     {
+        std::array<std::array<float, 2>, rack::busCount> buses {};
+        auto patched = false;
         for (const auto instance : activeOrder)
         {
             if (instance < 0)
@@ -1643,6 +1694,12 @@ private:
             auto& bank = banks[layer];
             const auto& motion = motions[layer];
             const auto wet = bank.moduleWet[effect].getNextValue() * entryLevel(bank.moduleEntry[effect]);
+            const auto feed = juce::jlimit(0, rack::busCount, option(feedParameters[effect], layer));
+            const auto tap = juce::jlimit(0, rack::busCount, option(tapParameters[effect], layer));
+            // Named `frame` so every case below reads the same whether it is on the main path or on a bus.
+            auto& frame = feed == 0 ? main : buses[static_cast<size_t>(feed - 1)];
+            const auto before = frame;
+            patched = patched || feed != 0 || tap != 0;
             switch (effect)
             {
                 case tapeModule:
@@ -1691,7 +1748,31 @@ private:
                 case compressorModule: bank.clutchEffect.process(frame, channelCount, wet); break;
                 case moduleCount: jassertfalse; break;
             }
+            // What the card added, at the Mix it is set to. A difference rather than a second pass at Mix 100 %:
+            // it is exact for every card, needs no per-card knowledge of which knob its Mix is, and costs nothing.
+            if (tap != 0)
+                for (int c = 0; c < channelCount; ++c)
+                {
+                    const auto cs = static_cast<size_t>(c);
+                    buses[static_cast<size_t>(tap - 1)][cs] += frame[cs] - before[cs];
+                }
         }
+        // The buses come back on top of the main path, which nothing above has taken anything away from.
+        if (patched)
+            for (size_t b = 0; b < rack::busCount; ++b)
+            {
+                const auto level = busReturn[b].getNextValue();
+                if (level <= .0001f)
+                    continue;
+                for (int c = 0; c < channelCount; ++c)
+                {
+                    const auto cs = static_cast<size_t>(c);
+                    main[cs] += buses[b][cs] * level;
+                }
+            }
+        else
+            for (auto& smoothed : busReturn)
+                smoothed.getNextValue();
     }
 
     float value(Parameter parameter, int layer = 0) const
@@ -2094,6 +2175,7 @@ private:
     juce::AudioProcessorValueTreeState state;
     juce::ValueTree defaultState;
     std::atomic<int> machinesQuiet { 0 };
+    std::array<juce::SmoothedValue<float>, rack::busCount> busReturn;
     // The SHAPE curve: edited on the message thread (and by state loading), published to the audio thread baked.
     std::array<rack::ShapeTableExchange, 2> shapeExchange;
     std::array<rack::ShapeCurve, 2> shapeModel;

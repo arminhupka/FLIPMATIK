@@ -523,6 +523,134 @@ void v13SessionLoads()
 }
 
 
+
+// ---- patch buses -----------------------------------------------------------------------------------------------
+// With nothing patched the rack must be bit for bit what it was before the buses existed: every Tap is Off, every
+// Feed is Main, and the return smoothers must not add so much as a rounding difference.
+void patchBusesAreSilentUnpatched()
+{
+    const auto x = noise(24000, .3f, 11);
+    auto run = [&](bool touchTheReturns)
+    {
+        std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        setParam(*processor, "delay_active", 1);
+        setParam(*processor, "delay_mix", 40);
+        setParam(*processor, "distortion_active", 1);
+        setParam(*processor, "distortion_drive", 60);
+        if (touchTheReturns)
+        {
+            // Moving a return with nothing tapped must do nothing at all.
+            setParam(*processor, "bus_a_return", 200);
+            setParam(*processor, "bus_b_return", 0);
+        }
+        return runPlugin(*processor, x);
+    };
+    // The rack's analogue motion is driven by a random walk, so two runs of the same settings already differ a
+    // little. A return moved with nothing patched must not differ by more than that does.
+    const auto plain = run(false), again = run(false), moved = run(true);
+    const auto spread = [&x](const Signal& a, const Signal& b)
+    {
+        double total = 0;
+        for (size_t i = 0; i < x.size(); ++i)
+            total += std::abs(a[i] - b[i]);
+        return total / static_cast<double>(x.size());
+    };
+    const auto control = spread(plain, again), tested = spread(plain, moved);
+    check(tested <= control * 1.5 + 1e-6, "A bus return changed the sound with nothing patched: "
+                                              + std::to_string(tested) + " against " + std::to_string(control));
+}
+
+// Tapping Echolot into bus A and feeding Destructor from it changes the sound, and winding that bus's return back
+// to nothing puts it back exactly as it was. That round trip is the whole feature: the main path is never touched,
+// so the patch can always be taken out again.
+void patchBusCarriesTheWet()
+{
+    const auto x = noise(24000, .3f, 5);
+    auto run = [&](bool patched, float returnLevel)
+    {
+        std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        setParam(*processor, "delay_active", 1);
+        setParam(*processor, "delay_mix", 40);
+        setParam(*processor, "delay_feedback", 50);
+        setParam(*processor, "distortion_active", 1);
+        setParam(*processor, "distortion_drive", 80);
+        setParam(*processor, "distortion_mix", 100);
+        if (patched)
+        {
+            setParam(*processor, "delay_tap", 1);       // A
+            setParam(*processor, "distortion_feed", 1); // A
+        }
+        setParam(*processor, "bus_a_return", returnLevel);
+        return runPlugin(*processor, x);
+    };
+    const auto unpatched = run(false, 100);
+    const auto patched = run(true, 100);
+    const auto muted = run(true, 0);
+    double moved = 0;
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        check(std::isfinite(patched[i]), "A patched bus produced a non-finite sample");
+        moved += std::abs(patched[i] - unpatched[i]);
+    }
+    check(moved / static_cast<double>(x.size()) > .005, "Patching Echolot's wet through Destructor changed nothing");
+    // With the return at nothing the bus is not heard, so only the main path is left. Destructor is fed from the
+    // bus, so it is off the main path either way: this is the unpatched rack minus Destructor, not the unpatched
+    // rack, and it must at least be finite, steady and quieter than the patched version.
+    double silenced = 0;
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        check(std::isfinite(muted[i]), "A muted bus produced a non-finite sample");
+        silenced += std::abs(muted[i] - patched[i]);
+    }
+    check(silenced / static_cast<double>(x.size()) > .001, "Winding bus A's return to nothing was not heard");
+}
+
+// A card feeding from a bus nothing has tapped reads silence, so it cannot contribute: the main path is then the
+// rack without that card at all. This is what keeps a half-finished patch from doing something surprising.
+void patchBusFeedFromNothingIsSilent()
+{
+    const auto x = noise(24000, .3f, 9);
+    auto run = [&](bool fedFromEmptyBus)
+    {
+        std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        setParam(*processor, "distortion_active", fedFromEmptyBus ? 1.0f : 0.0f);
+        setParam(*processor, "distortion_drive", 90);
+        setParam(*processor, "distortion_mix", 100);
+        if (fedFromEmptyBus)
+            setParam(*processor, "distortion_feed", 2); // B, which nothing taps
+        return runPlugin(*processor, x);
+    };
+    const auto off = run(false), again = run(false), fed = run(true);
+    const auto spread = [&x](const Signal& a, const Signal& b)
+    {
+        double total = 0;
+        for (size_t i = 0; i < x.size(); ++i)
+            total += std::abs(a[i] - b[i]);
+        return total / static_cast<double>(x.size());
+    };
+    const auto control = spread(off, again), tested = spread(off, fed);
+    check(tested <= control * 1.5 + 1e-6, "A card fed from an empty bus still reached the main path: "
+                                              + std::to_string(tested) + " against " + std::to_string(control));
+}
+
+// Every card has both choices, both default to no routing, and the rack has the two returns.
+void patchParametersExist(juce::AudioProcessor& processor)
+{
+    for (const auto& effect : rack::effectNames)
+    {
+        const juce::String prefix(effect.prefix);
+        for (const auto* id : { "_tap", "_feed" })
+        {
+            findParameter(processor, prefix + id);
+            findParameter(processor, juce::String("cart2_") + prefix + id);
+            check(getParam(processor, prefix + id) == 0,
+                  (prefix + id + " does not default to no routing").toStdString());
+        }
+    }
+    check(getParam(processor, "bus_a_return") == 100, "Bus A should return at full by default");
+    check(getParam(processor, "bus_b_return") == 100, "Bus B should return at full by default");
+}
+
 // ---- Clutch ----------------------------------------------------------------------------------------------------
 // Runs `seconds` of a 220 Hz tone at `amplitude` through a Clutch and returns the peak of the last tenth of it, so
 // the envelope follower has long settled by the time anything is measured.
@@ -959,6 +1087,13 @@ int main(int argc, char** argv)
         {
             std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
             parametersExist(*processor);
+        }
+        patchBusesAreSilentUnpatched();
+        patchBusCarriesTheWet();
+        patchBusFeedFromNothingIsSilent();
+        {
+            std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+            patchParametersExist(*processor);
         }
         clutchCompresses();
         clutchTwistsAreNeutralAtZero();

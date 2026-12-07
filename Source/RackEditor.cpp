@@ -141,6 +141,10 @@ float dropHeight(float u)
     return .1f * std::sin(juce::MathConstants<float>::pi * (u - impact) / (1.f - impact));
 }
 
+// Bus A is cold steel, bus B is sodium: deliberately unlike any modulation source's colour, and drawn thicker on
+// the rack, so a signal patch never reads as a modulation cable.
+inline juce::Colour patchBusColour(int bus) { return bus == 0 ? juce::Colour(0xffe8eef2) : juce::Colour(0xffffb01f); }
+
 // Parameter ids of the knobs each modulation target drives, in the order of rack::ModTarget.
 constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "", "tape_depth", "tape_wow_rate", "tremolo_depth", "tremolo_rate", "saturation_drive", "saturation_mix",
@@ -2682,6 +2686,81 @@ private:
     juce::VBlankAttachment frames { this, [this] { tick(); } };
 };
 
+// The patch key on a card's dock bar: two small lamps, one for where the card sends what it adds and one for where
+// it reads its input from, lit in the bus's colour and dark when that side is not patched. Clicking it opens the
+// patch bay. It is a plain component rather than a styled button because the two lamps carry the state, not a face.
+class PatchKey final : public juce::Component
+{
+public:
+    PatchKey(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : tap(state.getRawParameterValue(prefix + "tap")), feed(state.getRawParameterValue(prefix + "feed"))
+    {
+        setComponentID(prefix + "patch_key");
+        setTitle("Patch this card");
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    }
+
+    std::function<void()> onClick;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat();
+        const auto half = area.getWidth() * .5f;
+        // Left lamp: where the card's own contribution goes. Right lamp: where it takes its input from.
+        const int sides[2] { reading(tap), reading(feed) };
+        for (int i = 0; i < 2; ++i)
+        {
+            const auto lamp = juce::Rectangle<float>(area.getX() + half * static_cast<float>(i), area.getY(), half, area.getHeight())
+                                  .reduced(1.2f);
+            const auto bus = sides[i];
+            g.setColour(juce::Colours::black.withAlpha(.55f));
+            g.fillRoundedRectangle(lamp, 2.f);
+            if (bus <= 0)
+            {
+                g.setColour(juce::Colours::white.withAlpha(hovered ? .22f : .12f));
+                g.drawRoundedRectangle(lamp.reduced(.5f), 2.f, 1.f);
+                continue;
+            }
+            const auto colour = patchBusColour(bus - 1);
+            g.setColour(colour.withAlpha(hovered ? 1.f : .86f));
+            g.fillRoundedRectangle(lamp, 2.f);
+            g.setColour(juce::Colours::black.withAlpha(.8f));
+            g.setFont(readoutFont(8.5f));
+            g.drawText(bus == 1 ? "A" : "B", lamp.toNearestInt(), juce::Justification::centred);
+        }
+    }
+
+    void refresh()
+    {
+        const int now[2] { reading(tap), reading(feed) };
+        if (now[0] != shown[0] || now[1] != shown[1])
+        {
+            shown[0] = now[0];
+            shown[1] = now[1];
+            repaint();
+        }
+    }
+
+    void mouseEnter(const juce::MouseEvent&) override { hovered = true; repaint(); }
+    void mouseExit(const juce::MouseEvent&) override { hovered = false; repaint(); }
+    void mouseUp(const juce::MouseEvent& event) override
+    {
+        if (onClick && getLocalBounds().toFloat().contains(event.position))
+            onClick();
+    }
+
+private:
+    static int reading(const std::atomic<float>* value)
+    {
+        return value == nullptr ? 0 : juce::jlimit(0, rack::busCount, juce::roundToInt(value->load(std::memory_order_relaxed)));
+    }
+
+    const std::atomic<float>* tap;
+    const std::atomic<float>* feed;
+    std::array<int, 2> shown { -1, -1 };
+    bool hovered = false;
+};
+
 class CartridgeDrawer final : public juce::Component
 {
 public:
@@ -2728,6 +2807,7 @@ public:
             clutchScreen = std::make_unique<ClutchScreen>(state, prefix);
             addAndMakeVisible(*clutchScreen);
         }
+        patchKey = std::make_unique<PatchKey>(state, prefix);
         if (prefix.endsWith("convolution_"))
         {
             impulseScreen = std::make_unique<ImpulseScreen>(state, prefix);
@@ -2985,6 +3065,8 @@ public:
     }
 
     juce::TextButton power, details { "Controls" }, randomise { "Randomise" };
+    // Mounted on the dock bar by the slot, beside the dice, not inside the drawer's own face.
+    std::unique_ptr<PatchKey> patchKey;
 
     // Power-on sequence, played once the drawer has dropped into place: the lamp stutters before it holds,
     // the controls rise in one after another and every knob sweeps to its end stop before settling.
@@ -3120,6 +3202,7 @@ private:
     std::array<PaintCache, 2> panel;
 };
 
+
 class CartridgeSlot final : public juce::Component
 {
 public:
@@ -3148,6 +3231,8 @@ public:
             addAndMakeVisible(drawer->power);
             addAndMakeVisible(drawer->details);
             addAndMakeVisible(drawer->randomise);
+            if (drawer->patchKey)
+                addAndMakeVisible(*drawer->patchKey);
             drawer->refresh();
             if (animate)
             {
@@ -3177,6 +3262,9 @@ public:
             drawer->details.setBounds(ejectKey.translated(-23, 0));
             // The dice sits beside the power lamp, on the left, where the dock bar has room.
             drawer->randomise.setBounds(Area(30, ejectKey.getY(), ejectKey.getWidth(), ejectKey.getHeight()));
+            // The patch key follows the dice: two lamps wide, so it reads as a pair and not as another button.
+            if (drawer->patchKey)
+                drawer->patchKey->setBounds(Area(50, ejectKey.getY() + 2, 28, ejectKey.getHeight() - 4));
         }
         drawerWindow.setBounds(4, slotHeight - drawerOverlap, getWidth() - 8, drawerHeight);
         placeDrawer();
@@ -3196,7 +3284,11 @@ public:
                 drawer->finishBoot();
         }
         if (drawer)
+        {
             drawer->refresh();
+            if (drawer->patchKey)
+                drawer->patchKey->refresh();
+        }
     }
 
     void highlight(bool value)
@@ -4296,6 +4388,7 @@ public:
                 continue;
             const auto& id = parameter->paramID;
             const auto matches = global ? id.startsWith("global_") || id.startsWith("eq_")
+                                                || id.startsWith("bus_")
                                                 || id == "input_gain" || id == "output_gain"
                                       : id.startsWith(prefix);
             if (!matches || id.endsWith("_slot") || (!global && id == prefix + "active"
@@ -7194,6 +7287,190 @@ private:
     juce::VBlankAttachment frames { this, [this] { tick(); } };
 };
 
+
+// The patch bay: one row per cartridge, with where that card sends what it adds (Tap) and where it reads its input
+// from (Feed), and the two bus returns along the bottom. Only the cards seated in the rack get a row, so the panel
+// is as long as the patch is. See docs/superpowers/specs/2026-12-07-patch-bus-routing-design.md.
+class PatchBay final : public juce::Component
+{
+public:
+    PatchBay(juce::AudioProcessorValueTreeState& parameters, std::vector<int> seated)
+        : state(parameters), instances(std::move(seated))
+    {
+        setComponentID("patch_bay");
+        setTitle("Patch bay");
+        styleButton(close, ButtonFace::inspectorClose);
+        close.setTitle("Close the patch bay");
+        close.setComponentID("close_patch_bay");
+        addAndMakeVisible(close);
+        addAndMakeVisible(view);
+        view.setViewedComponent(&rows, false);
+        view.setScrollBarsShown(true, false);
+        view.setScrollBarThickness(8);
+
+        for (const auto instance : instances)
+        {
+            auto row = std::make_unique<Row>();
+            const auto prefix = effectPrefix(instance);
+            row->name = modules[static_cast<size_t>(instance) % modules.size()].name;
+            if (const auto suffix = rack::copySuffix(instance / static_cast<int>(modules.size())); suffix.isNotEmpty())
+                row->name += suffix;
+            row->instance = instance;
+            for (auto [box, id] : { std::pair { &row->tap, "tap" }, std::pair { &row->feed, "feed" } })
+            {
+                auto* parameter = dynamic_cast<juce::AudioParameterChoice*>(state.getParameter(prefix + id));
+                if (parameter == nullptr)
+                    continue;
+                box->addItemList(parameter->choices, 1);
+                box->setComponentID(prefix + "bay_" + id);
+                box->setTitle(parameter->getName(100));
+                box->setJustificationType(juce::Justification::centred);
+                box->setMouseClickGrabsKeyboardFocus(false);
+                box->getProperties().set("cassette_header_text", true);
+                rows.addAndMakeVisible(*box);
+            }
+            row->tapLink = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
+                state, prefix + "tap", row->tap);
+            row->feedLink = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
+                state, prefix + "feed", row->feed);
+            // A change on any row redraws the whole panel, so the lit bus letters stay in step.
+            row->tap.onChange = [this] { rows.repaint(); if (onChange) onChange(); };
+            row->feed.onChange = [this] { rows.repaint(); if (onChange) onChange(); };
+            list.push_back(std::move(row));
+        }
+
+        for (int bus = 0; bus < rack::busCount; ++bus)
+        {
+            const juce::String id = bus == 0 ? "bus_a_return" : "bus_b_return";
+            auto* parameter = state.getParameter(id);
+            if (parameter == nullptr)
+                continue;
+            auto tile = std::make_unique<ParameterTile>(state, *parameter, bus == 0 ? "A Return" : "B Return",
+                                                        modules.size(), patchBusColour(bus), false);
+            addAndMakeVisible(*tile);
+            returns.push_back(std::move(tile));
+        }
+        rows.setPaintingIsUnclipped(false);
+        rows.onPaint = [this](juce::Graphics& g) { paintRows(g); };
+    }
+
+    std::function<void()> onChange;
+    juce::TextButton close;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        g.setColour(juce::Colour(0xff0b1216));
+        g.fillRoundedRectangle(area, 8);
+        g.setColour(juce::Colours::black.withAlpha(.75f));
+        g.drawRoundedRectangle(area, 8, 1.4f);
+        g.setColour(juce::Colours::white.withAlpha(.08f));
+        g.drawRoundedRectangle(area.reduced(1.4f), 7, 1);
+        retro::title(g, headerArea.toNearestInt(), "PATCH BAY", modules.size(), 20.f);
+        g.setFont(readoutFont(10.f));
+        g.setColour(juce::Colour(0xff8fa3ad));
+        g.drawText("TAP sends what a card adds to a bus. FEED reads a card's input from one.",
+                   headerArea.translated(0, 18).toNearestInt(), juce::Justification::centred);
+        // The column captions sit over the scroll view.
+        g.setFont(readoutFont(10.5f));
+        g.setColour(juce::Colour(0xffb9c8d0));
+        const auto captions = captionArea.toNearestInt();
+        g.drawText("CARD", captions.withWidth(nameWidth).translated(10, 0), juce::Justification::centredLeft);
+        g.drawText("TAP", captions.withWidth(boxWidth).withX(captions.getX() + nameWidth + 10),
+                   juce::Justification::centred);
+        g.drawText("FEED", captions.withWidth(boxWidth).withX(captions.getX() + nameWidth + boxWidth + 20),
+                   juce::Justification::centred);
+        if (list.empty())
+        {
+            g.setColour(juce::Colour(0xff6f8088));
+            g.setFont(readoutFont(12.f));
+            g.drawText("Put a cartridge in the rack to patch it.", view.getBounds(), juce::Justification::centred);
+        }
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced(14, 12);
+        close.setBounds(area.removeFromTop(0).withSize(18, 18).withX(getWidth() - 32).withY(12));
+        headerArea = area.removeFromTop(34).toFloat();
+        captionArea = area.removeFromTop(16).toFloat();
+        auto footer = area.removeFromBottom(74);
+        view.setBounds(area.withTrimmedBottom(6));
+        rows.setSize(view.getWidth() - 10, juce::jmax(view.getHeight(), static_cast<int>(list.size()) * rowHeight + 4));
+        for (size_t i = 0; i < list.size(); ++i)
+        {
+            const auto top = 2 + static_cast<int>(i) * rowHeight;
+            const auto x = nameWidth + 10;
+            list[i]->tap.setBounds(x, top + 4, boxWidth, rowHeight - 10);
+            list[i]->feed.setBounds(x + boxWidth + 10, top + 4, boxWidth, rowHeight - 10);
+        }
+        const auto slot = footer.getWidth() / juce::jmax<int>(1, static_cast<int>(returns.size()));
+        for (size_t i = 0; i < returns.size(); ++i)
+            returns[i]->setBounds(footer.removeFromLeft(slot).reduced(6, 2));
+    }
+
+private:
+    // The scroll view's content: the card names and the lit bus letters, drawn behind the two selectors a row.
+    class Rows final : public juce::Component
+    {
+    public:
+        std::function<void(juce::Graphics&)> onPaint;
+        void paint(juce::Graphics& g) override { if (onPaint) onPaint(g); }
+    };
+
+    struct Row
+    {
+        juce::String name;
+        int instance = -1;
+        juce::ComboBox tap, feed;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> tapLink, feedLink;
+    };
+
+    void paintRows(juce::Graphics& g)
+    {
+        for (size_t i = 0; i < list.size(); ++i)
+        {
+            const auto top = 2 + static_cast<int>(i) * rowHeight;
+            const juce::Rectangle<int> row(0, top, rows.getWidth(), rowHeight);
+            if (i % 2 == 0)
+            {
+                g.setColour(juce::Colours::white.withAlpha(.03f));
+                g.fillRect(row);
+            }
+            const auto tapped = list[i]->tap.getSelectedItemIndex();
+            const auto fed = list[i]->feed.getSelectedItemIndex();
+            g.setFont(readoutFont(12.f));
+            g.setColour(tapped > 0 || fed > 0 ? juce::Colours::white.withAlpha(.95f) : juce::Colour(0xff9fb0b8));
+            g.drawText(list[i]->name, row.withWidth(nameWidth).translated(10, 0), juce::Justification::centredLeft);
+            // A lamp in the bus's colour at the end of the row, so a patched card is picked out while scrolling.
+            for (const auto [which, bus] : { std::pair { 'T', tapped }, std::pair { 'F', fed } })
+            {
+                if (bus <= 0)
+                    continue;
+                const auto lamp = juce::Rectangle<float>(14, 14)
+                                      .withCentre({ static_cast<float>(rows.getWidth() - (which == 'T' ? 30 : 14)),
+                                                    static_cast<float>(row.getCentreY()) });
+                g.setColour(patchBusColour(bus - 1).withAlpha(.9f));
+                g.fillEllipse(lamp);
+                g.setColour(juce::Colours::black.withAlpha(.7f));
+                g.setFont(readoutFont(9.f));
+                g.drawText(juce::String::charToString(static_cast<juce::juce_wchar>(which)), lamp.toNearestInt(),
+                           juce::Justification::centred);
+            }
+        }
+    }
+
+    static constexpr int rowHeight = 30, nameWidth = 120, boxWidth = 86;
+
+    juce::AudioProcessorValueTreeState& state;
+    std::vector<int> instances;
+    std::vector<std::unique_ptr<Row>> list;
+    std::vector<std::unique_ptr<ParameterTile>> returns;
+    juce::Viewport view;
+    Rows rows;
+    juce::Rectangle<float> headerArea, captionArea;
+};
+
 // Patch cables from the master section's jacks to the knobs on the cards. Each cable is one of the four routes of
 // LFO 1, LFO 2 or the Macro, so it is saved, recalled and automated like any other setting. Drag from a jack to a
 // knob to patch it; drag a plug to another knob to move it, or off into the open to pull it out. Over a plug the
@@ -7203,8 +7480,18 @@ private:
 class PatchCables final : public juce::Component
 {
 public:
+    // One drawn signal patch: from the dock bar of a card that taps a bus to the dock bar of a card that feeds
+    // from it. The surface works these out, because it is the thing that knows where the cards are.
+    struct PatchLink
+    {
+        juce::Point<float> from, to;
+        int bus = 0;
+    };
+
     struct Host
     {
+        // The signal patches to draw across the rack, from the cards that tap a bus to the cards that feed from it.
+        std::function<std::vector<PatchLink>()> patchLinks;
         // Every knob in the rack for a parameter: both copies of an effect when two are seated.
         std::function<std::vector<juce::Slider*>(const juce::String& id)> findKnobs;
         // Where a seated card keeps its key to the full controls, for knobs that live only in that panel; copy picks
@@ -7439,6 +7726,32 @@ public:
             setDepth(*plug, depth(*plug) + wheel.deltaY * 40.f);
     }
 
+    // A signal patch: a heavier lead than a modulation rope, sagging between the two dock bars, with a plug at
+    // each end. It is drawn rather than dragged, because the routing is set in the patch bay.
+    void paintPatchLink(juce::Graphics& g, const PatchLink& link) const
+    {
+        const auto colour = patchBusColour(link.bus);
+        const auto from = link.from, to = link.to;
+        const auto sag = juce::jmax(26.f, std::abs(to.x - from.x) * .22f);
+        const auto c1 = from.translated(0, sag), c2 = to.translated(0, sag);
+        juce::Path lead;
+        lead.startNewSubPath(from);
+        lead.cubicTo(c1, c2, to);
+        g.setColour(juce::Colours::black.withAlpha(.55f));
+        g.strokePath(lead, juce::PathStrokeType(5.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour(colour.withAlpha(.9f));
+        g.strokePath(lead, juce::PathStrokeType(3.f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour(juce::Colours::white.withAlpha(.3f));
+        g.strokePath(lead, juce::PathStrokeType(1.f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        for (const auto end : { from, to })
+        {
+            g.setColour(juce::Colours::black.withAlpha(.7f));
+            g.fillEllipse(juce::Rectangle<float>(9.f, 9.f).withCentre(end));
+            g.setColour(colour);
+            g.fillEllipse(juce::Rectangle<float>(5.4f, 5.4f).withCentre(end));
+        }
+    }
+
     void paint(juce::Graphics& g) override
     {
         // On screen the ropes are moved only by the frame callback, so every part of the window drawn in the same
@@ -7458,6 +7771,10 @@ public:
                     paintRing(g, cable);
             for (const auto& cable : cables)
                 paintCable(g, cable);
+            // Signal patches go over the modulation ropes: they carry audio, so they read as the heavier lead.
+            if (host.patchLinks)
+                for (const auto& link : host.patchLinks())
+                    paintPatchLink(g, link);
         }
         // While a cable is carried, every free input it can reach glows in its colour, the controls window's
         // included; the one under the hand most.
@@ -8614,6 +8931,40 @@ public:
                             knobs.push_back(knob);
             return knobs;
         };
+        host.patchLinks = [this]
+        {
+            std::vector<PatchCables::PatchLink> links;
+            // Where each seated card's patch key sits, and which bus each side of it is on.
+            struct Seated { juce::Point<float> at; int tap, feed; };
+            std::vector<Seated> seated;
+            for (const auto& slot : slots)
+            {
+                if (!slot->isVisible() || slot->isLeaving() || slot->drawer == nullptr || slot->drawer->patchKey == nullptr)
+                    continue;
+                const auto& key = *slot->drawer->patchKey;
+                const auto prefix = effectPrefix(slot->instance);
+                const auto reading = [this, &prefix](const char* id)
+                {
+                    const auto* value = state.getRawParameterValue(prefix + id);
+                    return value == nullptr ? 0 : juce::jlimit(0, rack::busCount,
+                                                               juce::roundToInt(value->load(std::memory_order_relaxed)));
+                };
+                seated.push_back({ getLocalArea(&key, key.getLocalBounds()).toFloat().getCentre(),
+                                   reading("tap"), reading("feed") });
+            }
+            // A lead for every card that taps a bus to every card that feeds from the same one. The rack's own
+            // order decides which end is upstream; the lead only says the two are on one bus.
+            for (int bus = 1; bus <= rack::busCount; ++bus)
+                for (const auto& tapper : seated)
+                {
+                    if (tapper.tap != bus)
+                        continue;
+                    for (const auto& feeder : seated)
+                        if (feeder.feed == bus && feeder.at != tapper.at)
+                            links.push_back({ tapper.at, feeder.at, bus - 1 });
+                }
+            return links;
+        };
         host.findControlsKey = [this](const juce::String& id, int copy) -> std::optional<juce::Point<float>>
         {
             // Effect names are single words, so the knob's id starts with its card's prefix: grain_voices on Grain.
@@ -8774,6 +9125,13 @@ public:
         // The full controls cover the shelf too: more room for them, and no cartridges go in while they are open.
         if (inspector)
             inspector->setBounds(rackArea().withBottom(tray.getBottom()));
+        if (patchBay)
+        {
+            const auto over = rackArea().withBottom(tray.getBottom());
+            patchBay->setBounds(over.withSizeKeepingCentre(juce::jmin(470, over.getWidth() - 20),
+                                                           juce::jmin(430, over.getHeight() - 10)));
+            patchBay->toFront(false);
+        }
         notice.setBounds(Area(380, 78).withCentre({ getWidth() / 2, rackTop + 16 + 39 }));
         modWindow.setBounds(masterHousing.getX() + 6, masterHousing.getBottom(), masterHousing.getWidth() - 12, ModDrawer::height);
         if (cables)
@@ -9229,6 +9587,8 @@ private:
                         { drag(event, static_cast<int>(type), index, true); };
                     slot->insert.onClick = [this, instance] { inspectCartridge(instance); };
                     slot->drawer->details.onClick = [this, instance] { inspectCartridge(instance); };
+                    if (slot->drawer->patchKey)
+                        slot->drawer->patchKey->onClick = [this] { showPatchBay(); };
                     slot->drawer->randomise.onClick = [this, instance] { randomiseCartridge(instance); };
                     slot->drawer->power.onClick = [this, index] { model.toggleCartridge(index); };
                     slot->drawer->onScrub = [this](bool engaged, float speed) { model.scrubTape(engaged, speed); };
@@ -9368,6 +9728,40 @@ private:
             onExtraHeight(height - editorDesignHeight);
     }
 
+    // The patch bay covers the rack, like the full controls, and closes the same way.
+    void showPatchBay()
+    {
+        if (patchBay != nullptr)
+        {
+            patchBay.reset();
+            resized();
+            return;
+        }
+        std::vector<int> seated;
+        for (const auto& slot : slots)
+            if (slot->instance >= 0)
+                seated.push_back(slot->instance);
+        patchBay = std::make_unique<PatchBay>(state, std::move(seated));
+        patchBay->onChange = [this]
+        {
+            // A patch changed: the rack's cables and every dock bar's patch key have to catch up.
+            if (cables != nullptr)
+                cables->repaint();
+            for (auto& slot : slots)
+                slot->refresh();
+        };
+        patchBay->close.onClick = [safe = juce::Component::SafePointer<CartridgeSurface>(this)]
+        {
+            if (safe == nullptr)
+                return;
+            safe->patchBay.reset();
+            safe->resized();
+        };
+        addAndMakeVisible(*patchBay);
+        patchBay->sendLookAndFeelChange();
+        resized();
+    }
+
     void inspectCartridge(int instance)
     {
         const auto type = instance % modules.size();
@@ -9493,6 +9887,7 @@ private:
     {
         juce::PopupMenu menu, tags;
         menu.addItem(1, "Global controls");
+        menu.addItem(6, "Patch bay");
         menu.addItem(2, "LFO 1");
         menu.addItem(3, "LFO 2");
         menu.addItem(4, "Macro");
@@ -9529,6 +9924,7 @@ private:
                 switch (id)
                 {
                     case 1: safe->inspect("Global controls", {}, true); break;
+                    case 6: safe->showPatchBay(); break;
                     case 2: safe->toggleDrawer(0); break;
                     case 3: safe->toggleDrawer(1); break;
                     case 4: safe->toggleDrawer(2); break;
@@ -9814,6 +10210,7 @@ private:
     juce::VBlankAttachment scrollFrames { this, [this] { tickScroll(); } };
     std::vector<std::unique_ptr<CartridgeSlot>> slots;
     std::unique_ptr<CartridgeInspector> inspector;
+    std::unique_ptr<PatchBay> patchBay;
     int inspectedInstance = -1; // The card whose controls are open, or -1 for the shared panels.
     CartridgeOrder order;
     std::array<float, 2> peaks {};

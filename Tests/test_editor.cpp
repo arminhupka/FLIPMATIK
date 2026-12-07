@@ -1734,6 +1734,54 @@ void checkRackMigration()
           "A rack from before the Grain cartridge did not keep its order");
 }
 
+
+// The patch bay: the key on a seated card's dock bar opens it, it has a row per card in the rack with a Tap and a
+// Feed selector, and choosing a bus on one writes the host parameter straight away.
+void checkPatchBay(int argc, char** argv, int snapshotIndex)
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto opened = openEditor(processor);
+    auto& editor = *opened;
+    click(editor, "next_preset");
+    check(presetName(editor) == "Initialize", "Could not reset the rack before testing the patch bay");
+    drag(editor, "delay_cartridge", centre(editor, "add_slot"));
+    dispatch();
+    drag(editor, "distortion_cartridge", centre(editor, "add_slot"));
+    dispatch();
+
+    // Both cards carry a patch key on the dock bar, and it opens the bay.
+    auto& key = control<juce::Component>(editor, "delay_patch_key");
+    check(find(editor, "distortion_patch_key") != nullptr, "The Destructor card has no patch key");
+    check(find(editor, "patch_bay") == nullptr, "The patch bay was open before anything asked for it");
+    const auto at = key.getLocalBounds().getCentre().toFloat();
+    const auto now = juce::Time::getCurrentTime();
+    const auto mouse = juce::Desktop::getInstance().getMainMouseSource();
+    key.mouseUp(juce::MouseEvent(mouse, at, {}, 0.f, 0.f, 0.f, 0.f, 0.f, &key, &key, now, at, now, 1, false));
+    dispatch();
+    check(find(editor, "patch_bay") != nullptr, "The patch key did not open the patch bay");
+
+    // A row for each seated card, and sending Echolot's wet to bus A reaches the processor.
+    auto& tap = control<juce::ComboBox>(editor, "delay_bay_tap");
+    auto& feed = control<juce::ComboBox>(editor, "distortion_bay_feed");
+    check(tap.getNumItems() == 3 && feed.getNumItems() == 3, "The patch bay's selectors do not list Off, A and B");
+    check(value(processor, "delay_tap") == 0 && value(processor, "distortion_feed") == 0,
+          "A fresh rack should have nothing patched");
+    tap.setSelectedItemIndex(1, juce::sendNotificationSync);
+    feed.setSelectedItemIndex(1, juce::sendNotificationSync);
+    dispatch();
+    check(value(processor, "delay_tap") == 1, "Choosing bus A for Echolot's Tap did not reach the processor");
+    check(value(processor, "distortion_feed") == 1, "Choosing bus A for Destructor's Feed did not reach the processor");
+    if (argc > snapshotIndex)
+        snapshot(editor, argv[snapshotIndex]);
+
+    // Closing it puts it away without undoing the patch.
+    click(editor, "close_patch_bay");
+    dispatch();
+    check(find(editor, "patch_bay") == nullptr, "The patch bay did not close");
+    check(value(processor, "delay_tap") == 1, "Closing the patch bay undid the patch");
+}
+
 // A rack can hold every effect as many times as there are copies. Opened, it shows the last card and has no room
 // for another.
 void checkFullRack(int argc, char** argv)
@@ -2171,6 +2219,7 @@ int main(int argc, char** argv)
         checkSpectralCard(argc, argv);
         checkConvolutionCard(argc, argv);
         checkFullRack(argc, argv);
+        checkPatchBay(argc, argv, 29);
         checkLogoFlip(argc, argv);
         checkShapePage(argc, argv);
         checkTunedCard("Resonator", { "decay", "tone", "width", "mix" }, "chord",
