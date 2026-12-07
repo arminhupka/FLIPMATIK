@@ -34,14 +34,14 @@ struct Theme
 };
 
 // Panel colours follow the original hand-painted finishes.
-constexpr std::array<juce::uint32, 21> faceColours {
+constexpr std::array<juce::uint32, 22> faceColours {
     0xffc8b38c, 0xff8a3a2c, 0xff9c7040, 0xff44515b, 0xffc2581c, 0xff4e3444, 0xff5a613d, 0xff3c5a5f, 0xff2d2b52,
     0xff2b2e33, 0xff1f4a3b, 0xff2b2a5c, 0xff5b2e1c, 0xffd8c8a2, 0xff1f3d4a, 0xff4b1d3f, 0xff1b1b1f, 0xff4a2f1e, 0xff26361a,
-    0xff53121f, 0xff14161c };
-constexpr std::array<juce::uint32, 21> inspectorColours {
+    0xff53121f, 0xff14161c, 0xffa81c14 };
+constexpr std::array<juce::uint32, 22> inspectorColours {
     0xff4c443f, 0xff4d393a, 0xff4a3c31, 0xff384044, 0xff4f3e30, 0xff403742, 0xff3e4238, 0xff2f4044, 0xff2c2a42,
     0xff2a2d31, 0xff233a32, 0xff29284a, 0xff3e2a22, 0xff4a4237, 0xff22343c, 0xff3a2233, 0xff2a2224, 0xff33221a, 0xff1d2a14,
-    0xff3a2026, 0xff1f2230 };
+    0xff3a2026, 0xff1f2230, 0xff472220 };
 // The VHS sleeve's rainbow, red through blue.
 constexpr std::array<juce::uint32, 5> vhsRainbow { 0xffe8362f, 0xfff28c1c, 0xfff5cf1d, 0xff3fb24c, 0xff2c7fd6 };
 const Colour stretchAmber { 0xffffb347 };
@@ -78,6 +78,12 @@ const Colour clutchOxblood { 0xff6e1a2a };
 // Pigment has no accent of its own: it is the only multicolour card in the rack, and its ornaments are the hue
 // wheel itself, drawn in the same order the DSP maps it, red at the low end and magenta at the high. Its face is
 // the darkest in the rack, an ink blue-black, so the colours on it read as light rather than as paint.
+// SONIC CELL is the red card: a bright scarlet face, brighter than any other in the rack, with bone white and a
+// hot coral for its ink. The card was specified as red, and nothing else in the rack is this red.
+const Colour cellScarlet { 0xffa81c14 };
+const Colour cellCoral { 0xffff6a52 };
+const Colour cellBone { 0xfff3e7dc };
+
 Colour spectrumColour(float u, float brightness = 1.f)
 {
     return Colour::fromHSV(juce::jlimit(0.f, .999f, u) * .92f, .78f, juce::jlimit(0.f, 1.f, brightness), 1.f);
@@ -88,7 +94,7 @@ bool hasHeader(size_t effect)
 {
     return effect == 0 || effect == 4 || effect == 5 || effect == 7 || effect == 8 || effect == 9 || effect == 10 || effect == 11
         || effect == 12 || effect == 13 || effect == 14 || effect == 15 || effect == 16 || effect == 18
-        || effect == 19 || effect == 20;
+        || effect == 19 || effect == 20 || effect == 21;
 }
 
 // Card layouts are written for controls between y = 44 and 226. Cards without a header stretch that range
@@ -796,6 +802,38 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
             mirrored.applyTransform(juce::AffineTransform::verticalFlip(0).translated(0, a.getCentreY() * 2.f));
             g.setColour(clutchCyan.withAlpha(.5f));
             g.strokePath(mirrored, juce::PathStrokeType(h * .018f, juce::PathStrokeType::curved));
+            break;
+        }
+        case 21: // Sonic Cell: a row of learned events, one of them lit as the donor, feeding the one being played.
+        {
+            verticalFill(g, a, Colour(0xff5a0d0a), Colour(0xff180302));
+            g.fillRect(a);
+            constexpr std::array heights { .3f, .62f, .44f, .86f, .36f, .7f, .5f };
+            const auto slot = a.getWidth() * .105f;
+            const auto left = a.getCentreX() - slot * 3.5f;
+            const auto base = a.getBottom() - a.getHeight() * .18f;
+            for (int i = 0; i < 7; ++i)
+            {
+                const auto height = a.getHeight() * heights[static_cast<size_t>(i)] * .6f;
+                const auto cell = AreaF(left + slot * static_cast<float>(i) + slot * .18f, base - height,
+                                        slot * .64f, height);
+                const auto donor = i == 3, playing = i == 6;
+                g.setColour((donor ? cellCoral : playing ? cellBone : cellScarlet.brighter(.25f)).withAlpha(donor || playing ? .95f : .5f));
+                g.fillRect(cell);
+                if (donor)
+                {
+                    // The transplant itself: the donor's character arcing across to the sound being played now.
+                    juce::Path arc;
+                    arc.startNewSubPath(cell.getCentreX(), cell.getY() - a.getHeight() * .04f);
+                    arc.quadraticTo(a.getCentreX() + slot * 1.6f, a.getY() + a.getHeight() * .08f,
+                                    left + slot * 6.5f, base - a.getHeight() * heights[6] * .6f - a.getHeight() * .04f);
+                    g.setColour(cellCoral.withAlpha(.9f));
+                    g.strokePath(arc, juce::PathStrokeType(h * .016f));
+                    g.fillEllipse(circle(Point(cell.getCentreX(), cell.getY() - a.getHeight() * .04f), h * .018f));
+                }
+            }
+            g.setColour(cellBone.withAlpha(.35f));
+            g.fillRect(AreaF(left, base + 1.f, slot * 7.f, h * .008f));
             break;
         }
         case 20: // Pigment: a photograph's twelve hues standing as bars, with the scan window over them, on ink.
@@ -1807,6 +1845,35 @@ void gripRow(juce::Graphics& g, AreaF band, juce::Random& random)
     }
 }
 
+// A coral rule, the Sonic Cell card's divider under its header.
+void cellRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.6f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    g.setGradientFill(ColourGradient(cellBone, x0, y, cellCoral, x1, y, false));
+    g.drawLine(x0, y, x1, y, 1.8f);
+}
+
+// A row of cells of different heights with one of them lit, the Sonic Cell card's ornament: the memory it keeps,
+// and which of it the card is drawing on. `random` moves the lit one, so no two cards in a rack read the same.
+void cellRow(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto count = juce::jmax(7, static_cast<int>(band.getWidth() / 12.f));
+    const auto slot = band.getWidth() / static_cast<float>(count);
+    const auto lit = random.nextInt(count);
+    for (int i = 0; i < count; ++i)
+    {
+        const auto height = band.getHeight() * (.35f + .65f * random.nextFloat());
+        const auto cell = AreaF(band.getX() + slot * static_cast<float>(i) + 1.f, band.getBottom() - height,
+                                juce::jmax(2.f, slot - 3.f), height);
+        g.setColour(Colours::black.withAlpha(.4f));
+        g.fillRect(cell.translated(.6f, .6f));
+        g.setGradientFill(ColourGradient(i == lit ? cellCoral : cellBone.withAlpha(.5f), 0, cell.getY(),
+                                         cellScarlet.darker(.5f), 0, cell.getBottom(), false));
+        g.fillRect(cell);
+    }
+}
+
 // A rule that runs the whole hue wheel, the Pigment card's divider under its header: the only divider in the rack
 // that is not one colour, and read left to right it is the order the card maps hue onto the audio band.
 void spectrumRule(juce::Graphics& g, float x0, float x1, float y)
@@ -2232,6 +2299,18 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
                 gripRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
                 break;
             }
+            case 21: // Sonic Cell: scarlet flake under a smoked header, a coral rule and a row of learned cells.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff5e0f0b), Colour(0xff1c0403));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.08f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                cellRule(g, face.getX(), face.getRight(), split);
+                cellRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
+                break;
+            }
             case 20: // Pigment: ink-black flake under a smoked header, a hue-wheel rule and a row of paint chips.
             {
                 metalFlake(g, body, colour, random, 900);
@@ -2558,6 +2637,19 @@ void title(juce::Graphics& g, Area area, const juce::String& text, size_t effect
             }
             break;
         }
+        case 21: // Cream letters followed by three cells, the middle one lit.
+        {
+            print(Colours::black.withAlpha(.7f), 0, 1.2f);
+            print(palette::cream);
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto x = ink.getRight() + 5.f + static_cast<float>(i) * 5.f;
+                const auto height = ink.getHeight() * (i == 1 ? 1.f : .6f);
+                g.setColour((i == 1 ? cellCoral : cellBone).withAlpha(.95f));
+                g.fillRect(AreaF(x - 1.8f, ink.getBottom() - height, 3.6f, height));
+            }
+            break;
+        }
         case 20: // Cream letters followed by three paint chips in hue order.
         {
             print(Colours::black.withAlpha(.7f), 0, 1.2f);
@@ -2689,7 +2781,9 @@ std::array<CardTile, 4> cardLayout(size_t effect)
         // Clutch: the reduction trace fills the top, with all four knobs in a row below it.
         case 19:
         // Pigment: the hue bars fill the top, with all four knobs in a row below them.
-        case 20: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
+        case 20:
+        // Sonic Cell: the cell strip and the gain field fill the top, with all four knobs in a row below.
+        case 21: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
         default: return { small(6, 46, 84, 84), hero(96, 46, 138, 98), small(6, 138, 84, 86), small(118, 144, 100, 82) };
     }
 }
@@ -2697,7 +2791,7 @@ std::array<CardTile, 4> cardLayout(size_t effect)
 Area cardScreen(size_t effect)
 {
     const auto e = safeEffect(effect);
-    return (e >= 8 && e <= 15) || e == 19 || e == 20 ? Area(8, 50, 224, 80) : Area();
+    return (e >= 8 && e <= 15) || e == 19 || e == 20 || e == 21 ? Area(8, 50, 224, 80) : Area();
 }
 
 void electricFrame(juce::Graphics& g, AreaF frame, float reach, float intensity, juce::uint32 seed)
@@ -3089,6 +3183,13 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
                 cyanRule(g, face.getX(), face.getRight(), split);
                 gripRow(g, bottomBand.reduced(14, 1), random);
                 break;
+            case 21: // Sonic Cell: scarlet flake under a smoked header, a coral rule and a row of learned cells.
+                metalFlake(g, body, colour, random, 2600);
+                verticalFill(g, header, Colour(0xff5e0f0b), Colour(0xff1c0403));
+                g.fillRect(header);
+                cellRule(g, face.getX(), face.getRight(), split);
+                cellRow(g, bottomBand.reduced(14, 1), random);
+                break;
             case 20: // Pigment: ink-black flake under a smoked header, a hue-wheel rule and a row of paint chips.
                 metalFlake(g, body, colour, random, 2600);
                 verticalFill(g, header, Colour(0xff252a38), Colour(0xff080a0f));
@@ -3459,6 +3560,17 @@ void knob(juce::Graphics& g, Point c, float diameter, float angle, size_t effect
             indexLine(g, c, angle, r * .6f, r * .92f, line, clutchCyan);
             capShadow(g, c, r * .52f);
             turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            break;
+        }
+        case 21: // Sonic Cell: a scarlet skirt with a coral index under a bone cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xffc0291f));
+            matte(g, c, r - 1.5f, Colour(0xff6c0d09));
+            edgeLight(g, c, r);
+            indexLine(g, c, angle, r * .6f, r * .92f, line, cellCoral);
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff6a4038), Colour(0xfff3e7dc), 1.1f);
             break;
         }
         case 20: // Pigment: an ink-black skirt whose index is lit by the hue it sits at, under a chrome cap.

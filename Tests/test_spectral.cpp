@@ -5,6 +5,7 @@
 #include "RackPresets.h"
 #include "Clutch.h"
 #include "Pigment.h"
+#include "SonicCell.h"
 #include "EffectNames.h"
 #include "Spectral.h"
 #include "ShapeCurve.h"
@@ -450,7 +451,7 @@ void v7SessionLoads()
     processor->getStateInformation(saved);
     auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
     check(xml != nullptr, "The saved state should be XML");
-    check(xml->getIntAttribute("stateVersion") == 17, "New sessions should be saved as state version 17");
+    check(xml->getIntAttribute("stateVersion") == 18, "New sessions should be saved as state version 18");
 
     // A version 7 rack: tape, grain, then a second copy of tape (numbered from 11 then, from 20 now).
     constexpr uint64_t customRack = uint64_t { 1 } << 63;
@@ -465,10 +466,10 @@ void v7SessionLoads()
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     check(restored != nullptr, "The restored state should be XML");
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,10,21", "A version 7 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,10,22", "A version 7 rack lost its cartridge numbering: " + order.toStdString());
 }
 
-// Version 11 racks (saved before the Pitch cartridge) numbered second copies from 15; they now start at 21.
+// Version 11 racks (saved before the Pitch cartridge) numbered second copies from 15; they now start at 22.
 void v11SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -484,10 +485,10 @@ void v11SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,11,21,32", "A version 11 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,11,22,33", "A version 11 rack lost its cartridge numbering: " + order.toStdString());
 }
 
-// Version 12 racks (saved before the Destructor cartridge) numbered second copies from 16; they now start at 21.
+// Version 12 racks (saved before the Destructor cartridge) numbered second copies from 16; they now start at 22.
 void v12SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -503,10 +504,10 @@ void v12SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,15,21,32", "A version 12 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,15,22,33", "A version 12 rack lost its cartridge numbering: " + order.toStdString());
 }
 
-// Version 13 racks (saved before the Tonewheel and Slurry cartridges) numbered second copies from 17; they now start at 21.
+// Version 13 racks (saved before the Tonewheel and Slurry cartridges) numbered second copies from 17; they now start at 22.
 void v13SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -522,7 +523,7 @@ void v13SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,16,21,32", "A version 13 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,16,22,33", "A version 13 rack lost its cartridge numbering: " + order.toStdString());
 }
 
 
@@ -813,6 +814,378 @@ void clutchStaysFinite()
 }
 
 
+
+// ---- SONIC CELL -------------------------------------------------------------------------------------------------
+// The acceptance tests the specification asks for, in its own order: unity reconstruction and latency first,
+// because every other claim rests on them, then history dependence, which is the one that says the card is not a
+// dynamic equaliser.
+
+// Runs the card over a signal and returns what came out, with it marked as in the signal path throughout.
+Signal throughCell(const Signal& x, rack::SonicCellControls controls, rack::SonicCell* keep = nullptr,
+                   double rate = 48000)
+{
+    auto owned = std::unique_ptr<rack::SonicCell>(keep == nullptr ? new rack::SonicCell : nullptr);
+    auto& cell = keep != nullptr ? *keep : *owned;
+    if (keep == nullptr)
+    {
+        cell.setPresent(true, true);
+        cell.prepare(rate, controls);
+    }
+    cell.setTargets(controls);
+    Signal y(x.size());
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        std::array<float, 2> frame { x[i], x[i] };
+        cell.process(frame, 2, 1.0f);
+        y[i] = frame[0];
+    }
+    return y;
+}
+
+// A sound with a clear event structure: short bursts of a chosen band, separated by silence, so the card detects
+// one event per burst and has something to learn.
+Signal events(int count, double hz, double rate, float level, unsigned seed, double onSeconds = .2,
+              double offSeconds = .12)
+{
+    std::mt19937 random(seed);
+    std::uniform_real_distribution<float> spread(-1.0f, 1.0f);
+    const auto on = static_cast<size_t>(onSeconds * rate);
+    const auto off = static_cast<size_t>(offSeconds * rate);
+    Signal y;
+    y.reserve(count * (on + off));
+    for (int e = 0; e < count; ++e)
+    {
+        for (size_t i = 0; i < on; ++i)
+        {
+            const auto t = static_cast<double>(i) / rate;
+            // A tone plus a little noise, windowed, so each burst is an event with a body and not a click.
+            const auto shape = static_cast<float>(std::sin(juce::MathConstants<double>::pi * i / on));
+            y.push_back(level * shape * (static_cast<float>(std::sin(2.0 * juce::MathConstants<double>::pi * hz * t))
+                                         + .25f * spread(random)));
+        }
+        y.insert(y.end(), off, 0.0f);
+    }
+    return y;
+}
+
+// Mutation at zero must be the input again, at the card's own delay, to well under a decibel of a decibel. Nothing
+// else the card claims is worth anything if this does not hold.
+void cellReconstructsItsInput()
+{
+    rack::SonicCellControls controls;
+    controls.mutation = 0;
+    controls.mix = 1;
+    const auto x = noise(96000, .25f, 21);
+    rack::SonicCell cell;
+    cell.setPresent(true, true);
+    cell.prepare(48000, controls);
+    const auto latency = static_cast<size_t>(cell.latencySamples());
+    const auto y = throughCell(x, controls, &cell);
+
+    // The first window and the three hops after it are built from the zero the ring started at, which is the
+    // defined startup boundary the specification allows to be skipped.
+    const auto from = latency * 2;
+    auto error = 0.0, signal = 0.0;
+    for (size_t i = from; i < x.size(); ++i)
+    {
+        const auto difference = static_cast<double>(y[i]) - x[i - latency];
+        error += difference * difference;
+        signal += static_cast<double>(x[i - latency]) * x[i - latency];
+    }
+    const auto db = 10.0 * std::log10(std::max(error, 1e-30) / std::max(signal, 1e-30));
+    check(db < -80.0, "SONIC CELL at Mutation 0 did not reconstruct its input: " + std::to_string(db) + " dB");
+}
+
+// The delay the card reports is the delay it has, measured with an impulse rather than worked out from the window.
+void cellLatencyIsWhatItSays()
+{
+    for (const auto rate : { 44100.0, 48000.0, 96000.0 })
+    {
+        rack::SonicCellControls controls;
+        controls.mutation = 0;
+        rack::SonicCell cell;
+        cell.setPresent(true, true);
+        cell.prepare(rate, controls);
+        const auto latency = static_cast<size_t>(cell.latencySamples());
+        Signal x(latency * 4, 0.0f);
+        const auto at = latency + 777;
+        x[at] = 1.0f;
+        const auto y = throughCell(x, controls, &cell);
+        auto peak = size_t { 0 };
+        for (size_t i = 0; i < y.size(); ++i)
+            if (std::abs(y[i]) > std::abs(y[peak]))
+                peak = i;
+        check(peak == at + latency, "SONIC CELL's impulse came out at " + std::to_string(peak) + " rather than "
+                                        + std::to_string(at + latency) + " at " + std::to_string(rate) + " Hz");
+        check(std::abs(y[at + latency] - 1.0f) < .01f,
+              "SONIC CELL's impulse came back at the wrong height: " + std::to_string(y[at + latency]));
+    }
+}
+
+// Mix at zero is the dry input at the card's delay, with none of the wet path in it.
+void cellMixZeroIsDelayedDry()
+{
+    rack::SonicCellControls controls;
+    controls.mutation = 1;
+    controls.mix = 0;
+    rack::SonicCell cell;
+    cell.setPresent(true, true);
+    cell.prepare(48000, controls);
+    const auto latency = static_cast<size_t>(cell.latencySamples());
+    const auto x = events(6, 700, 48000, .4f, 5);
+    const auto y = throughCell(x, controls, &cell);
+    auto worst = 0.0f;
+    for (size_t i = latency; i < x.size(); ++i)
+        worst = std::max(worst, std::abs(y[i] - x[i - latency]));
+    check(worst < 1e-5f, "SONIC CELL at Mix 0 was not the delayed dry input: " + std::to_string(worst));
+}
+
+// The test that decides whether the card is what it says it is. Two cards are given different histories — one a
+// run of bright events, one a run of dark ones — and then exactly the same recipient at exactly the same
+// settings. The outputs must differ, and at Mutation 0 they must not.
+void cellDependsOnWhatItHeard()
+{
+    constexpr double rate = 48000;
+    const auto bright = events(8, 5200, rate, .35f, 3);
+    const auto dark = events(8, 180, rate, .35f, 3);
+    const auto recipient = events(6, 900, rate, .35f, 9);
+
+    auto run = [&](const Signal& history, float mutation)
+    {
+        rack::SonicCellControls controls;
+        controls.mutation = mutation;
+        controls.mode = static_cast<int>(rack::SonicCellMode::recombine);
+        controls.distance = 1;      // the most contrasting donor there is
+        controls.punch = 0;         // measure the transplant, not the attack protection
+        controls.bassProtect = false;
+        rack::SonicCell cell;
+        cell.setPresent(true, true);
+        cell.prepare(rate, controls);
+        throughCell(history, controls, &cell);
+        check(cell.learnedCells() >= 4, "SONIC CELL learned too little from a run of events: "
+                                            + std::to_string(cell.learnedCells()));
+        return throughCell(recipient, controls, &cell);
+    };
+
+    const auto afterBright = run(bright, 1.0f);
+    const auto afterDark = run(dark, 1.0f);
+    const auto from = recipient.size() / 3;
+    const auto count = recipient.size() - from - 1;
+    // The bright history must leave more high energy behind than the dark one does, in the band the two histories
+    // actually differ in.
+    const auto highBright = magnitudeAt(afterBright, from, count, 5200, rate);
+    const auto highDark = magnitudeAt(afterDark, from, count, 5200, rate);
+    check(highBright > highDark * 1.4,
+          "A bright history did not leave SONIC CELL brighter than a dark one: " + std::to_string(highBright)
+              + " against " + std::to_string(highDark));
+
+    const auto neutralBright = run(bright, 0.0f);
+    const auto neutralDark = run(dark, 0.0f);
+    auto worst = 0.0f;
+    for (size_t i = 0; i < neutralBright.size(); ++i)
+        worst = std::max(worst, std::abs(neutralBright[i] - neutralDark[i]));
+    check(worst < 1e-6f, "At Mutation 0 two different histories gave two different outputs: " + std::to_string(worst));
+}
+
+// Distance has to choose a different donor, not simply more of the same one: the far end of the sorted distances
+// must not sound like the near end.
+void cellDistanceChoosesADifferentDonor()
+{
+    constexpr double rate = 48000;
+    Signal history;
+    // A bank with a spread of characters in it, so near and far are different cells and not the same one twice.
+    for (const auto hz : { 160.0, 420.0, 1100.0, 3000.0, 7000.0 })
+    {
+        const auto part = events(3, hz, rate, .35f, 13);
+        history.insert(history.end(), part.begin(), part.end());
+    }
+    const auto recipient = events(5, 900, rate, .35f, 17);
+    auto run = [&](float distance)
+    {
+        rack::SonicCellControls controls;
+        controls.mutation = 1;
+        controls.distance = distance;
+        controls.punch = 0;
+        controls.bassProtect = false;
+        controls.mode = static_cast<int>(rack::SonicCellMode::recombine);
+        rack::SonicCell cell;
+        cell.setPresent(true, true);
+        cell.prepare(rate, controls);
+        throughCell(history, controls, &cell);
+        return throughCell(recipient, controls, &cell);
+    };
+    const auto near = run(0.0f);
+    const auto far = run(1.0f);
+    auto difference = 0.0;
+    for (size_t i = recipient.size() / 3; i < near.size(); ++i)
+        difference += std::abs(static_cast<double>(near[i]) - far[i]);
+    difference /= static_cast<double>(near.size() - recipient.size() / 3);
+    check(difference > 1e-4, "Distance did not change which donor SONIC CELL used: " + std::to_string(difference));
+}
+
+// Motion is the claim that moves the card past a history-conditioned equaliser, so it must do something the
+// static mode does not, on the same history and the same input.
+void cellMotionIsNotTheStaticShape()
+{
+    constexpr double rate = 48000;
+    const auto history = events(10, 2600, rate, .35f, 29);
+    const auto recipient = events(5, 800, rate, .35f, 31);
+    auto run = [&](int mode, float motion)
+    {
+        rack::SonicCellControls controls;
+        controls.mode = mode;
+        controls.mutation = 1;
+        controls.motion = motion;
+        controls.punch = 0;
+        controls.bassProtect = false;
+        rack::SonicCell cell;
+        cell.setPresent(true, true);
+        cell.prepare(rate, controls);
+        throughCell(history, controls, &cell);
+        return throughCell(recipient, controls, &cell);
+    };
+    const auto still = run(static_cast<int>(rack::SonicCellMode::recombine), 1.0f);
+    const auto moving = run(static_cast<int>(rack::SonicCellMode::motion), 1.0f);
+    const auto off = run(static_cast<int>(rack::SonicCellMode::motion), 0.0f);
+    auto against = 0.0, matching = 0.0;
+    for (size_t i = recipient.size() / 3; i < still.size(); ++i)
+    {
+        against += std::abs(static_cast<double>(still[i]) - moving[i]);
+        matching += std::abs(static_cast<double>(still[i]) - off[i]);
+    }
+    check(against > matching * 4.0 + 1e-6,
+          "Motion did nothing the static shape was not already doing: " + std::to_string(against) + " against "
+              + std::to_string(matching));
+}
+
+// Freeze stops the card learning without stopping it working, and it keeps what it already has.
+void cellFreezeStopsLearning()
+{
+    constexpr double rate = 48000;
+    rack::SonicCellControls controls;
+    rack::SonicCell cell;
+    cell.setPresent(true, true);
+    cell.prepare(rate, controls);
+    throughCell(events(6, 900, rate, .35f, 37), controls, &cell);
+    const auto learned = cell.learnedCells();
+    check(learned >= 3, "SONIC CELL did not learn enough to test Freeze: " + std::to_string(learned));
+    controls.freeze = true;
+    throughCell(events(6, 3000, rate, .35f, 41), controls, &cell);
+    check(cell.learnedCells() == learned, "Freeze did not stop SONIC CELL learning: "
+                                              + std::to_string(cell.learnedCells()));
+}
+
+// Evolution must stay a change of colour, not a climb in level, at every depth, which is what the bounded,
+// renormalised recurrence is for.
+void cellEvolutionStaysBounded()
+{
+    constexpr double rate = 48000;
+    Signal history;
+    for (const auto hz : { 200.0, 900.0, 4000.0 })
+    {
+        const auto part = events(4, hz, rate, .35f, 43);
+        history.insert(history.end(), part.begin(), part.end());
+    }
+    const auto recipient = events(5, 1200, rate, .35f, 47);
+    auto loudest = 0.0;
+    for (const auto evolve : { 0.0f, .25f, .5f, .75f, 1.0f })
+    {
+        rack::SonicCellControls controls;
+        controls.mode = static_cast<int>(rack::SonicCellMode::evolve);
+        controls.mutation = 1;
+        controls.evolve = evolve;
+        controls.punch = 0;
+        rack::SonicCell cell;
+        cell.setPresent(true, true);
+        cell.prepare(rate, controls);
+        throughCell(history, controls, &cell);
+        const auto y = throughCell(recipient, controls, &cell);
+        const auto level = rms(y, recipient.size() / 3, y.size());
+        const auto dry = rms(recipient, recipient.size() / 3, recipient.size());
+        check(level < dry * 4.0, "SONIC CELL grew in level at Evolve " + std::to_string(evolve) + ": "
+                                     + std::to_string(level) + " against " + std::to_string(dry));
+        loudest = std::max(loudest, level);
+        for (const auto sample : y)
+            check(std::isfinite(sample), "SONIC CELL produced a non-finite sample while evolving");
+    }
+    check(loudest > 0, "SONIC CELL fell silent while evolving");
+}
+
+// Identical channels in must give identical channels out: the gain field is shared, so there is nothing that
+// could pull the two sides apart.
+void cellKeepsItsStereoTogether()
+{
+    constexpr double rate = 48000;
+    rack::SonicCellControls controls;
+    controls.mutation = 1;
+    controls.punch = 0;
+    rack::SonicCell cell;
+    cell.setPresent(true, true);
+    cell.prepare(rate, controls);
+    const auto x = events(8, 900, rate, .35f, 53);
+    auto worst = 0.0f;
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        std::array<float, 2> frame { x[i], x[i] };
+        cell.process(frame, 2, 1.0f);
+        worst = std::max(worst, std::abs(frame[0] - frame[1]));
+    }
+    check(worst < 1e-6f, "SONIC CELL pulled its two channels apart: " + std::to_string(worst));
+}
+
+// Everything awkward at once: silence, DC, a clipped input, impulse trains, every mode and the extremes of every
+// control. Nothing may produce a non-finite sample, run away in level or get stuck.
+void cellSurvivesEverything()
+{
+    constexpr double rate = 48000;
+    Signal awkward;
+    awkward.insert(awkward.end(), 4000, 0.0f);
+    awkward.insert(awkward.end(), 4000, 1.0f);                       // DC
+    for (int i = 0; i < 8000; ++i)
+        awkward.push_back(i % 400 == 0 ? 4.0f : 0.0f);               // impulses, well over full scale
+    for (int i = 0; i < 12000; ++i)
+        awkward.push_back(i % 2 == 0 ? .999f : -.999f);              // the loudest signal there is
+    awkward.insert(awkward.end(), 2000, 1.0e-30f);                   // denormals
+    const auto tail = noise(12000, 1.4f, 59);
+    awkward.insert(awkward.end(), tail.begin(), tail.end());
+
+    for (const auto mode : { 0, 1, 2 })
+        for (const auto extreme : { false, true })
+        {
+            rack::SonicCellControls controls;
+            controls.mode = mode;
+            controls.mutation = extreme ? 1.0f : .5f;
+            controls.distance = extreme ? 1.0f : 0.0f;
+            controls.motion = extreme ? 1.0f : 0.0f;
+            controls.evolve = extreme ? 1.0f : 0.0f;
+            controls.punch = extreme ? 0.0f : 1.0f;
+            controls.bassProtect = ! extreme;
+            controls.memory = extreme ? 32 : 4;
+            const auto y = throughCell(awkward, controls, nullptr, rate);
+            for (const auto sample : y)
+            {
+                check(std::isfinite(sample), "SONIC CELL produced a non-finite sample on a hostile input");
+                check(std::abs(sample) < 60.0f, "SONIC CELL ran away on a hostile input: " + std::to_string(sample));
+            }
+        }
+}
+
+// The card's host parameters exist on every copy, and the protections are on while the mutation is mild.
+void cellParametersExist(juce::AudioProcessor& processor)
+{
+    for (const auto* id : { "cell_active", "cell_mode", "cell_mutation", "cell_distance", "cell_motion",
+                            "cell_evolve", "cell_punch", "cell_bass", "cell_bass_freq", "cell_memory",
+                            "cell_freeze", "cell_seed", "cell_mix", "cell_tap", "cell_feed" })
+    {
+        findParameter(processor, id);
+        findParameter(processor, juce::String("cart2_") + id);
+    }
+    check(getParam(processor, "cell_active") == 0, "SONIC CELL should start powered off");
+    check(getParam(processor, "cell_evolve") == 0, "SONIC CELL should start with no generations");
+    check(getParam(processor, "cell_bass") > .5f, "SONIC CELL should start with its bass protected");
+    check(getParam(processor, "cell_freeze") == 0, "SONIC CELL should start learning");
+}
+
 // ---- Pigment ---------------------------------------------------------------------------------------------------
 // A made-up photograph, as an image, so the whole path from pixels to DNA is under test rather than only the DSP.
 juce::Image picture(int width, int height, std::function<juce::Colour(int, int)> paint)
@@ -1033,7 +1406,7 @@ void clutchParametersExist(juce::AudioProcessor& processor)
               std::string("The Clutch's ") + id + " does not default to neutral");
 }
 
-// Version 14 and 15 racks (saved before the Clutch cartridge) numbered second copies from 19; they now start at 21.
+// Version 14 and 15 racks (saved before the Clutch cartridge) numbered second copies from 19; they now start at 22.
 void v15SessionLoads()
 {
     for (const auto version : { 14, 15 })
@@ -1052,12 +1425,12 @@ void v15SessionLoads()
         processor->getStateInformation(again);
         const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
         const auto order = restored->getStringAttribute("cartridges");
-        check(order == "0,18,21,39", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
+        check(order == "0,18,22,40", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
                                          + order.toStdString());
     }
 }
 
-// Version 16 racks (saved before the Pigment cartridge) numbered second copies from 20; they now start at 21.
+// Version 16 racks (saved before the Pigment cartridge) numbered second copies from 20; they now start at 22.
 void v16SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -1074,11 +1447,31 @@ void v16SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,19,21,40", "A version 16 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,19,22,41", "A version 16 rack lost its cartridge numbering: " + order.toStdString());
+}
+
+// Version 17 racks (saved before SONIC CELL) numbered second copies from 21; they now start at 22.
+void v17SessionLoads()
+{
+    std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    juce::MemoryBlock saved;
+    processor->getStateInformation(saved);
+    auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
+    xml->setAttribute("stateVersion", 17);
+    // Tape, Pigment (20), the second copy of Tape (21 then) and the second copy of Pigment (41 then).
+    xml->setAttribute("cartridges", "0,20,21,41");
+    juce::MemoryBlock old;
+    juce::AudioProcessor::copyXmlToBinary(*xml, old);
+    processor->setStateInformation(old.getData(), static_cast<int>(old.getSize()));
+    juce::MemoryBlock again;
+    processor->getStateInformation(again);
+    const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
+    const auto order = restored->getStringAttribute("cartridges");
+    check(order == "0,20,22,42", "A version 17 rack lost its cartridge numbering: " + order.toStdString());
 }
 
 // Version 8 and 9 racks (saved before the Convolution card, and before Resonator and Vocoder) numbered second copies
-// from 12 and 13; they now start at 21.
+// from 12 and 13; they now start at 22.
 void v8SessionLoads()
 {
     for (const auto [version, copy] : { std::pair { 8, 12u }, std::pair { 9, 13u } })
@@ -1098,7 +1491,7 @@ void v8SessionLoads()
         processor->getStateInformation(again);
         const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
         const auto order = restored->getStringAttribute("cartridges");
-        check(order == "0,11,21", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
+        check(order == "0,11,22", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
                                       + order.toStdString());
     }
 }
@@ -1331,6 +1724,7 @@ int main(int argc, char** argv)
             std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
             clutchParametersExist(*processor);
             pigmentParametersExist(*processor);
+            cellParametersExist(*processor);
         }
         rackProcessesSpectral();
         activeToggleNoPop();
@@ -1339,6 +1733,16 @@ int main(int argc, char** argv)
         v11SessionLoads();
         v12SessionLoads();
         v13SessionLoads();
+        cellReconstructsItsInput();
+        cellLatencyIsWhatItSays();
+        cellMixZeroIsDelayedDry();
+        cellDependsOnWhatItHeard();
+        cellDistanceChoosesADifferentDonor();
+        cellMotionIsNotTheStaticShape();
+        cellFreezeStopsLearning();
+        cellEvolutionStaysBounded();
+        cellKeepsItsStereoTogether();
+        cellSurvivesEverything();
         redRingsLowAndBlueRingsHigh();
         dnaSurvivesText();
         analysisRepeats();
@@ -1349,6 +1753,7 @@ int main(int argc, char** argv)
         pigmentDnaSurvivesASession();
         v15SessionLoads();
         v16SessionLoads();
+        v17SessionLoads();
         thirtyCardRack();
         shapeCurveSaved();
         factoryPresetsLoad();

@@ -84,7 +84,7 @@ struct CartridgeIds
     const char* active;
 };
 
-inline constexpr std::array<CartridgeIds, 21> cartridgeIds {{
+inline constexpr std::array<CartridgeIds, 22> cartridgeIds {{
     { "tape", "tape_active" }, { "tremolo", "tremolo_active" }, { "saturation", "saturation_active" },
     { "resampler", "resampler_active" }, { "chorus", "chorus_active" }, { "delay", "delay_active" },
     { "reverse", "reverse_active" }, { "reverb", "reverb_active" }, { "stretch", "stretch_active" },
@@ -92,7 +92,8 @@ inline constexpr std::array<CartridgeIds, 21> cartridgeIds {{
     { "convolution", "convolution_active" }, { "resonator", "resonator_active" }, { "vocoder", "vocoder_active" },
     { "pitch", "pitch_active" }, { "distortion", "distortion_active" },
     { "tonewheel", "tonewheel_active" }, { "slurry", "slurry_active" },
-    { "compressor", "compressor_active" }, { "pigment", "pigment_active" } }};
+    { "compressor", "compressor_active" }, { "pigment", "pigment_active" },
+    { "cell", "cell_active" } }};
 
 inline std::string cartridgeOf(const char* id)
 {
@@ -136,9 +137,9 @@ inline float impulseIndex(const char* name)
 
 // Settings for the cartridges no factory preset uses, so Generate can reach every effect in the rack. They are not
 // listed in the preset menu.
-inline const std::array<Preset, 22>& generatorExtras()
+inline const std::array<Preset, 24>& generatorExtras()
 {
-    static const std::array<Preset, 22> extras {{
+    static const std::array<Preset, 24> extras {{
         { "Stretch Swell", 2, {{ "stretch_active", 1 }, { "stretch_engine", 0 }, { "stretch_length", 2 },
             { "stretch_shape", 3 }, { "stretch_ratio", 3, 1 }, { "stretch_start", 0 }, { "stretch_land", 70, 15 },
             { "stretch_mix", 55, 10 }} },
@@ -197,7 +198,14 @@ inline const std::array<Preset, 22>& generatorExtras()
             { "pigment_tilt", 0, 25 }, { "pigment_mix", 60, 12 }} },
         { "Pigment Prism Hold", 4, {{ "pigment_active", 1 }, { "pigment_depth", 90, 8 }, { "pigment_scan", 20, 10 },
             { "pigment_focus", 25, 10 }, { "pigment_rate", 21 }, { "pigment_resonance", 85, 8 },
-            { "pigment_drive", 20, 10 }, { "pigment_mix", 45, 12 }} }
+            { "pigment_drive", 20, 10 }, { "pigment_mix", 45, 12 }} },
+        // Two of the specification's own audition starting points, which is what they were written to be.
+        { "Cell Soul Recast", 1, {{ "cell_active", 1 }, { "cell_mode", 1 }, { "cell_mutation", 45, 10 },
+            { "cell_distance", 30, 12 }, { "cell_motion", 35, 12 }, { "cell_evolve", 10, 8 }, { "cell_punch", 80, 10 },
+            { "cell_bass", 1 }, { "cell_mix", 100 }} },
+        { "Cell Drill Phantom", 2, {{ "cell_active", 1 }, { "cell_mode", 2 }, { "cell_mutation", 80, 10 },
+            { "cell_distance", 90, 8 }, { "cell_motion", 65, 12 }, { "cell_evolve", 40, 15 }, { "cell_punch", 55, 15 },
+            { "cell_bass", 1 }, { "cell_mix", 85, 10 }} }
     }};
     return extras;
 }

@@ -175,7 +175,8 @@ constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "compressor_threshold", "compressor_ratio", "compressor_attack", "compressor_release", "compressor_makeup",
     "compressor_lean", "compressor_bloom", "compressor_split", "compressor_crossover", "compressor_ghost",
     "compressor_drive", "compressor_mix",
-    "pigment_depth", "pigment_scan", "pigment_focus", "pigment_tilt", "pigment_drive", "pigment_mix" };
+    "pigment_depth", "pigment_scan", "pigment_focus", "pigment_tilt", "pigment_drive", "pigment_mix",
+    "cell_mutation", "cell_distance", "cell_motion", "cell_evolve", "cell_punch", "cell_mix" };
 
 // The modulation sources in the order of their jacks: parameter prefix and cable colour.
 constexpr std::array<const char*, 9> sourcePrefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_",
@@ -1003,6 +1004,7 @@ public:
             case 18: // Slurry
             case 19: // Clutch
             case 20: // Pigment
+            case 21: // Sonic Cell
                 return cream;
             default:
                 return metalInk;
@@ -1628,7 +1630,8 @@ constexpr std::array<FeatureKnobs, editorModuleCount> featured {{
     {{ "low_gain", "mid1_gain", "mid2_gain", "high_gain" }},
     {{ "cutoff", "resonance", "drive", "mix" }},
     {{ "threshold", "ratio", "lean", "mix" }},
-    {{ "depth", "scan", "resonance", "mix" }}
+    {{ "depth", "scan", "resonance", "mix" }},
+    {{ "mutation", "distance", "motion", "mix" }}
 }};
 
 juce::String controlName(juce::RangedAudioParameter& parameter, const juce::String& prefix)
@@ -2257,6 +2260,113 @@ private:
     const juce::Colour cyan { 0xff2ff0d8 }, sodium { 0xfff5d76b };
     const std::atomic<float>* active;
     juce::RangedAudioParameter* grip;
+    bool wasOn = true;
+    juce::VBlankAttachment frames { this, [this] { tick(); } };
+};
+
+// The SONIC CELL card's screen: the memory it has learned along the bottom, newest on the left, with the cell it
+// is taking timbre from and the one it is taking movement from called out, and the gain field it is applying right
+// now drawn across the top. That field is the card's whole output, so a producer can see when it is doing nothing.
+class CellScreen final : public juce::Component
+{
+public:
+    CellScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : active(state.getRawParameterValue(prefix + "active")), mode(state.getParameter(prefix + "mode")),
+          freeze(state.getRawParameterValue(prefix + "freeze"))
+    {
+        setComponentID(prefix + "screen");
+        setTitle("Cell memory of the Sonic Cell card");
+        setInterceptsMouseClicks(false, false);
+    }
+
+    std::function<SonicCellPicture()> source;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        g.setColour(juce::Colours::white.withAlpha(.1f));
+        g.drawRoundedRectangle(area.translated(0, 1), 5, 1);
+        g.setColour(juce::Colour(0xff1a0503));
+        g.fillRoundedRectangle(area, 5);
+        g.setGradientFill(juce::ColourGradient(juce::Colours::black.withAlpha(.55f), 0, area.getY(),
+                                               juce::Colours::transparentBlack, 0, area.getY() + 10, false));
+        g.fillRoundedRectangle(area, 5);
+        g.setColour(juce::Colours::black.withAlpha(.7f));
+        g.drawRoundedRectangle(area, 5, 1);
+
+        const auto picture = on && source ? source() : SonicCellPicture {};
+        const auto alpha = on ? 1.f : .35f;
+        auto body = area.reduced(9, 0).withTrimmedTop(17).withTrimmedBottom(6);
+        const auto strip = body.removeFromBottom(body.getHeight() * .42f);
+        const auto graph = body.withTrimmedBottom(3);
+
+        // The field, in dB, zero in the middle: above the line the card is lifting a band, below it is cutting.
+        const auto middle = graph.getCentreY();
+        g.setColour(bone.withAlpha(.14f * alpha));
+        g.drawHorizontalLine(juce::roundToInt(middle), graph.getX(), graph.getRight());
+        const auto slot = graph.getWidth() / static_cast<float>(cellBands);
+        for (int b = 0; b < cellBands; ++b)
+        {
+            const auto db = juce::jlimit(-18.f, 12.f, picture.field[static_cast<size_t>(b)]);
+            const auto height = graph.getHeight() * .5f * std::abs(db) / 18.f;
+            if (height < .4f)
+                continue;
+            const auto bar = juce::Rectangle<float>(graph.getX() + slot * static_cast<float>(b) + slot * .18f,
+                                                    db >= 0 ? middle - height : middle, slot * .64f, height);
+            g.setColour((db >= 0 ? coral : bone).withAlpha(.9f * alpha));
+            g.fillRect(bar);
+        }
+
+        // The memory, newest on the left. Two of them are called out: the timbre donor and the motion donor.
+        const auto cellSlot = strip.getWidth() / static_cast<float>(picture.cells.size());
+        for (int i = 0; i < static_cast<int>(picture.cells.size()); ++i)
+        {
+            const auto level = picture.cells[static_cast<size_t>(i)];
+            const auto cell = juce::Rectangle<float>(strip.getX() + cellSlot * static_cast<float>(i) + 1.f,
+                                                     strip.getBottom() - juce::jmax(1.5f, strip.getHeight() * level),
+                                                     juce::jmax(2.f, cellSlot - 2.f),
+                                                     juce::jmax(1.5f, strip.getHeight() * level));
+            const auto timbre = i == picture.donor, moving = i == picture.motionDonor;
+            g.setColour(level <= 0 ? bone.withAlpha(.08f * alpha)
+                      : (timbre ? coral : moving ? juce::Colour(0xffffc07a) : bone).withAlpha((timbre || moving ? .95f : .45f) * alpha));
+            g.fillRect(cell);
+            if (timbre || moving)
+            {
+                g.setColour((timbre ? coral : juce::Colour(0xffffc07a)).withAlpha(.8f * alpha));
+                g.drawRect(cell.expanded(1.f, 1.f), 1.f);
+            }
+        }
+
+        const auto status = area.reduced(7, 3).removeFromTop(12);
+        g.setFont(readoutFont(10.5f));
+        g.setColour(coral.withAlpha(.85f * alpha));
+        const auto names = juce::StringArray { "RECOMBINE", "MOTION", "EVOLVE" };
+        const auto index = juce::jlimit(0, 2, juce::roundToInt(mode->convertFrom0to1(mode->getValue())));
+        g.drawText(names[index], status, juce::Justification::centredLeft);
+        g.setColour(bone.withAlpha(.8f * alpha));
+        // The card can only transplant what it has heard, so it says so until it has heard two events.
+        const auto right = freeze->load(std::memory_order_relaxed) >= .5f ? juce::String("FROZEN ")
+                                                                               + juce::String(picture.learned)
+                         : picture.learned < 2 ? juce::String("LEARNING")
+                         : juce::String(picture.learned) + " CELLS";
+        g.drawText(right, status, juce::Justification::centredRight);
+        retro::crtGlass(g, area, 5);
+    }
+
+private:
+    void tick()
+    {
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        if (on || wasOn)
+            repaint();
+        wasOn = on;
+    }
+
+    const juce::Colour coral { 0xffff6a52 }, bone { 0xfff3e7dc };
+    const std::atomic<float>* active;
+    juce::RangedAudioParameter* mode;
+    const std::atomic<float>* freeze;
     bool wasOn = true;
     juce::VBlankAttachment frames { this, [this] { tick(); } };
 };
@@ -2969,6 +3079,11 @@ public:
             pigmentScreen = std::make_unique<PigmentScreen>(state, prefix);
             addAndMakeVisible(*pigmentScreen);
         }
+        if (prefix.endsWith("cell_"))
+        {
+            cellScreen = std::make_unique<CellScreen>(state, prefix);
+            addAndMakeVisible(*cellScreen);
+        }
         patchKey = std::make_unique<PatchKey>(state, prefix);
         if (prefix.endsWith("convolution_"))
         {
@@ -3020,7 +3135,8 @@ public:
                 : prefix.endsWith("vocoder_") ? "carrier" : prefix.endsWith("pitch_") ? "formant_mode"
                 : prefix.endsWith("distortion_") ? "mode" : prefix.endsWith("slurry_") ? "type"
                 : prefix.endsWith("chorus_") ? "stereo" : prefix.endsWith("tape_") ? "noise_type"
-                : prefix.endsWith("compressor_") ? "grip" : prefix.endsWith("pigment_") ? "rate" : nullptr;
+                : prefix.endsWith("compressor_") ? "grip" : prefix.endsWith("pigment_") ? "rate"
+                : prefix.endsWith("cell_") ? "mode" : nullptr;
             if (quickParameter != nullptr)
             {
                 const auto id = prefix + quickParameter;
@@ -3150,6 +3266,13 @@ public:
     {
         if (spectralScreen)
             spectralScreen->source = std::move(source);
+    }
+
+    // Supplies the live cell memory and gain field for the screen on a SONIC CELL card.
+    void setCellSource(std::function<SonicCellPicture()> source)
+    {
+        if (cellScreen)
+            cellScreen->source = std::move(source);
     }
 
     // Supplies the live bands, the held picture and the way back for a dropped one, on a Pigment card.
@@ -3368,6 +3491,7 @@ private:
     std::unique_ptr<SpectralScreen> spectralScreen;
     std::unique_ptr<ClutchScreen> clutchScreen;
     std::unique_ptr<PigmentScreen> pigmentScreen;
+    std::unique_ptr<CellScreen> cellScreen;
     std::unique_ptr<ImpulseScreen> impulseScreen;
     std::unique_ptr<ResonatorScreen> resonatorScreen;
     std::unique_ptr<VocoderScreen> vocoderScreen;
@@ -9774,6 +9898,8 @@ private:
                         slot->drawer->setSpectralSource([this, instance] { return model.spectralPicture(instance); });
                     if (juce::String(modules[type].prefix) == "compressor")
                         slot->drawer->setClutchSource([this, instance] { return model.clutchPicture(instance); });
+                    if (juce::String(modules[type].prefix) == "cell")
+                        slot->drawer->setCellSource([this, instance] { return model.cellPicture(instance); });
                     if (juce::String(modules[type].prefix) == "pigment")
                         slot->drawer->setPigmentSources([this, instance] { return model.pigmentPicture(instance); },
                                                         [this] { return model.pigmentDna(); },

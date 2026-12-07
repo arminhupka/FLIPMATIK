@@ -22,6 +22,7 @@
 #include "Destructor.h"
 #include "Tonewheel.h"
 #include "Clutch.h"
+#include "SonicCell.h"
 #include "EffectNames.h"
 #include "Slurry.h"
 #include "TapeTransport.h"
@@ -92,6 +93,9 @@ enum Parameter
     // Pigment. Registered after the buses because it was added later, so again nothing above it moves.
     pigmentActive, pigmentDepth, pigmentScan, pigmentFocus, pigmentRate, pigmentResonance, pigmentDrive,
     pigmentTilt, pigmentMix, pigmentTap, pigmentFeed,
+    // SONIC CELL. Registered after Pigment, so again nothing above it moves.
+    cellActive, cellMode, cellMutation, cellDistance, cellMotion, cellEvolve, cellPunch, cellBass, cellBassFreq,
+    cellMemory, cellFreeze, cellSeed, cellMix, cellTap, cellFeed,
     parameterCount
 };
 
@@ -157,7 +161,9 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "slurry_tap", "slurry_feed", "compressor_tap", "compressor_feed",
     "bus_a_return", "bus_b_return",
     "pigment_active", "pigment_depth", "pigment_scan", "pigment_focus", "pigment_rate", "pigment_resonance",
-    "pigment_drive", "pigment_tilt", "pigment_mix", "pigment_tap", "pigment_feed"
+    "pigment_drive", "pigment_tilt", "pigment_mix", "pigment_tap", "pigment_feed",
+    "cell_active", "cell_mode", "cell_mutation", "cell_distance", "cell_motion", "cell_evolve", "cell_punch",
+    "cell_bass", "cell_bass_freq", "cell_memory", "cell_freeze", "cell_seed", "cell_mix", "cell_tap", "cell_feed"
 };
 
 enum Module
@@ -165,7 +171,7 @@ enum Module
     tapeModule, tremoloModule, saturationModule, resamplerModule, chorusModule, delayModule,
     reverseModule, reverbModule, stretchModule, vhsModule, grainModule, spectralModule, convolutionModule, resonatorModule,
     vocoderModule, pitchModule, destructorModule, tonewheelModule, slurryModule, compressorModule, pigmentModule,
-    moduleCount
+    cellModule, moduleCount
 };
 using ChainOrder = std::array<Module, moduleCount>;
 // The chain as it runs. A custom rack holds at most cartridgeSlots cards, but a preset's fixed rack runs every effect
@@ -175,7 +181,7 @@ static_assert(moduleCount == rack::editorModuleCount);
 constexpr std::array cartridgePrefixes { "tape_", "tremolo_", "saturation_", "resampler_", "chorus_",
                                          "delay_", "reverse_", "reverb_", "stretch_", "vhs_", "grain_", "spectral_",
                                          "convolution_", "resonator_", "vocoder_", "pitch_", "distortion_",
-                                         "tonewheel_", "slurry_", "compressor_", "pigment_" };
+                                         "tonewheel_", "slurry_", "compressor_", "pigment_", "cell_" };
 // The modules that existed when the patch buses were added. Their Tap and Feed were registered in one loop; a
 // module appended after them registers its own pair in its own block, so no earlier parameter ever moves.
 constexpr size_t patchedModules = compressorModule + 1;
@@ -184,18 +190,19 @@ constexpr std::array<Parameter, moduleCount> tapParameters {
     tapeTap, tremoloTap, saturationTap, resamplerTap, chorusTap, delayTap,
     reverseTap, reverbTap, stretchTap, vhsTap, grainTap, spectralTap,
     convolutionTap, resonatorTap, vocoderTap, pitchTap, distortionTap, tonewheelTap,
-    slurryTap, compressorTap, pigmentTap };
+    slurryTap, compressorTap, pigmentTap, cellTap };
 constexpr std::array<Parameter, moduleCount> feedParameters {
     tapeFeed, tremoloFeed, saturationFeed, resamplerFeed, chorusFeed, delayFeed,
     reverseFeed, reverbFeed, stretchFeed, vhsFeed, grainFeed, spectralFeed,
     convolutionFeed, resonatorFeed, vocoderFeed, pitchFeed, distortionFeed, tonewheelFeed,
-    slurryFeed, compressorFeed, pigmentFeed };
+    slurryFeed, compressorFeed, pigmentFeed, cellFeed };
 
 constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationActive, resamplerActive,
                                         chorusActive, delayActive, reverseActive, reverbActive, stretchActive,
                                         vhsActive, grainActive, spectralActive, convolutionActive,
                                         resonatorActive, vocoderActive, pitchActive, distortionActive,
-                                        tonewheelActive, slurryActive, compressorActive, pigmentActive };
+                                        tonewheelActive, slurryActive, compressorActive, pigmentActive,
+                                        cellActive };
 // Sessions saved before version 11 packed a custom rack of up to 12 cards into one 64-bit word: 5 bits per slot
 // (instance + 2; 0 ends the list, 1 is an empty slot), with the top bit marking the rack as custom.
 constexpr uint64_t legacyCustomRack = uint64_t{1} << 63;
@@ -343,6 +350,7 @@ struct EffectBank
     rack::Slurry slurryEffect;
     rack::Clutch clutchEffect;
     rack::Pigment pigmentEffect;
+    rack::SonicCell cellEffect;
     rack::AnalogMotion analogMotion;
     std::array<juce::SmoothedValue<float>, moduleCount> moduleWet;
     // A cartridge just put into the rack swells in from silence while its card drops out of the dock, instead of
@@ -600,6 +608,24 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(pigmentMix, "Pigment Mix", "%", 0, 100, .1f, 100);
     choice(pigmentTap, "Pigment Tap", { "Off", "A", "B" }, 0);
     choice(pigmentFeed, "Pigment Feed", { "Main", "A", "B" }, 0);
+    // SONIC CELL, to the specification's own parameter table. Mutation at 0 is the input itself, every protection
+    // is on by default, and Evolve starts at nothing, so a card just inserted is the mildest version of itself.
+    // See docs/superpowers/specs/2026-12-07-sonic-cell-design.md.
+    toggle(cellActive, "Sonic Cell Active", false);
+    choice(cellMode, "Sonic Cell Mode", { "Recombine", "Motion", "Evolve" }, 1);
+    number(cellMutation, "Sonic Cell Mutation", "%", 0, 100, .1f, 50);
+    number(cellDistance, "Sonic Cell Distance", "%", 0, 100, .1f, 45);
+    number(cellMotion, "Sonic Cell Motion", "%", 0, 100, .1f, 35);
+    number(cellEvolve, "Sonic Cell Evolve", "%", 0, 100, .1f, 0);
+    number(cellPunch, "Sonic Cell Punch", "%", 0, 100, .1f, 65);
+    toggle(cellBass, "Sonic Cell Protect Bass", true);
+    number(cellBassFreq, "Sonic Cell Bass Anchor", "Hz", 50, 250, 1, 120, 110);
+    number(cellMemory, "Sonic Cell Memory", " events", 4, 32, 1, 16);
+    toggle(cellFreeze, "Sonic Cell Freeze", false);
+    number(cellSeed, "Sonic Cell Seed", "", 1, 999, 1, 1);
+    number(cellMix, "Sonic Cell Mix", "%", 0, 100, .1f, 100);
+    choice(cellTap, "Sonic Cell Tap", { "Off", "A", "B" }, 0);
+    choice(cellFeed, "Sonic Cell Feed", { "Main", "A", "B" }, 0);
     toggle(transportStop, "Tape Stop", false);
     number(transportStopTime, "Tape Stop Time", "ms", 50, 4000, 1, 900, 700);
     number(transportStartTime, "Tape Start Time", "ms", 20, 2000, 1, 350, 300);
@@ -787,6 +813,7 @@ public:
             bank.slurryEffect.prepare(sampleRate, slurryControls(routed, layer));
             bank.clutchEffect.prepare(sampleRate, clutchControls(routed, layer));
             bank.pigmentEffect.prepare(sampleRate, pigmentControls(routed, layer));
+            bank.cellEffect.prepare(sampleRate, cellControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 rack::initialise(bank.moduleWet[i], sampleRate, value(enabledParameters[i], layer), powerSeconds);
@@ -808,7 +835,7 @@ public:
         // The dry path of Global Mix waits as long as the Spectral and Convolution cards in the chain do. Their latency is fixed,
         // so it is known here; a card present when playback starts is accounted for at once.
         const auto latency = banks[0].spectralEffect.latencySamples() + banks[0].convolutionEffect.latencySamples()
-                           + banks[0].pitchEffect.latencySamples();
+                           + banks[0].pitchEffect.latencySamples() + banks[0].cellEffect.latencySamples();
         size_t ringSize = 1;
         while (ringSize < static_cast<size_t>(4 * latency + 8))
             ringSize <<= 1;
@@ -911,6 +938,7 @@ public:
             bank.slurryEffect.setTargets(slurryControls(routed, layer));
             bank.clutchEffect.beginBlock(clutchControls(routed, layer), playHead);
             bank.pigmentEffect.beginBlock(pigmentControls(routed, layer), pigmentExchange, playHead);
+            bank.cellEffect.beginBlock(cellControls(routed, layer), playHead);
             for (size_t i = 0; i < enabledParameters.size(); ++i)
                 bank.moduleWet[i].setTargetValue(value(enabledParameters[i], layer));
         }
@@ -1110,7 +1138,7 @@ public:
     void getStateInformation(juce::MemoryBlock& output) override
     {
         auto updated = state.copyState();
-        updated.setProperty("stateVersion", 17, nullptr);
+        updated.setProperty("stateVersion", 18, nullptr);
         if (const auto [order, custom] = layout.load(); custom)
             updated.setProperty("cartridges", cartridgeList(order), nullptr);
         updated.setProperty("shapeCurve", shapeCurve(0).toText(), nullptr);
@@ -1189,7 +1217,7 @@ private:
         {
             const auto restored = juce::ValueTree::fromXml(*xml);
             const auto version = static_cast<int>(restored.getProperty("stateVersion", 1));
-            if (version < 1 || version > 17)
+            if (version < 1 || version > 18)
                 return false;
 
             rackGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -1223,13 +1251,13 @@ private:
                 if (custom)
                     order = parseCartridges(restored.getProperty("cartridges").toString());
                 // Racks saved before the Pitch cartridge numbered second copies from 15, before Destructor from 16,
-                // before Tonewheel and Slurry from 17, before Clutch from 19 and before Pigment from 20; they now
-                // start at moduleCount.
-                if (version <= 16)
+                // before Tonewheel and Slurry from 17, before Clutch from 19, before Pigment from 20 and before
+                // SONIC CELL from 21; they now start at moduleCount.
+                if (version <= 17)
                 {
                     const auto previous = version == 11 ? pitchModule : version == 12 ? destructorModule
                                         : version == 13 ? tonewheelModule : version <= 15 ? compressorModule
-                                        : pigmentModule;
+                                        : version == 16 ? pigmentModule : cellModule;
                     for (auto& item : order)
                         if (item >= previous)
                             item += moduleCount - previous;
@@ -1387,7 +1415,24 @@ private:
     // still fading out), since there the power switch is what takes it out of the chain.
     int updateLatentPresence(bool immediately = false)
     {
-        return updateSpectralPresence(immediately) + updateConvolutionPresence(immediately) + updatePitchPresence(immediately);
+        return updateSpectralPresence(immediately) + updateConvolutionPresence(immediately)
+             + updatePitchPresence(immediately) + updateCellPresence(immediately);
+    }
+
+    int updateCellPresence(bool immediately = false)
+    {
+        const auto custom = layout.isCustom();
+        auto count = 0;
+        for (int layer = 0; layer < rack::cartridgeCopies; ++layer)
+        {
+            const auto instance = layer * moduleCount + cellModule;
+            const auto inOrder = std::find(activeOrder.begin(), activeOrder.end(), instance) != activeOrder.end();
+            const auto present = inOrder && (custom || value(cellActive, layer) > .5f
+                                             || banks[layer].moduleWet[cellModule].getCurrentValue() > .001f);
+            banks[layer].cellEffect.setPresent(present, immediately);
+            count += present ? 1 : 0;
+        }
+        return count * banks[0].cellEffect.latencySamples();
     }
 
     int updateConvolutionPresence(bool immediately = false)
@@ -1594,6 +1639,11 @@ private:
         return banks[instance / moduleCount].pigmentEffect.picture();
     }
 
+    rack::SonicCellPicture cellPicture(int instance) const override
+    {
+        return banks[instance / moduleCount].cellEffect.picture();
+    }
+
     rack::PigmentDna pigmentDna() const override
     {
         const juce::ScopedLock lock(pigmentLock);
@@ -1792,6 +1842,7 @@ private:
                 case slurryModule: bank.slurryEffect.process(frame, channelCount, wet); break;
                 case compressorModule: bank.clutchEffect.process(frame, channelCount, wet); break;
                 case pigmentModule: bank.pigmentEffect.process(frame, channelCount, wet); break;
+                case cellModule: bank.cellEffect.process(frame, channelCount, wet); break;
                 case moduleCount: jassertfalse; break;
             }
             // What the card added, at the Mix it is set to. A difference rather than a second pass at Mix 100 %:
@@ -1868,6 +1919,7 @@ private:
         bank.slurryEffect.setTargets(slurryControls(routed, layer));
         bank.clutchEffect.setTargets(clutchControls(routed, layer));
         bank.pigmentEffect.setTargets(pigmentControls(routed, layer));
+        bank.cellEffect.setTargets(cellControls(routed, layer));
     }
     float globalPitchAmount() const { return value(globalPitch) + .01f * value(globalDetune); }
 
@@ -1909,6 +1961,7 @@ private:
         result[slurryModule] = slurryModule;
         result[compressorModule] = compressorModule;
         result[pigmentModule] = pigmentModule;
+        result[cellModule] = cellModule;
         return result;
     }
 
@@ -2133,6 +2186,24 @@ private:
         c.ghostDivision = juce::jlimit(0, 25, option(compressorGhostDivision, layer));
         c.drive = route(percent(compressorDrive, layer), m, rack::compressorDriveTarget, 0, 1);
         c.mix = route(percent(compressorMix, layer), m, rack::compressorMixTarget, 0, 1);
+        return c;
+    }
+
+    rack::SonicCellControls cellControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::SonicCellControls c;
+        c.mode = juce::jlimit(0, 2, option(cellMode, layer));
+        c.mutation = route(percent(cellMutation, layer), m, rack::cellMutationTarget, 0, 1);
+        c.distance = route(percent(cellDistance, layer), m, rack::cellDistanceTarget, 0, 1);
+        c.motion = route(percent(cellMotion, layer), m, rack::cellMotionTarget, 0, 1);
+        c.evolve = route(percent(cellEvolve, layer), m, rack::cellEvolveTarget, 0, 1);
+        c.punch = route(percent(cellPunch, layer), m, rack::cellPunchTarget, 0, 1);
+        c.bassProtect = value(cellBass, layer) > .5f;
+        c.bassHz = value(cellBassFreq, layer);
+        c.memory = juce::jlimit(4, rack::cellCapacity, static_cast<int>(std::lround(value(cellMemory, layer))));
+        c.freeze = value(cellFreeze, layer) > .5f;
+        c.seed = static_cast<int>(std::lround(value(cellSeed, layer)));
+        c.mix = route(percent(cellMix, layer), m, rack::cellMixTarget, 0, 1);
         return c;
     }
 
