@@ -12,6 +12,7 @@
 #include "Clutch.h"
 #include "Pigment.h"
 #include "SonicCell.h"
+#include "Riptide.h"
 
 #include "licensing/LicenseManager.h"
 
@@ -20,7 +21,7 @@
 
 namespace rack
 {
-inline constexpr size_t editorModuleCount = 22;
+inline constexpr size_t editorModuleCount = 23;
 // The patch buses that run alongside the rack's main signal path; see
 // docs/superpowers/specs/2026-12-07-patch-bus-routing-design.md.
 inline constexpr int busCount = 2;
@@ -84,6 +85,9 @@ public:
 
     // The cell memory and the gain field of a SONIC CELL card, for its screen.
     virtual SonicCellPicture cellPicture(int instance) const = 0;
+
+    // Where each band's read head has drifted to on a Riptide card, for its screen.
+    virtual RiptidePicture riptidePicture(int instance) const = 0;
 
     // The photograph Pigment has been given, reduced to the numbers that drive the sound. One picture is shared by
     // every copy of the card, and it is the DNA rather than the file that the session saves.

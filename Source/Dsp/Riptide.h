@@ -263,6 +263,10 @@ public:
         return result;
     }
 
+    // The speed a band is being read at: one is real time, a quarter is four times slower, and a negative speed
+    // is that band running backwards. Exposed so the tests can state what Spread and Tilt actually do.
+    float bandSpeed(int band) const { return speeds[static_cast<size_t>(juce::jlimit(0, riptideBands - 1, band))]; }
+
     // The crossover a band sits above, so the card's screen can label its columns.
     static float bandHertz(int band)
     {

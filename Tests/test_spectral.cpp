@@ -6,6 +6,7 @@
 #include "Clutch.h"
 #include "Pigment.h"
 #include "SonicCell.h"
+#include "Riptide.h"
 #include "EffectNames.h"
 #include "Spectral.h"
 #include "ShapeCurve.h"
@@ -451,7 +452,7 @@ void v7SessionLoads()
     processor->getStateInformation(saved);
     auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
     check(xml != nullptr, "The saved state should be XML");
-    check(xml->getIntAttribute("stateVersion") == 18, "New sessions should be saved as state version 18");
+    check(xml->getIntAttribute("stateVersion") == 19, "New sessions should be saved as state version 19");
 
     // A version 7 rack: tape, grain, then a second copy of tape (numbered from 11 then, from 20 now).
     constexpr uint64_t customRack = uint64_t { 1 } << 63;
@@ -466,10 +467,10 @@ void v7SessionLoads()
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     check(restored != nullptr, "The restored state should be XML");
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,10,22", "A version 7 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,10,23", "A version 7 rack lost its cartridge numbering: " + order.toStdString());
 }
 
-// Version 11 racks (saved before the Pitch cartridge) numbered second copies from 15; they now start at 22.
+// Version 11 racks (saved before the Pitch cartridge) numbered second copies from 15; they now start at 23.
 void v11SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -485,10 +486,10 @@ void v11SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,11,22,33", "A version 11 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,11,23,34", "A version 11 rack lost its cartridge numbering: " + order.toStdString());
 }
 
-// Version 12 racks (saved before the Destructor cartridge) numbered second copies from 16; they now start at 22.
+// Version 12 racks (saved before the Destructor cartridge) numbered second copies from 16; they now start at 23.
 void v12SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -504,10 +505,10 @@ void v12SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,15,22,33", "A version 12 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,15,23,34", "A version 12 rack lost its cartridge numbering: " + order.toStdString());
 }
 
-// Version 13 racks (saved before the Tonewheel and Slurry cartridges) numbered second copies from 17; they now start at 22.
+// Version 13 racks (saved before the Tonewheel and Slurry cartridges) numbered second copies from 17; they now start at 23.
 void v13SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -523,7 +524,7 @@ void v13SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,16,22,33", "A version 13 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,16,23,34", "A version 13 rack lost its cartridge numbering: " + order.toStdString());
 }
 
 
@@ -812,6 +813,7 @@ void clutchStaysFinite()
         }
     }
 }
+
 
 
 
@@ -1186,6 +1188,200 @@ void cellParametersExist(juce::AudioProcessor& processor)
     check(getParam(processor, "cell_freeze") == 0, "SONIC CELL should start learning");
 }
 
+// ---- Riptide ---------------------------------------------------------------------------------------------------
+// Runs the card over a signal and returns what came out, with the drift of each band at the end.
+Signal throughRiptide(const Signal& x, rack::RiptideControls controls, rack::RiptidePicture* ending = nullptr,
+                      double rate = 48000)
+{
+    rack::Riptide tide;
+    tide.prepare(rate, controls);
+    Signal y(x.size());
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        std::array<float, 2> frame { x[i], x[i] };
+        tide.process(frame, 2, 1.0f);
+        y[i] = frame[0];
+    }
+    if (ending != nullptr)
+        *ending = tide.picture();
+    return y;
+}
+
+// The claim the card rests on: twenty-four complementary one-pole splits sum back to the input, and at Spread 0
+// every read head sits on the write head at speed one, so the card can always be backed out of.
+void riptideSpreadZeroIsTheInput()
+{
+    rack::RiptideControls controls;
+    controls.spread = 0;
+    controls.reverse = 0;
+    controls.mix = 1;
+    const auto x = noise(48000, .4f, 61);
+    const auto y = throughRiptide(x, controls);
+    auto worst = 0.0f;
+    for (size_t i = 0; i < x.size(); ++i)
+        worst = std::max(worst, std::abs(y[i] - x[i]));
+    check(worst < 1e-4f, "Riptide at Spread 0 changed the sound: " + std::to_string(worst));
+}
+
+void riptideMixZeroIsDry()
+{
+    rack::RiptideControls controls;
+    controls.spread = 1;
+    controls.reverse = .5f;
+    controls.mix = 0;
+    const auto x = noise(12000, .4f, 63);
+    const auto y = throughRiptide(x, controls);
+    auto worst = 0.0f;
+    for (size_t i = 0; i < x.size(); ++i)
+        worst = std::max(worst, std::abs(y[i] - x[i]));
+    check(worst < 1e-6f, "Riptide at Mix 0 changed the sound: " + std::to_string(worst));
+}
+
+// Spread has to do something, and Reverse has to do something Spread alone does not.
+void riptideSpreadAndReverseBothBite()
+{
+    const auto x = events(8, 900, 48000, .4f, 67);
+    rack::RiptideControls still;
+    still.spread = 0;
+    rack::RiptideControls spreading;
+    spreading.spread = .8f;
+    rack::RiptideControls reversing = spreading;
+    reversing.reverse = .5f;
+    const auto flat = throughRiptide(x, still);
+    const auto drifted = throughRiptide(x, spreading);
+    const auto backwards = throughRiptide(x, reversing);
+    const auto difference = [&x](const Signal& a, const Signal& b)
+    {
+        auto sum = 0.0;
+        for (size_t i = x.size() / 4; i < a.size(); ++i)
+            sum += std::abs(static_cast<double>(a[i]) - b[i]);
+        return sum / static_cast<double>(a.size() - x.size() / 4);
+    };
+    check(difference(flat, drifted) > 1e-3, "Spread did nothing: " + std::to_string(difference(flat, drifted)));
+    check(difference(drifted, backwards) > 1e-3,
+          "Reverse did nothing Spread was not already doing: " + std::to_string(difference(drifted, backwards)));
+}
+
+// Spread and Tilt, stated exactly. Spread is the distance between the fastest band and the slowest; Tilt decides
+// which end of the spectrum runs ahead. At Spread 0 every band must be at exactly real time, which is what makes
+// the card neutral; the test above proves the audio, this one proves the mechanism.
+void riptideSpeedsAreWhatTheyClaim()
+{
+    const auto speeds = [](float spread, float tilt)
+    {
+        rack::RiptideControls controls;
+        controls.spread = spread;
+        controls.tilt = tilt;
+        rack::Riptide tide;
+        tide.prepare(48000, controls);
+        std::array<float, 2> frame { 0.0f, 0.0f };
+        // One sample, so the speeds are computed from the smoothed values at their starting points.
+        tide.process(frame, 2, 1.0f);
+        std::array<float, rack::riptideBands> all {};
+        for (int b = 0; b < rack::riptideBands; ++b)
+            all[static_cast<size_t>(b)] = tide.bandSpeed(b);
+        return all;
+    };
+
+    const auto flat = speeds(0.0f, 0.0f);
+    for (int b = 0; b < rack::riptideBands; ++b)
+        check(std::abs(flat[static_cast<size_t>(b)] - 1.0f) < 1e-6f,
+              "At Spread 0 band " + std::to_string(b) + " was not at real time: "
+                  + std::to_string(flat[static_cast<size_t>(b)]));
+
+    const auto highsAhead = speeds(1.0f, 1.0f);
+    check(highsAhead[0] < .3f, "At Tilt +100 the lowest band should be read far slower than real time: "
+                                   + std::to_string(highsAhead[0]));
+    check(highsAhead[rack::riptideBands - 1] > 3.0f,
+          "At Tilt +100 the highest band should be read far faster than real time: "
+              + std::to_string(highsAhead[rack::riptideBands - 1]));
+
+    const auto lowsAhead = speeds(1.0f, -1.0f);
+    check(lowsAhead[0] > 3.0f, "At Tilt -100 the lowest band should run ahead: " + std::to_string(lowsAhead[0]));
+    check(lowsAhead[rack::riptideBands - 1] < .3f,
+          "At Tilt -100 the highest band should drag: " + std::to_string(lowsAhead[rack::riptideBands - 1]));
+
+    // At Tilt 0 the sound comes apart from its middle: the midrange runs ahead and both edges drag.
+    const auto fromTheMiddle = speeds(1.0f, 0.0f);
+    const auto middle = fromTheMiddle[rack::riptideBands / 2];
+    check(middle > fromTheMiddle[0] * 2.0f && middle > fromTheMiddle[rack::riptideBands - 1] * 2.0f,
+          "At Tilt 0 the midrange did not run ahead of both edges: " + std::to_string(middle));
+
+    // And the sign of Tilt has to be audible, not only arithmetic.
+    const auto x = events(8, 900, 48000, .4f, 83);
+    rack::RiptideControls up;
+    up.spread = 1;
+    up.tilt = 1;
+    auto down = up;
+    down.tilt = -1;
+    const auto a = throughRiptide(x, up);
+    const auto b = throughRiptide(x, down);
+    auto difference = 0.0;
+    for (size_t i = x.size() / 4; i < a.size(); ++i)
+        difference += std::abs(static_cast<double>(a[i]) - b[i]);
+    difference /= static_cast<double>(a.size() - x.size() / 4);
+    check(difference > 1e-3, "The sign of Tilt made no audible difference: " + std::to_string(difference));
+}
+
+// Reverse marks bands as running backwards from the top of the spectrum down, which is what the screen shows.
+void riptideReversesFromTheTopDown()
+{
+    const auto x = noise(8000, .4f, 73);
+    rack::RiptideControls controls;
+    controls.spread = .6f;
+    controls.reverse = .25f;
+    rack::RiptidePicture ending;
+    throughRiptide(x, controls, &ending);
+    check(ending.backwards[rack::riptideBands - 1], "The top band should run backwards at Reverse 25 %");
+    check(! ending.backwards[0], "The bottom band should not run backwards at Reverse 25 %");
+}
+
+// Silence, DC, over-scale impulses, a full-scale square and every extreme of every control at once.
+void riptideSurvivesEverything()
+{
+    Signal awkward;
+    awkward.insert(awkward.end(), 3000, 0.0f);
+    awkward.insert(awkward.end(), 3000, 1.0f);
+    for (int i = 0; i < 6000; ++i)
+        awkward.push_back(i % 300 == 0 ? 4.0f : 0.0f);
+    for (int i = 0; i < 8000; ++i)
+        awkward.push_back(i % 2 == 0 ? .999f : -.999f);
+    awkward.insert(awkward.end(), 2000, 1.0e-30f);
+    const auto tail = noise(8000, 1.4f, 79);
+    awkward.insert(awkward.end(), tail.begin(), tail.end());
+
+    for (const auto catchMode : { 0, 6, 18 })
+        for (const auto extreme : { false, true })
+        {
+            rack::RiptideControls controls;
+            controls.spread = extreme ? 1.0f : .3f;
+            controls.tilt = extreme ? 1.0f : -1.0f;
+            controls.reverse = extreme ? 1.0f : 0.0f;
+            controls.spanMs = extreme ? 120 : 20;
+            controls.grip = extreme ? 1.0f : 0.0f;
+            controls.catchMode = catchMode;
+            const auto y = throughRiptide(awkward, controls);
+            for (const auto sample : y)
+            {
+                check(std::isfinite(sample), "Riptide produced a non-finite sample on a hostile input");
+                check(std::abs(sample) < 60.0f, "Riptide ran away on a hostile input: " + std::to_string(sample));
+            }
+        }
+}
+
+void riptideParametersExist(juce::AudioProcessor& processor)
+{
+    for (const auto* id : { "riptide_active", "riptide_spread", "riptide_tilt", "riptide_reverse", "riptide_span",
+                            "riptide_catch", "riptide_grip", "riptide_mix", "riptide_tap", "riptide_feed" })
+    {
+        findParameter(processor, id);
+        findParameter(processor, juce::String("cart2_") + id);
+    }
+    check(getParam(processor, "riptide_active") == 0, "Riptide should start powered off");
+    check(std::abs(getParam(processor, "riptide_tilt")) < 1e-6f, "Riptide's Tilt does not default to neutral");
+    check(getParam(processor, "riptide_reverse") == 0, "Riptide should start with nothing reversed");
+}
+
 // ---- Pigment ---------------------------------------------------------------------------------------------------
 // A made-up photograph, as an image, so the whole path from pixels to DNA is under test rather than only the DSP.
 juce::Image picture(int width, int height, std::function<juce::Colour(int, int)> paint)
@@ -1406,7 +1602,7 @@ void clutchParametersExist(juce::AudioProcessor& processor)
               std::string("The Clutch's ") + id + " does not default to neutral");
 }
 
-// Version 14 and 15 racks (saved before the Clutch cartridge) numbered second copies from 19; they now start at 22.
+// Version 14 and 15 racks (saved before the Clutch cartridge) numbered second copies from 19; they now start at 23.
 void v15SessionLoads()
 {
     for (const auto version : { 14, 15 })
@@ -1425,12 +1621,12 @@ void v15SessionLoads()
         processor->getStateInformation(again);
         const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
         const auto order = restored->getStringAttribute("cartridges");
-        check(order == "0,18,22,40", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
+        check(order == "0,18,23,41", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
                                          + order.toStdString());
     }
 }
 
-// Version 16 racks (saved before the Pigment cartridge) numbered second copies from 20; they now start at 22.
+// Version 16 racks (saved before the Pigment cartridge) numbered second copies from 20; they now start at 23.
 void v16SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -1447,10 +1643,10 @@ void v16SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,19,22,41", "A version 16 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,19,23,42", "A version 16 rack lost its cartridge numbering: " + order.toStdString());
 }
 
-// Version 17 racks (saved before SONIC CELL) numbered second copies from 21; they now start at 22.
+// Version 17 racks (saved before SONIC CELL) numbered second copies from 21; they now start at 23.
 void v17SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -1467,11 +1663,31 @@ void v17SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,20,22,42", "A version 17 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,20,23,43", "A version 17 rack lost its cartridge numbering: " + order.toStdString());
+}
+
+// Version 18 racks (saved before Riptide) numbered second copies from 22; they now start at 23.
+void v18SessionLoads()
+{
+    std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    juce::MemoryBlock saved;
+    processor->getStateInformation(saved);
+    auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
+    xml->setAttribute("stateVersion", 18);
+    // Tape, Sonic Cell (21), the second copy of Tape (22 then) and the second copy of Sonic Cell (43 then).
+    xml->setAttribute("cartridges", "0,21,22,43");
+    juce::MemoryBlock old;
+    juce::AudioProcessor::copyXmlToBinary(*xml, old);
+    processor->setStateInformation(old.getData(), static_cast<int>(old.getSize()));
+    juce::MemoryBlock again;
+    processor->getStateInformation(again);
+    const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
+    const auto order = restored->getStringAttribute("cartridges");
+    check(order == "0,21,23,44", "A version 18 rack lost its cartridge numbering: " + order.toStdString());
 }
 
 // Version 8 and 9 racks (saved before the Convolution card, and before Resonator and Vocoder) numbered second copies
-// from 12 and 13; they now start at 22.
+// from 12 and 13; they now start at 23.
 void v8SessionLoads()
 {
     for (const auto [version, copy] : { std::pair { 8, 12u }, std::pair { 9, 13u } })
@@ -1491,7 +1707,7 @@ void v8SessionLoads()
         processor->getStateInformation(again);
         const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
         const auto order = restored->getStringAttribute("cartridges");
-        check(order == "0,11,22", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
+        check(order == "0,11,23", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
                                       + order.toStdString());
     }
 }
@@ -1725,6 +1941,7 @@ int main(int argc, char** argv)
             clutchParametersExist(*processor);
             pigmentParametersExist(*processor);
             cellParametersExist(*processor);
+            riptideParametersExist(*processor);
         }
         rackProcessesSpectral();
         activeToggleNoPop();
@@ -1733,6 +1950,12 @@ int main(int argc, char** argv)
         v11SessionLoads();
         v12SessionLoads();
         v13SessionLoads();
+        riptideSpreadZeroIsTheInput();
+        riptideMixZeroIsDry();
+        riptideSpreadAndReverseBothBite();
+        riptideSpeedsAreWhatTheyClaim();
+        riptideReversesFromTheTopDown();
+        riptideSurvivesEverything();
         cellReconstructsItsInput();
         cellLatencyIsWhatItSays();
         cellMixZeroIsDelayedDry();
@@ -1754,6 +1977,7 @@ int main(int argc, char** argv)
         v15SessionLoads();
         v16SessionLoads();
         v17SessionLoads();
+        v18SessionLoads();
         thirtyCardRack();
         shapeCurveSaved();
         factoryPresetsLoad();

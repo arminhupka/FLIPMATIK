@@ -54,6 +54,8 @@ enum ModTarget
     pigmentDepthTarget, pigmentScanTarget, pigmentFocusTarget, pigmentTiltTarget, pigmentDriveTarget,
     pigmentMixTarget,
     cellMutationTarget, cellDistanceTarget, cellMotionTarget, cellEvolveTarget, cellPunchTarget, cellMixTarget,
+    riptideSpreadTarget, riptideTiltTarget, riptideReverseTarget, riptideSpanTarget, riptideGripTarget,
+    riptideMixTarget,
     modTargetCount
 };
 using ModOffsets = std::array<float, modTargetCount>;

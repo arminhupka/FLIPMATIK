@@ -14,7 +14,7 @@ struct EffectName
     const char* about; // a sentence or two for the tooltip on the cartridge's shelf
 };
 
-inline constexpr std::array<EffectName, 22> effectNames {{
+inline constexpr std::array<EffectName, 23> effectNames {{
     { "Warbler", "tape", "Tape wow and flutter: slow pitch drift and fast wobble, with dropouts, noise and aged colour." },
     { "Shiver", "tremolo", "Tremolo: pulses the volume in time with the tempo or at a free rate, with its own shape and stereo mode." },
     { "Ember", "saturation", "Saturation: warms and thickens the sound, from soft tape-like curves to a gritty pedal-style drive." },
@@ -36,6 +36,7 @@ inline constexpr std::array<EffectName, 22> effectNames {{
     { "Slurry", "slurry", "Resonant filter: low pass (12 or 24 dB), high pass, band pass or notch, with resonance and drive for a squelchy sweep." },
     { "Clutch", "compressor", "Compressor that bends the sound as it squeezes: the reduction tilts the tone, lifts quiet tails, splits across a crossover so a kick stops ducking the mix, and ghosts back a division later." },
     { "Pigment", "pigment", "Drop a photograph on it and the picture plays: its colours pick which of twelve bands ring, red lowest and violet highest, while its brightness read left to right sweeps a window across them in time." },
-    { "Sonic Cell", "cell", "Learns the sounds it has already heard and rebuilds the next one out of them: the timbre of one note and the movement of another, transplanted onto whatever is playing now." }
+    { "Sonic Cell", "cell", "Learns the sounds it has already heard and rebuilds the next one out of them: the timbre of one note and the movement of another, transplanted onto whatever is playing now." },
+    { "Riptide", "riptide", "Twenty-four bands, each running at its own speed through its own buffer, some of them backwards: one hit comes apart along the spectrum and snaps back at each band's next transient." }
 }};
 }

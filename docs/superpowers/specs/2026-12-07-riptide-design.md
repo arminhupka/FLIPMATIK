@@ -56,9 +56,9 @@ and the exact sum means nothing is lost to it.
 | Control | Range | What it does |
 |---|---|---|
 | Spread | 0–100 % | how far apart the twenty-four read speeds are. 0 is every band at speed one — the input. |
-| Tilt | −100…+100 % | which end of the spectrum is slowed and which is sped up. Negative drags the lows, positive drags the highs. |
+| Tilt | −100…+100 % | which end of the spectrum runs ahead. At 0 the midrange runs ahead and both edges drag. Positive runs the highs ahead and drags the lows; negative does the opposite. |
 | Reverse | 0–100 % | how many of the bands run backwards, taken from the top of the spectrum down. |
-| Span | 20–250 ms | how far a band may drift before it is pulled back regardless. |
+| Span | 20–120 ms | how far a band may drift before it is pulled back regardless. |
 | Catch | choice | what pulls a band back: its own transient, or a tempo division. |
 | Grip | 0–100 % | how hard the pull is — a snap at 0, a glide at 100. |
 | Mix | 0–100 % | |
@@ -67,14 +67,33 @@ Featured on the card's face: Spread, Tilt, Reverse, Mix. Catch is the header sel
 
 ## Memory
 
-Twenty-four bands, two channels, 250 ms at the highest supported rate: about 2.3 MB per instance, 18 MB for a rack
-holding eight copies. Allocated once in `prepare`, never on the audio thread.
+Twenty-four bands, two channels, 120 ms: about 1.6 MB a copy at 48 kHz, so about 12 MB for the rack's eight
+copies. Allocated once in `prepare`, from the session's real sample rate rather than the highest one supported, so
+a 48 kHz session does not carry a 96 kHz rack's memory. Nothing is allocated on the audio thread.
 
-## Still to decide at implementation time
+120 ms rather than the 250 ms first sketched: eight copies of 250 ms came to 50 MB, and a band at the slowest
+speed already lags 120 ms behind after 160 ms of audio, which is far more smear than the effect needs.
 
-- Whether the per-band onset detector should share the envelope follower the rack already has, or get a simpler
-  one of its own. A band is one sixth of an octave wide, so a plain fast-attack/slow-release pair compared against
-  its own running mean is probably enough.
-- Whether the read interpolation needs more than linear. A band is narrow, so linear interpolation's own low-pass
-  is mild inside the band — but at speed 4 it is four times as mild, which may need a Hermite read on the top
-  bands.
+## What was settled while building it
+
+- **The onset detector is the card's own**, not the rack's envelope follower: a fast follower (2 ms) rising 1.8×
+  over a slow one (80 ms), with a 30 ms refractory, per band per channel. A band is narrow enough that this is
+  enough, and it keeps the detection where the drift is.
+- **Linear interpolation on the read.** A band is narrow, so the interpolator's own gentle low-pass sits mostly
+  outside the band's content. Hermite was left for later if the top bands ever sound dull at speed four.
+- **Tilt at zero is not "nothing".** At Spread 1 and Tilt 0 the midrange runs ahead and both edges drag, so the
+  sound comes apart from its centre; Tilt then slides that shape to one end or the other. Spread, not Tilt, is
+  what makes the card neutral.
+- **`bandSpeed()` is exposed** so the tests can state the mechanism exactly rather than inferring it from a
+  drifting read head, which is two sawtooths and tells you nothing at an arbitrary moment.
+
+## What the tests check
+
+| Test | What it would catch |
+|---|---|
+| `riptideSpreadZeroIsTheInput` | the twenty-four splits summing back to the input, with every head at speed one |
+| `riptideMixZeroIsDry` | Mix 0 leaving the sound alone at the extremes of everything else |
+| `riptideSpreadAndReverseBothBite` | Spread doing something, and Reverse doing something Spread was not already doing |
+| `riptideSpeedsAreWhatTheyClaim` | every band at exactly real time at Spread 0; Tilt's two ends and its middle; and the sign of Tilt being audible |
+| `riptideReversesFromTheTopDown` | Reverse taking bands from the top of the spectrum, not the bottom |
+| `riptideSurvivesEverything` | silence, DC, over-scale impulses, full-scale square, denormals, three catch modes, every extreme |

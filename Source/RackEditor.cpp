@@ -176,7 +176,8 @@ constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "compressor_lean", "compressor_bloom", "compressor_split", "compressor_crossover", "compressor_ghost",
     "compressor_drive", "compressor_mix",
     "pigment_depth", "pigment_scan", "pigment_focus", "pigment_tilt", "pigment_drive", "pigment_mix",
-    "cell_mutation", "cell_distance", "cell_motion", "cell_evolve", "cell_punch", "cell_mix" };
+    "cell_mutation", "cell_distance", "cell_motion", "cell_evolve", "cell_punch", "cell_mix",
+    "riptide_spread", "riptide_tilt", "riptide_reverse", "riptide_span", "riptide_grip", "riptide_mix" };
 
 // The modulation sources in the order of their jacks: parameter prefix and cable colour.
 constexpr std::array<const char*, 9> sourcePrefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_",
@@ -1631,7 +1632,8 @@ constexpr std::array<FeatureKnobs, editorModuleCount> featured {{
     {{ "cutoff", "resonance", "drive", "mix" }},
     {{ "threshold", "ratio", "lean", "mix" }},
     {{ "depth", "scan", "resonance", "mix" }},
-    {{ "mutation", "distance", "motion", "mix" }}
+    {{ "mutation", "distance", "motion", "mix" }},
+    {{ "spread", "tilt", "reverse", "mix" }}
 }};
 
 juce::String controlName(juce::RangedAudioParameter& parameter, const juce::String& prefix)
@@ -2260,6 +2262,90 @@ private:
     const juce::Colour cyan { 0xff2ff0d8 }, sodium { 0xfff5d76b };
     const std::atomic<float>* active;
     juce::RangedAudioParameter* grip;
+    bool wasOn = true;
+    juce::VBlankAttachment frames { this, [this] { tick(); } };
+};
+
+// The Riptide card's screen: twenty-four columns, one per band, low on the left. Each column shows where that
+// band's read head has drifted to — at the top it is reading the present, at the bottom the far end of the span —
+// and a band that has just been pulled back flashes. A band running backwards is drawn in surf rather than deep,
+// so which currents are reversed can be read off without turning the knob.
+class RiptideScreen final : public juce::Component
+{
+public:
+    RiptideScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : active(state.getRawParameterValue(prefix + "active")), span(state.getParameter(prefix + "span"))
+    {
+        setComponentID(prefix + "screen");
+        setTitle("Band drift of the Riptide card");
+        setInterceptsMouseClicks(false, false);
+    }
+
+    std::function<RiptidePicture()> source;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        g.setColour(juce::Colours::white.withAlpha(.14f));
+        g.drawRoundedRectangle(area.translated(0, 1), 5, 1);
+        g.setColour(juce::Colour(0xff05211d));
+        g.fillRoundedRectangle(area, 5);
+        g.setGradientFill(juce::ColourGradient(deep.brighter(.2f).withAlpha(.5f), 0, area.getBottom(),
+                                               juce::Colours::transparentBlack, 0, area.getCentreY(), false));
+        g.fillRoundedRectangle(area, 5);
+        g.setColour(juce::Colours::black.withAlpha(.6f));
+        g.drawRoundedRectangle(area, 5, 1);
+
+        const auto graph = area.reduced(9, 0).withTrimmedTop(17).withTrimmedBottom(7);
+        const auto alpha = on ? 1.f : .35f;
+        const auto picture = on && source ? source() : RiptidePicture {};
+        const auto slot = graph.getWidth() / static_cast<float>(rack::riptideBands);
+        // The present: the line every band is pulled back towards.
+        g.setColour(surf.withAlpha(.16f * alpha));
+        g.drawHorizontalLine(juce::roundToInt(graph.getY()), graph.getX(), graph.getRight());
+
+        for (int b = 0; b < rack::riptideBands; ++b)
+        {
+            const auto bs = static_cast<size_t>(b);
+            const auto drift = juce::jlimit(0.f, 1.f, picture.offsets[bs]);
+            const auto column = graph.withTrimmedLeft(slot * static_cast<float>(b)).withWidth(slot).reduced(slot * .18f, 0);
+            const auto head = graph.getY() + graph.getHeight() * drift;
+            g.setColour(surf.withAlpha(.1f * alpha));
+            g.fillRect(column.withTop(graph.getY()).withBottom(head));
+            const auto colour = picture.backwards[bs] ? surf : deep.brighter(.9f);
+            g.setColour(colour.withAlpha(.95f * alpha));
+            g.fillRect(column.withY(head - 1.5f).withHeight(3.f));
+            // A band just pulled back flashes where it landed.
+            if (const auto flash = juce::jlimit(0.f, 1.f, picture.caught[bs]); flash > .02f)
+            {
+                g.setColour(surf.withAlpha(.6f * flash * alpha));
+                g.fillRect(column.withY(graph.getY()).withHeight(graph.getHeight()));
+            }
+        }
+
+        const auto status = area.reduced(7, 3).removeFromTop(12);
+        g.setFont(readoutFont(10.5f));
+        g.setColour(surf.withAlpha(.8f * alpha));
+        g.drawText("DRIFT", status, juce::Justification::centredLeft);
+        g.setColour(surf.withAlpha(.65f * alpha));
+        g.drawText(juce::String(juce::roundToInt(span->convertFrom0to1(span->getValue()))) + " MS",
+                   status, juce::Justification::centredRight);
+        retro::crtGlass(g, area, 5);
+    }
+
+private:
+    void tick()
+    {
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        if (on || wasOn)
+            repaint();
+        wasOn = on;
+    }
+
+    const juce::Colour deep { 0xff0d3b36 }, surf { 0xffd8fff4 };
+    const std::atomic<float>* active;
+    juce::RangedAudioParameter* span;
     bool wasOn = true;
     juce::VBlankAttachment frames { this, [this] { tick(); } };
 };
@@ -3084,6 +3170,11 @@ public:
             cellScreen = std::make_unique<CellScreen>(state, prefix);
             addAndMakeVisible(*cellScreen);
         }
+        if (prefix.endsWith("riptide_"))
+        {
+            riptideScreen = std::make_unique<RiptideScreen>(state, prefix);
+            addAndMakeVisible(*riptideScreen);
+        }
         patchKey = std::make_unique<PatchKey>(state, prefix);
         if (prefix.endsWith("convolution_"))
         {
@@ -3136,7 +3227,8 @@ public:
                 : prefix.endsWith("distortion_") ? "mode" : prefix.endsWith("slurry_") ? "type"
                 : prefix.endsWith("chorus_") ? "stereo" : prefix.endsWith("tape_") ? "noise_type"
                 : prefix.endsWith("compressor_") ? "grip" : prefix.endsWith("pigment_") ? "rate"
-                : prefix.endsWith("cell_") ? "mode" : nullptr;
+                : prefix.endsWith("cell_") ? "mode"
+                : prefix.endsWith("riptide_") ? "catch" : nullptr;
             if (quickParameter != nullptr)
             {
                 const auto id = prefix + quickParameter;
@@ -3266,6 +3358,13 @@ public:
     {
         if (spectralScreen)
             spectralScreen->source = std::move(source);
+    }
+
+    // Supplies the live band drift for the screen on a Riptide card.
+    void setRiptideSource(std::function<RiptidePicture()> source)
+    {
+        if (riptideScreen)
+            riptideScreen->source = std::move(source);
     }
 
     // Supplies the live cell memory and gain field for the screen on a SONIC CELL card.
@@ -3492,6 +3591,7 @@ private:
     std::unique_ptr<ClutchScreen> clutchScreen;
     std::unique_ptr<PigmentScreen> pigmentScreen;
     std::unique_ptr<CellScreen> cellScreen;
+    std::unique_ptr<RiptideScreen> riptideScreen;
     std::unique_ptr<ImpulseScreen> impulseScreen;
     std::unique_ptr<ResonatorScreen> resonatorScreen;
     std::unique_ptr<VocoderScreen> vocoderScreen;
@@ -9898,6 +9998,8 @@ private:
                         slot->drawer->setSpectralSource([this, instance] { return model.spectralPicture(instance); });
                     if (juce::String(modules[type].prefix) == "compressor")
                         slot->drawer->setClutchSource([this, instance] { return model.clutchPicture(instance); });
+                    if (juce::String(modules[type].prefix) == "riptide")
+                        slot->drawer->setRiptideSource([this, instance] { return model.riptidePicture(instance); });
                     if (juce::String(modules[type].prefix) == "cell")
                         slot->drawer->setCellSource([this, instance] { return model.cellPicture(instance); });
                     if (juce::String(modules[type].prefix) == "pigment")

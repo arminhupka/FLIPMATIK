@@ -84,7 +84,7 @@ struct CartridgeIds
     const char* active;
 };
 
-inline constexpr std::array<CartridgeIds, 22> cartridgeIds {{
+inline constexpr std::array<CartridgeIds, 23> cartridgeIds {{
     { "tape", "tape_active" }, { "tremolo", "tremolo_active" }, { "saturation", "saturation_active" },
     { "resampler", "resampler_active" }, { "chorus", "chorus_active" }, { "delay", "delay_active" },
     { "reverse", "reverse_active" }, { "reverb", "reverb_active" }, { "stretch", "stretch_active" },
@@ -93,7 +93,7 @@ inline constexpr std::array<CartridgeIds, 22> cartridgeIds {{
     { "pitch", "pitch_active" }, { "distortion", "distortion_active" },
     { "tonewheel", "tonewheel_active" }, { "slurry", "slurry_active" },
     { "compressor", "compressor_active" }, { "pigment", "pigment_active" },
-    { "cell", "cell_active" } }};
+    { "cell", "cell_active" }, { "riptide", "riptide_active" } }};
 
 inline std::string cartridgeOf(const char* id)
 {
@@ -137,9 +137,9 @@ inline float impulseIndex(const char* name)
 
 // Settings for the cartridges no factory preset uses, so Generate can reach every effect in the rack. They are not
 // listed in the preset menu.
-inline const std::array<Preset, 24>& generatorExtras()
+inline const std::array<Preset, 26>& generatorExtras()
 {
-    static const std::array<Preset, 24> extras {{
+    static const std::array<Preset, 26> extras {{
         { "Stretch Swell", 2, {{ "stretch_active", 1 }, { "stretch_engine", 0 }, { "stretch_length", 2 },
             { "stretch_shape", 3 }, { "stretch_ratio", 3, 1 }, { "stretch_start", 0 }, { "stretch_land", 70, 15 },
             { "stretch_mix", 55, 10 }} },
@@ -205,7 +205,13 @@ inline const std::array<Preset, 24>& generatorExtras()
             { "cell_bass", 1 }, { "cell_mix", 100 }} },
         { "Cell Drill Phantom", 2, {{ "cell_active", 1 }, { "cell_mode", 2 }, { "cell_mutation", 80, 10 },
             { "cell_distance", 90, 8 }, { "cell_motion", 65, 12 }, { "cell_evolve", 40, 15 }, { "cell_punch", 55, 15 },
-            { "cell_bass", 1 }, { "cell_mix", 85, 10 }} }
+            { "cell_bass", 1 }, { "cell_mix", 85, 10 }} },
+        { "Riptide Undertow", 2, {{ "riptide_active", 1 }, { "riptide_spread", 55, 15 }, { "riptide_tilt", -40, 20 },
+            { "riptide_reverse", 0 }, { "riptide_span", 70, 20 }, { "riptide_catch", 0 }, { "riptide_grip", 30, 15 },
+            { "riptide_mix", 70, 12 }} },
+        { "Riptide Backwash", 4, {{ "riptide_active", 1 }, { "riptide_spread", 80, 10 }, { "riptide_tilt", 60, 20 },
+            { "riptide_reverse", 45, 15 }, { "riptide_span", 100, 15 }, { "riptide_catch", 15 },
+            { "riptide_grip", 70, 15 }, { "riptide_mix", 55, 12 }} }
     }};
     return extras;
 }

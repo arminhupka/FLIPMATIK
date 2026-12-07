@@ -23,6 +23,7 @@
 #include "Tonewheel.h"
 #include "Clutch.h"
 #include "SonicCell.h"
+#include "Riptide.h"
 #include "EffectNames.h"
 #include "Slurry.h"
 #include "TapeTransport.h"
@@ -96,6 +97,9 @@ enum Parameter
     // SONIC CELL. Registered after Pigment, so again nothing above it moves.
     cellActive, cellMode, cellMutation, cellDistance, cellMotion, cellEvolve, cellPunch, cellBass, cellBassFreq,
     cellMemory, cellFreeze, cellSeed, cellMix, cellTap, cellFeed,
+    // Riptide. Registered after SONIC CELL, so again nothing above it moves.
+    riptideActive, riptideSpread, riptideTilt, riptideReverse, riptideSpan, riptideCatch, riptideGrip, riptideMix,
+    riptideTap, riptideFeed,
     parameterCount
 };
 
@@ -163,7 +167,9 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "pigment_active", "pigment_depth", "pigment_scan", "pigment_focus", "pigment_rate", "pigment_resonance",
     "pigment_drive", "pigment_tilt", "pigment_mix", "pigment_tap", "pigment_feed",
     "cell_active", "cell_mode", "cell_mutation", "cell_distance", "cell_motion", "cell_evolve", "cell_punch",
-    "cell_bass", "cell_bass_freq", "cell_memory", "cell_freeze", "cell_seed", "cell_mix", "cell_tap", "cell_feed"
+    "cell_bass", "cell_bass_freq", "cell_memory", "cell_freeze", "cell_seed", "cell_mix", "cell_tap", "cell_feed",
+    "riptide_active", "riptide_spread", "riptide_tilt", "riptide_reverse", "riptide_span", "riptide_catch",
+    "riptide_grip", "riptide_mix", "riptide_tap", "riptide_feed"
 };
 
 enum Module
@@ -171,7 +177,7 @@ enum Module
     tapeModule, tremoloModule, saturationModule, resamplerModule, chorusModule, delayModule,
     reverseModule, reverbModule, stretchModule, vhsModule, grainModule, spectralModule, convolutionModule, resonatorModule,
     vocoderModule, pitchModule, destructorModule, tonewheelModule, slurryModule, compressorModule, pigmentModule,
-    cellModule, moduleCount
+    cellModule, riptideModule, moduleCount
 };
 using ChainOrder = std::array<Module, moduleCount>;
 // The chain as it runs. A custom rack holds at most cartridgeSlots cards, but a preset's fixed rack runs every effect
@@ -181,7 +187,8 @@ static_assert(moduleCount == rack::editorModuleCount);
 constexpr std::array cartridgePrefixes { "tape_", "tremolo_", "saturation_", "resampler_", "chorus_",
                                          "delay_", "reverse_", "reverb_", "stretch_", "vhs_", "grain_", "spectral_",
                                          "convolution_", "resonator_", "vocoder_", "pitch_", "distortion_",
-                                         "tonewheel_", "slurry_", "compressor_", "pigment_", "cell_" };
+                                         "tonewheel_", "slurry_", "compressor_", "pigment_", "cell_",
+                                         "riptide_" };
 // The modules that existed when the patch buses were added. Their Tap and Feed were registered in one loop; a
 // module appended after them registers its own pair in its own block, so no earlier parameter ever moves.
 constexpr size_t patchedModules = compressorModule + 1;
@@ -190,19 +197,19 @@ constexpr std::array<Parameter, moduleCount> tapParameters {
     tapeTap, tremoloTap, saturationTap, resamplerTap, chorusTap, delayTap,
     reverseTap, reverbTap, stretchTap, vhsTap, grainTap, spectralTap,
     convolutionTap, resonatorTap, vocoderTap, pitchTap, distortionTap, tonewheelTap,
-    slurryTap, compressorTap, pigmentTap, cellTap };
+    slurryTap, compressorTap, pigmentTap, cellTap, riptideTap };
 constexpr std::array<Parameter, moduleCount> feedParameters {
     tapeFeed, tremoloFeed, saturationFeed, resamplerFeed, chorusFeed, delayFeed,
     reverseFeed, reverbFeed, stretchFeed, vhsFeed, grainFeed, spectralFeed,
     convolutionFeed, resonatorFeed, vocoderFeed, pitchFeed, distortionFeed, tonewheelFeed,
-    slurryFeed, compressorFeed, pigmentFeed, cellFeed };
+    slurryFeed, compressorFeed, pigmentFeed, cellFeed, riptideFeed };
 
 constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationActive, resamplerActive,
                                         chorusActive, delayActive, reverseActive, reverbActive, stretchActive,
                                         vhsActive, grainActive, spectralActive, convolutionActive,
                                         resonatorActive, vocoderActive, pitchActive, distortionActive,
                                         tonewheelActive, slurryActive, compressorActive, pigmentActive,
-                                        cellActive };
+                                        cellActive, riptideActive };
 // Sessions saved before version 11 packed a custom rack of up to 12 cards into one 64-bit word: 5 bits per slot
 // (instance + 2; 0 ends the list, 1 is an empty slot), with the top bit marking the rack as custom.
 constexpr uint64_t legacyCustomRack = uint64_t{1} << 63;
@@ -351,6 +358,7 @@ struct EffectBank
     rack::Clutch clutchEffect;
     rack::Pigment pigmentEffect;
     rack::SonicCell cellEffect;
+    rack::Riptide riptideEffect;
     rack::AnalogMotion analogMotion;
     std::array<juce::SmoothedValue<float>, moduleCount> moduleWet;
     // A cartridge just put into the rack swells in from silence while its card drops out of the dock, instead of
@@ -626,6 +634,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(cellMix, "Sonic Cell Mix", "%", 0, 100, .1f, 100);
     choice(cellTap, "Sonic Cell Tap", { "Off", "A", "B" }, 0);
     choice(cellFeed, "Sonic Cell Feed", { "Main", "A", "B" }, 0);
+    // Riptide. Spread at 0 is every band at speed one, which is the input exactly.
+    // See docs/superpowers/specs/2026-12-07-riptide-design.md.
+    toggle(riptideActive, "Riptide Active", false);
+    number(riptideSpread, "Riptide Spread", "%", 0, 100, .1f, 50);
+    number(riptideTilt, "Riptide Tilt", "%", -100, 100, .1f, 0);
+    number(riptideReverse, "Riptide Reverse", "%", 0, 100, .1f, 0);
+    number(riptideSpan, "Riptide Span", "ms", 20, 120, 1, 60);
+    choice(riptideCatch, "Riptide Catch", rack::Riptide::catchNames(), 0);
+    number(riptideGrip, "Riptide Grip", "%", 0, 100, .1f, 25);
+    number(riptideMix, "Riptide Mix", "%", 0, 100, .1f, 100);
+    choice(riptideTap, "Riptide Tap", { "Off", "A", "B" }, 0);
+    choice(riptideFeed, "Riptide Feed", { "Main", "A", "B" }, 0);
     toggle(transportStop, "Tape Stop", false);
     number(transportStopTime, "Tape Stop Time", "ms", 50, 4000, 1, 900, 700);
     number(transportStartTime, "Tape Start Time", "ms", 20, 2000, 1, 350, 300);
@@ -814,6 +834,7 @@ public:
             bank.clutchEffect.prepare(sampleRate, clutchControls(routed, layer));
             bank.pigmentEffect.prepare(sampleRate, pigmentControls(routed, layer));
             bank.cellEffect.prepare(sampleRate, cellControls(routed, layer));
+            bank.riptideEffect.prepare(sampleRate, riptideControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 rack::initialise(bank.moduleWet[i], sampleRate, value(enabledParameters[i], layer), powerSeconds);
@@ -939,6 +960,7 @@ public:
             bank.clutchEffect.beginBlock(clutchControls(routed, layer), playHead);
             bank.pigmentEffect.beginBlock(pigmentControls(routed, layer), pigmentExchange, playHead);
             bank.cellEffect.beginBlock(cellControls(routed, layer), playHead);
+            bank.riptideEffect.beginBlock(riptideControls(routed, layer), playHead);
             for (size_t i = 0; i < enabledParameters.size(); ++i)
                 bank.moduleWet[i].setTargetValue(value(enabledParameters[i], layer));
         }
@@ -1138,7 +1160,7 @@ public:
     void getStateInformation(juce::MemoryBlock& output) override
     {
         auto updated = state.copyState();
-        updated.setProperty("stateVersion", 18, nullptr);
+        updated.setProperty("stateVersion", 19, nullptr);
         if (const auto [order, custom] = layout.load(); custom)
             updated.setProperty("cartridges", cartridgeList(order), nullptr);
         updated.setProperty("shapeCurve", shapeCurve(0).toText(), nullptr);
@@ -1217,7 +1239,7 @@ private:
         {
             const auto restored = juce::ValueTree::fromXml(*xml);
             const auto version = static_cast<int>(restored.getProperty("stateVersion", 1));
-            if (version < 1 || version > 18)
+            if (version < 1 || version > 19)
                 return false;
 
             rackGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -1252,12 +1274,13 @@ private:
                     order = parseCartridges(restored.getProperty("cartridges").toString());
                 // Racks saved before the Pitch cartridge numbered second copies from 15, before Destructor from 16,
                 // before Tonewheel and Slurry from 17, before Clutch from 19, before Pigment from 20 and before
-                // SONIC CELL from 21; they now start at moduleCount.
-                if (version <= 17)
+                // SONIC CELL from 21 and before Riptide from 22; they now start at moduleCount.
+                if (version <= 18)
                 {
                     const auto previous = version == 11 ? pitchModule : version == 12 ? destructorModule
                                         : version == 13 ? tonewheelModule : version <= 15 ? compressorModule
-                                        : version == 16 ? pigmentModule : cellModule;
+                                        : version == 16 ? pigmentModule : version == 17 ? cellModule
+                                        : riptideModule;
                     for (auto& item : order)
                         if (item >= previous)
                             item += moduleCount - previous;
@@ -1639,6 +1662,11 @@ private:
         return banks[instance / moduleCount].pigmentEffect.picture();
     }
 
+    rack::RiptidePicture riptidePicture(int instance) const override
+    {
+        return banks[instance / moduleCount].riptideEffect.picture();
+    }
+
     rack::SonicCellPicture cellPicture(int instance) const override
     {
         return banks[instance / moduleCount].cellEffect.picture();
@@ -1843,6 +1871,7 @@ private:
                 case compressorModule: bank.clutchEffect.process(frame, channelCount, wet); break;
                 case pigmentModule: bank.pigmentEffect.process(frame, channelCount, wet); break;
                 case cellModule: bank.cellEffect.process(frame, channelCount, wet); break;
+                case riptideModule: bank.riptideEffect.process(frame, channelCount, wet); break;
                 case moduleCount: jassertfalse; break;
             }
             // What the card added, at the Mix it is set to. A difference rather than a second pass at Mix 100 %:
@@ -1920,6 +1949,7 @@ private:
         bank.clutchEffect.setTargets(clutchControls(routed, layer));
         bank.pigmentEffect.setTargets(pigmentControls(routed, layer));
         bank.cellEffect.setTargets(cellControls(routed, layer));
+        bank.riptideEffect.setTargets(riptideControls(routed, layer));
     }
     float globalPitchAmount() const { return value(globalPitch) + .01f * value(globalDetune); }
 
@@ -1962,6 +1992,7 @@ private:
         result[compressorModule] = compressorModule;
         result[pigmentModule] = pigmentModule;
         result[cellModule] = cellModule;
+        result[riptideModule] = riptideModule;
         return result;
     }
 
@@ -2186,6 +2217,19 @@ private:
         c.ghostDivision = juce::jlimit(0, 25, option(compressorGhostDivision, layer));
         c.drive = route(percent(compressorDrive, layer), m, rack::compressorDriveTarget, 0, 1);
         c.mix = route(percent(compressorMix, layer), m, rack::compressorMixTarget, 0, 1);
+        return c;
+    }
+
+    rack::RiptideControls riptideControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::RiptideControls c;
+        c.spread = route(percent(riptideSpread, layer), m, rack::riptideSpreadTarget, 0, 1);
+        c.tilt = route(value(riptideTilt, layer) * .01f, m, rack::riptideTiltTarget, -1, 1);
+        c.reverse = route(percent(riptideReverse, layer), m, rack::riptideReverseTarget, 0, 1);
+        c.spanMs = route(value(riptideSpan, layer), m, rack::riptideSpanTarget, 20, 120);
+        c.catchMode = juce::jlimit(0, rack::Riptide::catchNames().size() - 1, option(riptideCatch, layer));
+        c.grip = route(percent(riptideGrip, layer), m, rack::riptideGripTarget, 0, 1);
+        c.mix = route(percent(riptideMix, layer), m, rack::riptideMixTarget, 0, 1);
         return c;
     }
 

@@ -34,14 +34,14 @@ struct Theme
 };
 
 // Panel colours follow the original hand-painted finishes.
-constexpr std::array<juce::uint32, 22> faceColours {
+constexpr std::array<juce::uint32, 23> faceColours {
     0xffc8b38c, 0xff8a3a2c, 0xff9c7040, 0xff44515b, 0xffc2581c, 0xff4e3444, 0xff5a613d, 0xff3c5a5f, 0xff2d2b52,
     0xff2b2e33, 0xff1f4a3b, 0xff2b2a5c, 0xff5b2e1c, 0xffd8c8a2, 0xff1f3d4a, 0xff4b1d3f, 0xff1b1b1f, 0xff4a2f1e, 0xff26361a,
-    0xff53121f, 0xff14161c, 0xffa81c14 };
-constexpr std::array<juce::uint32, 22> inspectorColours {
+    0xff53121f, 0xff14161c, 0xffa81c14, 0xff7fae9f };
+constexpr std::array<juce::uint32, 23> inspectorColours {
     0xff4c443f, 0xff4d393a, 0xff4a3c31, 0xff384044, 0xff4f3e30, 0xff403742, 0xff3e4238, 0xff2f4044, 0xff2c2a42,
     0xff2a2d31, 0xff233a32, 0xff29284a, 0xff3e2a22, 0xff4a4237, 0xff22343c, 0xff3a2233, 0xff2a2224, 0xff33221a, 0xff1d2a14,
-    0xff3a2026, 0xff1f2230, 0xff472220 };
+    0xff3a2026, 0xff1f2230, 0xff472220, 0xff3c4f48 };
 // The VHS sleeve's rainbow, red through blue.
 constexpr std::array<juce::uint32, 5> vhsRainbow { 0xffe8362f, 0xfff28c1c, 0xfff5cf1d, 0xff3fb24c, 0xff2c7fd6 };
 const Colour stretchAmber { 0xffffb347 };
@@ -83,6 +83,10 @@ const Colour clutchOxblood { 0xff6e1a2a };
 const Colour cellScarlet { 0xffa81c14 };
 const Colour cellCoral { 0xffff6a52 };
 const Colour cellBone { 0xfff3e7dc };
+// Riptide's sea foam. The only pale green face in the rack, and the only light face with a dark header, so it
+// reads as a different family of card at a glance rather than as another dark one.
+const Colour riptideDeep { 0xff0d3b36 };
+const Colour riptideSurf { 0xffd8fff4 };
 
 Colour spectrumColour(float u, float brightness = 1.f)
 {
@@ -94,7 +98,7 @@ bool hasHeader(size_t effect)
 {
     return effect == 0 || effect == 4 || effect == 5 || effect == 7 || effect == 8 || effect == 9 || effect == 10 || effect == 11
         || effect == 12 || effect == 13 || effect == 14 || effect == 15 || effect == 16 || effect == 18
-        || effect == 19 || effect == 20 || effect == 21;
+        || effect == 19 || effect == 20 || effect == 21 || effect == 22;
 }
 
 // Card layouts are written for controls between y = 44 and 226. Cards without a header stretch that range
@@ -802,6 +806,36 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
             mirrored.applyTransform(juce::AffineTransform::verticalFlip(0).translated(0, a.getCentreY() * 2.f));
             g.setColour(clutchCyan.withAlpha(.5f));
             g.strokePath(mirrored, juce::PathStrokeType(h * .018f, juce::PathStrokeType::curved));
+            break;
+        }
+        case 22: // Riptide: one wavefront broken into bands that have slid apart, some of them running backwards.
+        {
+            verticalFill(g, a, Colour(0xff9fc9bd), Colour(0xff4d7a71));
+            g.fillRect(a);
+            // Each stripe is a band, and how far it has slid is how far its read head has drifted.
+            constexpr std::array slide { 0.f, .08f, .19f, .31f, .4f, .34f, .2f, .04f, -.12f, -.26f, -.34f, -.3f };
+            const auto rows = static_cast<int>(slide.size());
+            const auto height = a.getHeight() * .86f / static_cast<float>(rows);
+            for (int r = 0; r < rows; ++r)
+            {
+                const auto offset = slide[static_cast<size_t>(r)] * a.getWidth() * .5f;
+                const auto backwards = r >= rows - 3;
+                const auto bar = AreaF(a.getCentreX() - a.getWidth() * .2f + offset,
+                                       a.getY() + a.getHeight() * .07f + height * static_cast<float>(r),
+                                       a.getWidth() * .4f, height * .62f);
+                g.setColour((backwards ? riptideSurf : riptideDeep).withAlpha(backwards ? .9f : .72f));
+                g.fillRect(bar);
+                // A backwards band gets an arrowhead on its left, so the one that is running the other way shows.
+                if (backwards)
+                {
+                    juce::Path head;
+                    head.addTriangle(bar.getX() - height * .5f, bar.getCentreY(), bar.getX(), bar.getY(),
+                                     bar.getX(), bar.getBottom());
+                    g.fillPath(head);
+                }
+            }
+            g.setColour(riptideDeep.withAlpha(.3f));
+            g.fillRect(AreaF(a.getCentreX() - .6f, a.getY() + a.getHeight() * .05f, 1.2f, a.getHeight() * .9f));
             break;
         }
         case 21: // Sonic Cell: a row of learned events, one of them lit as the donor, feeding the one being played.
@@ -1845,6 +1879,32 @@ void gripRow(juce::Graphics& g, AreaF band, juce::Random& random)
     }
 }
 
+// A deep sea rule, the Riptide card's divider under its header.
+void tideRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::white.withAlpha(.3f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    g.setGradientFill(ColourGradient(riptideDeep, x0, y, riptideSurf, x1, y, false));
+    g.drawLine(x0, y, x1, y, 1.8f);
+}
+
+// A row of slid stripes, the Riptide card's ornament: the bands drifted apart, a few of them running the other
+// way. `random` sets how far each one has gone, so no two cards in a rack read the same.
+void tideRow(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto count = juce::jmax(10, static_cast<int>(band.getWidth() / 9.f));
+    const auto slot = band.getWidth() / static_cast<float>(count);
+    for (int i = 0; i < count; ++i)
+    {
+        const auto drift = (random.nextFloat() * 2.f - 1.f) * slot * .9f;
+        const auto backwards = drift < -slot * .4f;
+        const auto bar = AreaF(band.getX() + slot * static_cast<float>(i) + drift, band.getY() + 1.f,
+                               juce::jmax(1.6f, slot * .5f), band.getHeight() - 2.f);
+        g.setColour((backwards ? riptideSurf : riptideDeep).withAlpha(backwards ? .85f : .6f));
+        g.fillRect(bar);
+    }
+}
+
 // A coral rule, the Sonic Cell card's divider under its header.
 void cellRule(juce::Graphics& g, float x0, float x1, float y)
 {
@@ -2299,6 +2359,18 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
                 gripRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
                 break;
             }
+            case 22: // Riptide: sea-foam flake under a deep header, a sea rule and a row of slid bands.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff11433d), Colour(0xff06211e));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.1f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                tideRule(g, face.getX(), face.getRight(), split);
+                tideRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
+                break;
+            }
             case 21: // Sonic Cell: scarlet flake under a smoked header, a coral rule and a row of learned cells.
             {
                 metalFlake(g, body, colour, random, 900);
@@ -2637,6 +2709,19 @@ void title(juce::Graphics& g, Area area, const juce::String& text, size_t effect
             }
             break;
         }
+        case 22: // Dark letters on the pale face, followed by three stripes that have slid apart.
+        {
+            print(Colours::white.withAlpha(.35f), 0, 1.2f);
+            print(riptideDeep);
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto x = ink.getRight() + 5.f + static_cast<float>(i) * 4.5f;
+                const auto drift = ink.getHeight() * .18f * static_cast<float>(i - 1);
+                g.setColour((i == 2 ? riptideSurf : riptideDeep).withAlpha(.9f));
+                g.fillRect(AreaF(x - 1.5f, ink.getY() + drift, 3.f, ink.getHeight() * .8f));
+            }
+            break;
+        }
         case 21: // Cream letters followed by three cells, the middle one lit.
         {
             print(Colours::black.withAlpha(.7f), 0, 1.2f);
@@ -2783,7 +2868,9 @@ std::array<CardTile, 4> cardLayout(size_t effect)
         // Pigment: the hue bars fill the top, with all four knobs in a row below them.
         case 20:
         // Sonic Cell: the cell strip and the gain field fill the top, with all four knobs in a row below.
-        case 21: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
+        case 21:
+        // Riptide: the band drift fills the top, with all four knobs in a row below it.
+        case 22: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
         default: return { small(6, 46, 84, 84), hero(96, 46, 138, 98), small(6, 138, 84, 86), small(118, 144, 100, 82) };
     }
 }
@@ -2791,7 +2878,7 @@ std::array<CardTile, 4> cardLayout(size_t effect)
 Area cardScreen(size_t effect)
 {
     const auto e = safeEffect(effect);
-    return (e >= 8 && e <= 15) || e == 19 || e == 20 || e == 21 ? Area(8, 50, 224, 80) : Area();
+    return (e >= 8 && e <= 15) || (e >= 19 && e <= 22) ? Area(8, 50, 224, 80) : Area();
 }
 
 void electricFrame(juce::Graphics& g, AreaF frame, float reach, float intensity, juce::uint32 seed)
@@ -3183,6 +3270,13 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
                 cyanRule(g, face.getX(), face.getRight(), split);
                 gripRow(g, bottomBand.reduced(14, 1), random);
                 break;
+            case 22: // Riptide: sea-foam flake under a deep header, a sea rule and a row of slid bands.
+                metalFlake(g, body, colour, random, 2600);
+                verticalFill(g, header, Colour(0xff11433d), Colour(0xff06211e));
+                g.fillRect(header);
+                tideRule(g, face.getX(), face.getRight(), split);
+                tideRow(g, bottomBand.reduced(14, 1), random);
+                break;
             case 21: // Sonic Cell: scarlet flake under a smoked header, a coral rule and a row of learned cells.
                 metalFlake(g, body, colour, random, 2600);
                 verticalFill(g, header, Colour(0xff5e0f0b), Colour(0xff1c0403));
@@ -3560,6 +3654,17 @@ void knob(juce::Graphics& g, Point c, float diameter, float angle, size_t effect
             indexLine(g, c, angle, r * .6f, r * .92f, line, clutchCyan);
             capShadow(g, c, r * .52f);
             turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            break;
+        }
+        case 22: // Riptide: a sea-foam skirt with a deep index under a polished chrome cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xffb9d8cd));
+            matte(g, c, r - 1.5f, Colour(0xff6c968b));
+            edgeLight(g, c, r);
+            indexLine(g, c, angle, r * .6f, r * .92f, line, riptideDeep);
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff40524d), Colour(0xffdff2ec), 1.1f);
             break;
         }
         case 21: // Sonic Cell: a scarlet skirt with a coral index under a bone cap.
