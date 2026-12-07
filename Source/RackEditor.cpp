@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <vector>
 
 namespace rack
@@ -357,6 +358,16 @@ public:
         const auto area = knobArea(slider, layout.sliderBounds).translated(static_cast<float>(slider.getX()),
                                                                           static_cast<float>(slider.getY()));
         return area.getWidth() >= 12 ? area : juce::Rectangle<float>();
+    }
+
+    // Where a cable plugs into this tile's knob, in tile coordinates: the socket the tile already paints beside
+    // it. A panel that runs a cable to one of its knobs ends it here, on the socket, rather than somewhere near.
+    std::optional<juce::Point<float>> knobSocket()
+    {
+        const auto area = knob();
+        if (area.isEmpty())
+            return {};
+        return inputSocket(slider, area);
     }
 
     // A narrow tile would clip its knob's long shadow, so the panel holding it can paint the shadow instead.
@@ -7997,8 +8008,11 @@ struct Rope
 // One frame of the rope: Verlet points under gravity, held at both ends, given some slack and resting on the
 // deck's floor. Once it has settled it sleeps, untouched, until an end moves; so a rope never creeps without
 // being repainted. Returns true when the rope moved this frame.
+// `ease` scales the slack: 1 is a lead across the deck, and a fraction of that is a patch cable crossing a
+// few dozen pixels inside a panel, which would otherwise be given a deck's worth of excess rope to dump into a
+// very short gap and hang as a flat-bottomed trough with square shoulders.
 bool step(Rope& rope, juce::Point<float> from, juce::Point<float> to, std::optional<juce::Point<float>> exit,
-                 float floor, bool simulate)
+                 float floor, bool simulate, float ease = 1.f)
 {
     constexpr auto count = Rope::points;
     // Held points: the jack end, the plug end and, when the plug points somewhere, the plug's stiff tail.
@@ -8009,7 +8023,7 @@ bool step(Rope& rope, juce::Point<float> from, juce::Point<float> to, std::optio
         rope.ready = false;
     const auto straight = from.getDistanceFrom(to);
     // Only a little longer than the straight run: a gentle sag, never a loop lying on the deck.
-    const auto slack = straight * (1.025f + .012f * rope.stir) + 6.f;
+    const auto slack = straight * (1.f + (.025f + .012f * rope.stir) * ease) + 6.f * ease;
     const auto segment = slack / static_cast<float>(count - 1);
     if (!rope.ready)
     {
@@ -8116,29 +8130,49 @@ juce::Path ropePath(const Rope& rope)
     return path;
 }
 
-void strokeCable(juce::Graphics& g, const juce::Path& path, juce::Colour colour, float alpha)
+// `scale` thins the whole cable -- core, shadow and highlight together -- for a panel where a deck-weight
+// lead would be half the height of the row it crosses.
+void strokeCable(juce::Graphics& g, const juce::Path& path, juce::Colour colour, float alpha, float scale = 1.f)
 {
     g.setColour(juce::Colours::black.withAlpha(.32f * alpha));
-    g.strokePath(path, juce::PathStrokeType(5.f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
-                 juce::AffineTransform::translation(3.f, 6.f));
+    g.strokePath(path, juce::PathStrokeType(5.f * scale, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
+                 juce::AffineTransform::translation(3.f * scale, 6.f * scale));
     g.setColour(colour.darker(.45f).withAlpha(alpha));
-    g.strokePath(path, juce::PathStrokeType(4.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.strokePath(path, juce::PathStrokeType(4.6f * scale, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.setColour(colour.withAlpha(alpha));
-    g.strokePath(path, juce::PathStrokeType(3.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.strokePath(path, juce::PathStrokeType(3.2f * scale, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.setColour(juce::Colours::white.withAlpha(.3f * alpha));
-    g.strokePath(path, juce::PathStrokeType(1.f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
-                 juce::AffineTransform::translation(-.6f, -.9f));
+    g.strokePath(path, juce::PathStrokeType(1.f * scale, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
+                 juce::AffineTransform::translation(-.6f * scale, -.9f * scale));
+}
+
+// A panel socket: the same chrome ring round a dark hole the deck's knobs wear, at whatever size the panel has
+// room for. Drawn whether or not anything is plugged into it, so an empty TAP or FEED is visibly a place a cable
+// could go rather than simply nothing.
+void paintSocket(juce::Graphics& g, juce::Point<float> centre, float size, float alpha)
+{
+    const auto ring = juce::Rectangle<float>(size, size).withCentre(centre);
+    g.setColour(juce::Colours::black.withAlpha(.45f * alpha));
+    g.fillEllipse(ring.translated(.6f, 1.f).expanded(.6f));
+    g.setGradientFill(juce::ColourGradient(juce::Colour(0xffe4e7ea).withAlpha(alpha), ring.getX(), ring.getY(),
+                                           juce::Colour(0xff5a5e63).withAlpha(alpha), ring.getRight(),
+                                           ring.getBottom(), false));
+    g.fillEllipse(ring);
+    g.setColour(juce::Colour(0xff050607).withAlpha(juce::jmin(1.f, .6f + alpha * .4f)));
+    g.fillEllipse(ring.reduced(size * .26f));
 }
 
 // A jack plug: a coloured boot and a nickel sleeve pointing along the cable's last stretch.
 // A jack plug pushed into a panel socket, seen from above like the rest of the deck: a round coloured boot with
 // a turned metal cap, its shadow falling down and to the right. `towards` is unused for the round plug but kept
 // for where the cable comes from.
-void paintPlug(juce::Graphics& g, juce::Point<float> tip, juce::Point<float>, juce::Colour colour, float alpha)
+void paintPlug(juce::Graphics& g, juce::Point<float> tip, juce::Point<float>, juce::Colour colour, float alpha,
+               float size = 13.f)
 {
-    const auto boot = juce::Rectangle<float>(13.f, 13.f).withCentre(tip);
+    const auto scale = size / 13.f;
+    const auto boot = juce::Rectangle<float>(size, size).withCentre(tip);
     g.setColour(juce::Colours::black.withAlpha(.4f * alpha));
-    g.fillEllipse(boot.translated(1.5f, 2.5f).expanded(.5f));
+    g.fillEllipse(boot.translated(1.5f * scale, 2.5f * scale).expanded(.5f * scale));
     g.setGradientFill(juce::ColourGradient(colour.brighter(.35f).withAlpha(alpha), boot.getX(), boot.getY(),
                                            colour.darker(.55f).withAlpha(alpha), boot.getRight(), boot.getBottom(), false));
     g.fillEllipse(boot);
@@ -8150,14 +8184,15 @@ void paintPlug(juce::Graphics& g, juce::Point<float> tip, juce::Point<float>, ju
     {
         const auto a = static_cast<float>(k) * juce::MathConstants<float>::twoPi / 12.f;
         const juce::Point<float> direction(std::cos(a), std::sin(a));
-        g.drawLine(juce::Line<float>(tip + direction * 4.6f, tip + direction * 6.2f), .7f);
+        g.drawLine(juce::Line<float>(tip + direction * 4.6f * scale, tip + direction * 6.2f * scale), .7f * scale);
     }
-    const auto cap = boot.reduced(3.6f);
+    const auto cap = boot.reduced(3.6f * scale);
     g.setGradientFill(juce::ColourGradient(juce::Colour(0xfff2f4f6).withAlpha(alpha), cap.getX(), cap.getY(),
                                            juce::Colour(0xff6e7378).withAlpha(alpha), cap.getRight(), cap.getBottom(), false));
     g.fillEllipse(cap);
     g.setColour(juce::Colours::white.withAlpha(.5f * alpha));
-    g.fillEllipse(juce::Rectangle<float>(2.f, 2.f).withCentre(cap.getCentre().translated(-1.f, -1.f)));
+    g.fillEllipse(juce::Rectangle<float>(2.f * scale, 2.f * scale)
+                      .withCentre(cap.getCentre().translated(-1.f * scale, -1.f * scale)));
 }
 
 }
@@ -8284,33 +8319,33 @@ public:
                        diagram.withWidth(18).withX(diagram.getRight() - railRight(bus) - 9),
                        juce::Justification::centred);
         }
-        // The rails run on out of the scroll window and down into their Return knobs, so a tap plainly ends up
-        // somewhere rather than at the edge of a list.
+        // The rails leave the list and run to their Return knobs. The long stretch is drawn here, under the
+        // footer's tiles, so it may pass behind the other Return's caption; the last stretch and the plug are
+        // drawn again in paintOverChildren, on top, so the cable visibly ends in its knob's socket.
         for (int bus = 0; bus < rack::busCount; ++bus)
-        {
-            const auto x = static_cast<float>(view.getRight() - 10 - railRight(bus));
-            const auto top = static_cast<float>(view.getBottom());
-            if (returns.size() <= static_cast<size_t>(bus))
-                continue;
-            const auto target = returns[static_cast<size_t>(bus)]->getBounds().toFloat();
-            // A rail leaves the list and curves down into its own Return knob, so a tap plainly ends up
-            // somewhere. Drawn as a curve rather than a line and a right angle: a right angle across the width
-            // of the panel reads as a border, not as a cable going anywhere.
-            juce::Path drop;
-            drop.startNewSubPath(x, top);
-            drop.lineTo(x, target.getY() - 26.f);
-            drop.cubicTo(x, target.getY() - 8.f, target.getCentreX(), target.getY() - 26.f,
-                         target.getCentreX(), target.getY() - 2.f);
-            g.setColour(patchBusColour(bus).withAlpha(.45f));
-            g.strokePath(drop, juce::PathStrokeType(2.4f, juce::PathStrokeType::curved,
-                                                    juce::PathStrokeType::rounded));
-        }
+            if (const auto run = returnRun(bus))
+            {
+                cord::strokeCable(g, run->first, patchBusColour(bus), .9f, cableScale);
+                cord::strokeCable(g, run->second, patchBusColour(bus), .9f, cableScale);
+            }
         if (list.empty())
         {
             g.setColour(juce::Colour(0xff6f8088));
             g.setFont(readoutFont(12.f));
             g.drawText("Put a cartridge in the rack to patch it.", view.getBounds(), juce::Justification::centred);
         }
+    }
+
+    // The last stretch of each Return cable and its plug, over the footer's tiles: a cable lies on top of the
+    // panel it is plugged into, and the plug has to be drawn after the knob or the knob covers it.
+    void paintOverChildren(juce::Graphics& g) override
+    {
+        for (int bus = 0; bus < rack::busCount; ++bus)
+            if (const auto run = returnRun(bus))
+            {
+                cord::strokeCable(g, run->second, patchBusColour(bus), .9f, cableScale);
+                cord::paintPlug(g, run->second.getCurrentPosition(), {}, patchBusColour(bus), 1.f, plugSize);
+            }
     }
 
     void resized() override
@@ -8321,7 +8356,9 @@ public:
         noteArea = area.removeFromTop(40).toFloat();
         captionArea = area.removeFromTop(18).toFloat();
         auto footer = area.removeFromBottom(74);
-        view.setBounds(area.withTrimmedBottom(6));
+        // The list stops short of the footer: the band left over is the lane the two Return cables run along
+        // on their way to their knobs, and without it they can only cut straight across the tiles.
+        view.setBounds(area.withTrimmedBottom(returnLane));
         rows.setSize(view.getWidth() - 10, juce::jmax(view.getHeight(), static_cast<int>(list.size()) * rowHeight + 4));
         for (size_t i = 0; i < list.size(); ++i)
         {
@@ -8363,6 +8400,21 @@ private:
                  static_cast<float>(2 + index * rowHeight + rowHeight / 2) };
     }
 
+    // The two jacks on a card's place in the chain: FEED above the node (the sound coming in), TAP below it
+    // (the sound going out), both clear of the node's ring so a plug seats in a hole rather than over a dot.
+    juce::Point<float> socketOn(int index, bool tap) const
+    {
+        return node(index).translated(17.f, tap ? 8.f : -8.f);
+    }
+
+    // The plug's stiff tail, so a cable arrives along the way it is pointing. On the deck that is a fixed 13px;
+    // here a run is barely sixty, and a fixed tail would eat a quarter of it and leave the slack nowhere to go
+    // but straight down.
+    static float tailFor(juce::Point<float> a, juce::Point<float> b)
+    {
+        return juce::jmin(5.f, a.getDistanceFrom(b) * .1f);
+    }
+
     juce::Point<float> railAt(int bus, float y) const
     {
         return { static_cast<float>(rows.getWidth() - railRight(bus)), y };
@@ -8383,6 +8435,26 @@ private:
                             || row->feed.getSelectedItemIndex() == bus + 1;
             g.setColour(patchBusColour(bus).withAlpha(used ? .7f : .3f));
             g.drawLine(x, 0.f, x, floor, 2.6f);
+        }
+
+        // Each card's own little jack panel: a plate hung off its place on the chain, with a hole for TAP and
+        // a hole for FEED whether or not anything is in them. Hung off the node rather than floating beside it,
+        // because a plug seventeen pixels from a dot reads as a cable that has come loose, while a plug in a
+        // plate that is plainly part of the card reads as a cable that is in. Drawn before the chain, so the
+        // chain and its chevrons still run down the front of them.
+        for (size_t i = 0; i < list.size(); ++i)
+        {
+            const auto here = node(static_cast<int>(i));
+            const auto out = socketOn(static_cast<int>(i), true);
+            const auto in = socketOn(static_cast<int>(i), false);
+            const auto plate = juce::Rectangle<float>(here.x - 3.f, in.y - 8.f, out.x - here.x + 12.f,
+                                                      out.y - in.y + 16.f);
+            g.setColour(juce::Colour(0xff161f25));
+            g.fillRoundedRectangle(plate, 4.f);
+            g.setColour(juce::Colours::white.withAlpha(.07f));
+            g.drawRoundedRectangle(plate.reduced(.5f), 4.f, 1.f);
+            cord::paintSocket(g, out, socketSize, list[i]->tap.getSelectedItemIndex() > 0 ? 1.f : .55f);
+            cord::paintSocket(g, in, socketSize, list[i]->feed.getSelectedItemIndex() > 0 ? 1.f : .55f);
         }
 
         // The chain, running down the list. The segment above a card that feeds from a bus is drawn broken,
@@ -8436,36 +8508,44 @@ private:
             g.setColour(tapped > 0 || fed > 0 ? juce::Colours::white.withAlpha(.95f) : juce::Colour(0xff9fb0b8));
             g.drawText(list[i]->name, row.withWidth(nameWidth).translated(10, 0), juce::Justification::centredLeft);
 
-            // The cables. A tap leaves the card's output and is plugged into the rail; a feed leaves the rail and
-            // is plugged into the card's input. Which end carries the plug is which end the signal arrives at.
             const auto here = node(static_cast<int>(i));
-            const auto out = here.translated(8.f, 6.f);
-            const auto in = here.translated(8.f, -6.f);
+            const auto out = socketOn(static_cast<int>(i), true);
+            const auto in = socketOn(static_cast<int>(i), false);
+
+            // The cables. Both ends carry a plug, because both ends are plugged into something: a jack on the
+            // card and a point on the rail. An earlier pass put the plug only on the end the signal arrives at,
+            // which is true of the signal and says nothing to the eye -- it read as a cable that had come loose.
             // Hung, not stepped. The physics is advanced once a frame in timerCallback; integrating it here as
             // well would run gravity on every repaint, and the panel would be drawing a cable still swinging
             // from the last one.
             if (tapped > 0)
             {
+                const auto colour = patchBusColour(tapped - 1);
                 const auto to = railAt(tapped - 1, out.y);
-                cord::step(list[i]->tapRope, out, to, to.translated(-13.f, 0.f), floor, false);
-                cord::strokeCable(g, cord::ropePath(list[i]->tapRope), patchBusColour(tapped - 1), 1.f);
-                cord::paintPlug(g, to, out, patchBusColour(tapped - 1), 1.f);
+                cord::step(list[i]->tapRope, out, to, to.translated(-tailFor(out, to), 0.f), floor, false, cableEase);
+                // A jack on the rail as well as on the card: without it the rail simply runs on through the
+                // plug, and a plug a line passes through is a bead on a wire, not a cable plugged into a bus.
+                cord::paintSocket(g, to, socketSize, 1.f);
+                cord::strokeCable(g, cord::ropePath(list[i]->tapRope), colour, 1.f, cableScale);
+                cord::paintPlug(g, out, to, colour, 1.f, plugSize);
+                cord::paintPlug(g, to, out, colour, 1.f, plugSize);
             }
             if (fed > 0)
             {
+                const auto colour = patchBusColour(fed - 1);
                 const auto from = railAt(fed - 1, in.y);
-                cord::step(list[i]->feedRope, from, in, in.translated(13.f, 0.f), floor, false);
-                cord::strokeCable(g, cord::ropePath(list[i]->feedRope), patchBusColour(fed - 1), 1.f);
-                cord::paintPlug(g, in, from, patchBusColour(fed - 1), 1.f);
+                cord::step(list[i]->feedRope, from, in, in.translated(tailFor(from, in), 0.f), floor, false, cableEase);
+                cord::paintSocket(g, from, socketSize, 1.f);
+                cord::strokeCable(g, cord::ropePath(list[i]->feedRope), colour, 1.f, cableScale);
+                cord::paintPlug(g, from, in, colour, 1.f, plugSize);
+                cord::paintPlug(g, in, from, colour, 1.f, plugSize);
             }
-            // Spine before cables would have the chain drawn over them, so the node is redrawn here, on top.
-            if (tapped > 0 || fed > 0)
-            {
-                g.setColour(juce::Colour(0xff0b1216));
-                g.fillEllipse(juce::Rectangle<float>(7.f, 7.f).withCentre(here));
-                g.setColour(juce::Colours::white.withAlpha(.9f));
-                g.drawEllipse(juce::Rectangle<float>(7.f, 7.f).withCentre(here), 1.6f);
-            }
+            // The jack plate is hung over the node's right side, so the node is redrawn here, on top of both
+            // the plate and any cable, and stays a clean ring on the chain.
+            g.setColour(juce::Colour(0xff0b1216));
+            g.fillEllipse(juce::Rectangle<float>(8.f, 8.f).withCentre(here));
+            g.setColour(tapped > 0 || fed > 0 ? juce::Colours::white.withAlpha(.9f) : juce::Colour(0xff7b8c94));
+            g.drawEllipse(juce::Rectangle<float>(8.f, 8.f).withCentre(here), 1.6f);
         }
     }
 
@@ -8479,20 +8559,21 @@ private:
         auto moved = false;
         for (size_t i = 0; i < list.size(); ++i)
         {
-            const auto here = node(static_cast<int>(i));
             if (const auto tapped = list[i]->tap.getSelectedItemIndex(); tapped > 0)
             {
-                const auto out = here.translated(8.f, 6.f);
+                const auto out = socketOn(static_cast<int>(i), true);
                 const auto to = railAt(tapped - 1, out.y);
                 // The plug's stiff tail, so the cable arrives at the rail along the way it is pointing rather
                 // than falling into it: the same thing the rack does where a lead meets a knob.
-                moved = cord::step(list[i]->tapRope, out, to, to.translated(-13.f, 0.f), floor, true) || moved;
+                moved = cord::step(list[i]->tapRope, out, to, to.translated(-tailFor(out, to), 0.f), floor, true,
+                                   cableEase) || moved;
             }
             if (const auto fed = list[i]->feed.getSelectedItemIndex(); fed > 0)
             {
-                const auto in = here.translated(8.f, -6.f);
-                moved = cord::step(list[i]->feedRope, railAt(fed - 1, in.y), in, in.translated(13.f, 0.f), floor,
-                                   true) || moved;
+                const auto in = socketOn(static_cast<int>(i), false);
+                const auto from = railAt(fed - 1, in.y);
+                moved = cord::step(list[i]->feedRope, from, in, in.translated(tailFor(from, in), 0.f), floor, true,
+                                   cableEase) || moved;
             }
         }
         if (moved)
@@ -8501,6 +8582,53 @@ private:
 
     // A little more air than the selectors need, so the cables between two rows have somewhere to hang.
     static constexpr int rowHeight = 34, nameWidth = 120, boxWidth = 86;
+    // A panel's worth of cable rather than a deck's: a thinner lead, a smaller plug, a jack to match, and only a
+    // fraction of the deck's slack, which over sixty pixels is the difference between a cable and a drainpipe.
+    // The plug is smaller than the jack it sits in, so a ring of the socket shows round it: that collar is
+    // the whole difference between a cable that ends somewhere and a cable that ends on something.
+    static constexpr float plugSize = 8.f, socketSize = 11.f, cableScale = .66f, cableEase = .3f;
+    static constexpr int returnLane = 24;
+
+    // A Return cable, in two pieces: the long run from the rail to just above its knob, and the last stretch
+    // down into the knob's socket. The run is drawn under the footer's tiles and the stretch over them, so the
+    // cable passes behind the other Return's caption and still ends, visibly, in a socket.
+    //
+    // Each bus takes its own lane out of the list -- A the higher one, because A's knob is the far one and its
+    // run crosses the whole panel, while B's drops almost straight down. On separate lanes neither crosses the
+    // other, and both leave the rail they belong to rather than meeting somewhere in the middle.
+    std::optional<std::pair<juce::Path, juce::Path>> returnRun(int bus) const
+    {
+        if (returns.size() <= static_cast<size_t>(bus))
+            return {};
+        auto* tile = returns[static_cast<size_t>(bus)].get();
+        const auto where = tile->knobSocket();
+        if (!where)
+            return {};
+        const juce::Point<float> socket(where->x + static_cast<float>(tile->getX()),
+                                        where->y + static_cast<float>(tile->getY()));
+        const auto railX = static_cast<float>(view.getRight() - 10 - railRight(bus));
+        const auto top = static_cast<float>(view.getBottom());
+        const auto lane = top + 7.f + static_cast<float>(bus) * 8.f;
+        // The cable comes down to the right of the knob and turns in sideways, the way a hand would push a
+        // plug home. Dropping straight onto the socket would run the cable through the Return's own caption,
+        // which sits directly above it.
+        const auto approach = socket.x + 17.f;
+        const auto handoff = juce::jmax(lane + 4.f, socket.y - 11.f);
+        // Room for the two corners; a run shorter than that is drawn as one curve instead of a flat line
+        // between two elbows.
+        const auto turn = juce::jmin(18.f, juce::jmax(2.f, (railX - approach) * .35f));
+
+        juce::Path run;
+        run.startNewSubPath(railX, top);
+        run.cubicTo(railX, lane - 4.f, railX - turn * .35f, lane, railX - turn, lane);
+        run.lineTo(approach + turn, lane);
+        run.cubicTo(approach + turn * .35f, lane, approach, lane + 4.f, approach, handoff);
+
+        juce::Path stretch;
+        stretch.startNewSubPath(approach, handoff);
+        stretch.cubicTo(approach, socket.y - 2.f, approach - 7.f, socket.y, socket.x, socket.y);
+        return std::make_pair(std::move(run), std::move(stretch));
+    }
 
     juce::AudioProcessorValueTreeState& state;
     std::vector<int> instances;
