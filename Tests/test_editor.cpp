@@ -1737,6 +1737,57 @@ void checkRackMigration()
 
 // The patch bay: the key on a seated card's dock bar opens it, it has a row per card in the rack with a Tap and a
 // Feed selector, and choosing a bus on one writes the host parameter straight away.
+// Pigment: the card seats, its screen takes a photograph dropped on it, and the picture reaches the processor as a
+// DNA in the saved session rather than as a path to a file that could later move.
+void checkPigmentCard()
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto opened = openEditor(processor);
+    auto& editor = *opened;
+    click(editor, "next_preset");
+    check(presetName(editor) == "Initialize", "Could not reset the rack before testing Pigment");
+    drag(editor, "pigment_cartridge", centre(editor, "add_slot"));
+    dispatch();
+    check(find(editor, "pigment_power") != nullptr, "The Pigment card did not seat in the rack");
+    for (const auto* knob : { "pigment_depth", "pigment_scan", "pigment_resonance", "pigment_mix" })
+        check(find(editor, knob) != nullptr, "The Pigment card is missing one of its four knobs");
+
+    auto& screen = control<juce::Component>(editor, "pigment_screen");
+    auto* target = dynamic_cast<juce::FileDragAndDropTarget*>(&screen);
+    check(target != nullptr, "The Pigment screen does not take dropped files");
+    check(target->isInterestedInFileDrag({ "/tmp/a-photo.png" }), "The Pigment screen refused a photograph");
+    check(! target->isInterestedInFileDrag({ "/tmp/notes.txt" }), "The Pigment screen took a file that is not an image");
+
+    // A real file on disk, read by the same code path a drop from the Finder uses.
+    const auto file = juce::File::createTempFile("png");
+    juce::Image image(juce::Image::ARGB, 32, 24, true);
+    for (int y = 0; y < image.getHeight(); ++y)
+        for (int x = 0; x < image.getWidth(); ++x)
+            image.setPixelAt(x, y, juce::Colour(0xffd02828));
+    juce::FileOutputStream out(file);
+    check(out.openedOk() && juce::PNGImageFormat().writeImageToStream(image, out), "Could not write a test photograph");
+    out.flush();
+
+    juce::MemoryBlock before;
+    processor.getStateInformation(before);
+    const auto plain = juce::AudioProcessor::getXmlFromBinary(before.getData(), static_cast<int>(before.getSize()));
+    check(! plain->hasAttribute("pigmentDna"), "A rack with no photograph should save no DNA");
+
+    target->filesDropped({ file.getFullPathName() }, 0, 0);
+    dispatch();
+    juce::MemoryBlock after;
+    processor.getStateInformation(after);
+    const auto saved = juce::AudioProcessor::getXmlFromBinary(after.getData(), static_cast<int>(after.getSize()));
+    const auto text = saved->getStringAttribute("pigmentDna");
+    check(text.isNotEmpty(), "A photograph dropped on the card did not reach the processor");
+    const auto dna = rack::PigmentDna::fromText(text);
+    check(dna.loaded, "The dropped photograph's DNA did not read back");
+    // The picture is red, so the low bands must carry it: the same claim the DSP tests make, through the editor.
+    check(dna.hue[0] > dna.hue[8], "A red photograph dropped on the card did not weight the low bands");
+    file.deleteFile();
+}
+
 void checkPatchBay(int argc, char** argv, int snapshotIndex)
 {
     const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
@@ -2220,6 +2271,7 @@ int main(int argc, char** argv)
         checkConvolutionCard(argc, argv);
         checkFullRack(argc, argv);
         checkPatchBay(argc, argv, 29);
+        checkPigmentCard();
         checkLogoFlip(argc, argv);
         checkShapePage(argc, argv);
         checkTunedCard("Resonator", { "decay", "tone", "width", "mix" }, "chord",

@@ -34,14 +34,14 @@ struct Theme
 };
 
 // Panel colours follow the original hand-painted finishes.
-constexpr std::array<juce::uint32, 20> faceColours {
+constexpr std::array<juce::uint32, 21> faceColours {
     0xffc8b38c, 0xff8a3a2c, 0xff9c7040, 0xff44515b, 0xffc2581c, 0xff4e3444, 0xff5a613d, 0xff3c5a5f, 0xff2d2b52,
     0xff2b2e33, 0xff1f4a3b, 0xff2b2a5c, 0xff5b2e1c, 0xffd8c8a2, 0xff1f3d4a, 0xff4b1d3f, 0xff1b1b1f, 0xff4a2f1e, 0xff26361a,
-    0xff53121f };
-constexpr std::array<juce::uint32, 20> inspectorColours {
+    0xff53121f, 0xff14161c };
+constexpr std::array<juce::uint32, 21> inspectorColours {
     0xff4c443f, 0xff4d393a, 0xff4a3c31, 0xff384044, 0xff4f3e30, 0xff403742, 0xff3e4238, 0xff2f4044, 0xff2c2a42,
     0xff2a2d31, 0xff233a32, 0xff29284a, 0xff3e2a22, 0xff4a4237, 0xff22343c, 0xff3a2233, 0xff2a2224, 0xff33221a, 0xff1d2a14,
-    0xff3a2026 };
+    0xff3a2026, 0xff1f2230 };
 // The VHS sleeve's rainbow, red through blue.
 constexpr std::array<juce::uint32, 5> vhsRainbow { 0xffe8362f, 0xfff28c1c, 0xfff5cf1d, 0xff3fb24c, 0xff2c7fd6 };
 const Colour stretchAmber { 0xffffb347 };
@@ -75,13 +75,20 @@ const Colour slurryMoss { 0xff5e8a2a };
 const Colour clutchCyan { 0xff2ff0d8 };
 const Colour clutchSodium { 0xfff5d76b };
 const Colour clutchOxblood { 0xff6e1a2a };
+// Pigment has no accent of its own: it is the only multicolour card in the rack, and its ornaments are the hue
+// wheel itself, drawn in the same order the DSP maps it, red at the low end and magenta at the high. Its face is
+// the darkest in the rack, an ink blue-black, so the colours on it read as light rather than as paint.
+Colour spectrumColour(float u, float brightness = 1.f)
+{
+    return Colour::fromHSV(juce::jlimit(0.f, .999f, u) * .92f, .78f, juce::jlimit(0.f, 1.f, brightness), 1.f);
+}
 
 // Cards with a quick selector keep a header strip for it; the others give the whole face to their controls.
 bool hasHeader(size_t effect)
 {
     return effect == 0 || effect == 4 || effect == 5 || effect == 7 || effect == 8 || effect == 9 || effect == 10 || effect == 11
         || effect == 12 || effect == 13 || effect == 14 || effect == 15 || effect == 16 || effect == 18
-        || effect == 19;
+        || effect == 19 || effect == 20;
 }
 
 // Card layouts are written for controls between y = 44 and 226. Cards without a header stretch that range
@@ -789,6 +796,36 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
             mirrored.applyTransform(juce::AffineTransform::verticalFlip(0).translated(0, a.getCentreY() * 2.f));
             g.setColour(clutchCyan.withAlpha(.5f));
             g.strokePath(mirrored, juce::PathStrokeType(h * .018f, juce::PathStrokeType::curved));
+            break;
+        }
+        case 20: // Pigment: a photograph's twelve hues standing as bars, with the scan window over them, on ink.
+        {
+            verticalFill(g, a, Colour(0xff1b1f2a), Colour(0xff06070a));
+            g.fillRect(a);
+            // A made-up DNA, so the label shows the card doing its one trick: a warm picture whose reds ring low.
+            constexpr std::array heights { .34f, .62f, .88f, .7f, .44f, .26f, .2f, .3f, .52f, .4f, .24f, .16f };
+            const auto step = a.getWidth() * .072f;
+            const auto left = a.getCentreX() - step * 6.f + step * .5f;
+            for (int k = 0; k < 12; ++k)
+            {
+                const auto u = static_cast<float>(k) / 11.f;
+                const auto bar = AreaF(left + step * static_cast<float>(k) - step * .32f,
+                                       a.getBottom() - a.getHeight() * (.08f + heights[static_cast<size_t>(k)] * .74f),
+                                       step * .64f, a.getHeight() * heights[static_cast<size_t>(k)] * .74f);
+                g.setColour(spectrumColour(u, .4f));
+                g.fillRect(bar.withY(a.getBottom() - a.getHeight() * .08f - bar.getHeight()).expanded(1.2f, 0));
+                g.setColour(spectrumColour(u));
+                g.fillRect(bar);
+                g.setColour(spectrumColour(u, 1.f).withAlpha(.55f));
+                g.fillEllipse(circle(Point(bar.getCentreX(), bar.getY()), step * .22f));
+            }
+            // The scanning window: a soft band sitting over the bars it is lifting at this instant.
+            const auto window = AreaF(left + step * 1.4f, a.getY() + a.getHeight() * .1f, step * 3.4f, a.getHeight() * .84f);
+            g.setGradientFill(ColourGradient(Colours::white.withAlpha(.22f), window.getCentreX(), 0,
+                                             Colours::transparentWhite, window.getRight(), 0, false));
+            g.fillRect(window);
+            g.setColour(Colours::white.withAlpha(.5f));
+            g.fillRect(AreaF(window.getCentreX() - .7f, window.getY(), 1.4f, window.getHeight()));
             break;
         }
         case 16: // Distortion: a sine driven into a hard-clipped square, red on black, with the flat tops glowing.
@@ -1770,6 +1807,38 @@ void gripRow(juce::Graphics& g, AreaF band, juce::Random& random)
     }
 }
 
+// A rule that runs the whole hue wheel, the Pigment card's divider under its header: the only divider in the rack
+// that is not one colour, and read left to right it is the order the card maps hue onto the audio band.
+void spectrumRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.6f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    ColourGradient wheel(spectrumColour(0), x0, y, spectrumColour(1), x1, y, false);
+    for (int k = 1; k < 11; ++k)
+        wheel.addColour(static_cast<double>(k) / 11.0, spectrumColour(static_cast<float>(k) / 11.f));
+    g.setGradientFill(wheel);
+    g.drawLine(x0, y, x1, y, 1.8f);
+}
+
+// A row of paint chips, the Pigment card's ornament: twelve swatches in hue order, each a different height, as if
+// torn from a colour card. `random` varies the heights, so no two cards in a rack show the same strip.
+void chipRow(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    constexpr int count = 12;
+    const auto slot = band.getWidth() / static_cast<float>(count);
+    for (int i = 0; i < count; ++i)
+    {
+        const auto u = static_cast<float>(i) / static_cast<float>(count - 1);
+        const auto height = band.getHeight() * (.4f + .6f * random.nextFloat());
+        const auto chip = AreaF(band.getX() + slot * static_cast<float>(i) + 1.f, band.getBottom() - height,
+                                juce::jmax(2.f, slot - 2.f), height);
+        g.setColour(Colours::black.withAlpha(.45f));
+        g.fillRect(chip.translated(.6f, .6f));
+        g.setGradientFill(ColourGradient(spectrumColour(u), 0, chip.getY(), spectrumColour(u, .45f), 0, chip.getBottom(), false));
+        g.fillRect(chip);
+    }
+}
+
 // An orange rule, the Vocoder card's divider under its header.
 void orangeRule(juce::Graphics& g, float x0, float x1, float y)
 {
@@ -2163,6 +2232,18 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
                 gripRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
                 break;
             }
+            case 20: // Pigment: ink-black flake under a smoked header, a hue-wheel rule and a row of paint chips.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff252a38), Colour(0xff080a0f));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.07f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                spectrumRule(g, face.getX(), face.getRight(), split);
+                chipRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
+                break;
+            }
             case 16: // Distortion: black metal-flake paint under a smoked header, a red rule and a row of saw teeth.
             {
                 metalFlake(g, body, colour, random, 900);
@@ -2477,6 +2558,19 @@ void title(juce::Graphics& g, Area area, const juce::String& text, size_t effect
             }
             break;
         }
+        case 20: // Cream letters followed by three paint chips in hue order.
+        {
+            print(Colours::black.withAlpha(.7f), 0, 1.2f);
+            print(palette::cream);
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto x = ink.getRight() + 5.f + static_cast<float>(i) * 5.f;
+                g.setColour(spectrumColour(static_cast<float>(i) / 2.f).withAlpha(.95f));
+                g.fillRect(AreaF(x - 1.9f, ink.getY() + ink.getHeight() * .1f * static_cast<float>(i), 3.8f,
+                                 ink.getHeight() * (.9f - .1f * static_cast<float>(i))));
+            }
+            break;
+        }
         case 16: // Cream letters followed by a few red saw teeth.
         {
             print(Colours::black.withAlpha(.7f), 0, 1.2f);
@@ -2593,7 +2687,9 @@ std::array<CardTile, 4> cardLayout(size_t effect)
         case 14:
         case 15:
         // Clutch: the reduction trace fills the top, with all four knobs in a row below it.
-        case 19: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
+        case 19:
+        // Pigment: the hue bars fill the top, with all four knobs in a row below them.
+        case 20: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
         default: return { small(6, 46, 84, 84), hero(96, 46, 138, 98), small(6, 138, 84, 86), small(118, 144, 100, 82) };
     }
 }
@@ -2601,7 +2697,7 @@ std::array<CardTile, 4> cardLayout(size_t effect)
 Area cardScreen(size_t effect)
 {
     const auto e = safeEffect(effect);
-    return (e >= 8 && e <= 15) || e == 19 ? Area(8, 50, 224, 80) : Area();
+    return (e >= 8 && e <= 15) || e == 19 || e == 20 ? Area(8, 50, 224, 80) : Area();
 }
 
 void electricFrame(juce::Graphics& g, AreaF frame, float reach, float intensity, juce::uint32 seed)
@@ -2993,6 +3089,13 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
                 cyanRule(g, face.getX(), face.getRight(), split);
                 gripRow(g, bottomBand.reduced(14, 1), random);
                 break;
+            case 20: // Pigment: ink-black flake under a smoked header, a hue-wheel rule and a row of paint chips.
+                metalFlake(g, body, colour, random, 2600);
+                verticalFill(g, header, Colour(0xff252a38), Colour(0xff080a0f));
+                g.fillRect(header);
+                spectrumRule(g, face.getX(), face.getRight(), split);
+                chipRow(g, bottomBand.reduced(14, 1), random);
+                break;
             case 16: // Distortion: black flake under a smoked header, a red rule and a row of saw teeth.
                 metalFlake(g, body, colour, random, 2600);
                 verticalFill(g, header, Colour(0xff0b0b0d), Colour(0xff020203));
@@ -3356,6 +3459,19 @@ void knob(juce::Graphics& g, Point c, float diameter, float angle, size_t effect
             indexLine(g, c, angle, r * .6f, r * .92f, line, clutchCyan);
             capShadow(g, c, r * .52f);
             turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            break;
+        }
+        case 20: // Pigment: an ink-black skirt whose index is lit by the hue it sits at, under a chrome cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xff252a38));
+            matte(g, c, r - 1.5f, Colour(0xff0b0d14));
+            edgeLight(g, c, r);
+            // The index takes its colour from where the knob is pointing, so turning one walks the hue wheel.
+            indexLine(g, c, angle, r * .6f, r * .92f, line,
+                      spectrumColour(juce::jlimit(0.f, 1.f, (angle + 2.4f) / 4.8f)));
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff3c4150), Colour(0xffd0d6e2), 1.1f);
             break;
         }
         case 16: // Distortion: a black skirt with a red index under a scorched steel cap.

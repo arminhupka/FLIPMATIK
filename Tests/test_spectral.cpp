@@ -4,11 +4,14 @@
 #include "PresetFile.h"
 #include "RackPresets.h"
 #include "Clutch.h"
+#include "Pigment.h"
 #include "EffectNames.h"
 #include "Spectral.h"
 #include "ShapeCurve.h"
 
 #include <algorithm>
+#include <functional>
+#include <numeric>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -447,7 +450,7 @@ void v7SessionLoads()
     processor->getStateInformation(saved);
     auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
     check(xml != nullptr, "The saved state should be XML");
-    check(xml->getIntAttribute("stateVersion") == 16, "New sessions should be saved as state version 16");
+    check(xml->getIntAttribute("stateVersion") == 17, "New sessions should be saved as state version 17");
 
     // A version 7 rack: tape, grain, then a second copy of tape (numbered from 11 then, from 20 now).
     constexpr uint64_t customRack = uint64_t { 1 } << 63;
@@ -462,10 +465,10 @@ void v7SessionLoads()
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     check(restored != nullptr, "The restored state should be XML");
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,10,20", "A version 7 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,10,21", "A version 7 rack lost its cartridge numbering: " + order.toStdString());
 }
 
-// Version 11 racks (saved before the Pitch cartridge) numbered second copies from 15; they now start at 20.
+// Version 11 racks (saved before the Pitch cartridge) numbered second copies from 15; they now start at 21.
 void v11SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -481,10 +484,10 @@ void v11SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,11,20,31", "A version 11 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,11,21,32", "A version 11 rack lost its cartridge numbering: " + order.toStdString());
 }
 
-// Version 12 racks (saved before the Destructor cartridge) numbered second copies from 16; they now start at 20.
+// Version 12 racks (saved before the Destructor cartridge) numbered second copies from 16; they now start at 21.
 void v12SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -500,10 +503,10 @@ void v12SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,15,20,31", "A version 12 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,15,21,32", "A version 12 rack lost its cartridge numbering: " + order.toStdString());
 }
 
-// Version 13 racks (saved before the Tonewheel and Slurry cartridges) numbered second copies from 17; they now start at 20.
+// Version 13 racks (saved before the Tonewheel and Slurry cartridges) numbered second copies from 17; they now start at 21.
 void v13SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -519,7 +522,7 @@ void v13SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,16,20,31", "A version 13 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,16,21,32", "A version 13 rack lost its cartridge numbering: " + order.toStdString());
 }
 
 
@@ -809,6 +812,210 @@ void clutchStaysFinite()
     }
 }
 
+
+// ---- Pigment ---------------------------------------------------------------------------------------------------
+// A made-up photograph, as an image, so the whole path from pixels to DNA is under test rather than only the DSP.
+juce::Image picture(int width, int height, std::function<juce::Colour(int, int)> paint)
+{
+    juce::Image image(juce::Image::ARGB, width, height, true);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            image.setPixelAt(x, y, paint(x, y));
+    return image;
+}
+
+// A red photograph must weight the low bins and a blue one the high bins, because that mapping is the card's whole
+// claim: red is the longest wavelength of light, so it drives the lowest band.
+void redRingsLowAndBlueRingsHigh()
+{
+    const auto red = rack::PigmentDna::analyse(picture(64, 64, [](int, int) { return juce::Colour(0xffd02020); }));
+    const auto blue = rack::PigmentDna::analyse(picture(64, 64, [](int, int) { return juce::Colour(0xff2040d0); }));
+    check(red.loaded && blue.loaded, "A valid image should give a loaded DNA");
+    const auto low = [](const rack::PigmentDna& dna)
+    {
+        return std::accumulate(dna.hue.begin(), dna.hue.begin() + 4, 0.0f);
+    };
+    const auto high = [](const rack::PigmentDna& dna)
+    {
+        return std::accumulate(dna.hue.begin() + 5, dna.hue.begin() + 10, 0.0f);
+    };
+    check(low(red) > high(red) * 3.0f, "A red photograph did not weight the low bands");
+    check(high(blue) > low(blue) * 3.0f, "A blue photograph did not weight the high bands");
+}
+
+// The DNA is what a session stores, so it has to survive the round trip through text exactly enough to sound the
+// same: every field back to three decimal places, and the accent colour intact.
+void dnaSurvivesText()
+{
+    const auto original = rack::PigmentDna::analyse(picture(48, 32, [](int x, int y)
+    {
+        return juce::Colour::fromHSV(static_cast<float>(x) / 48.0f, .8f, .3f + .6f * static_cast<float>(y) / 32.0f, 1.0f);
+    }));
+    const auto back = rack::PigmentDna::fromText(original.toText());
+    check(back.loaded, "A DNA written and read back should be loaded");
+    for (size_t k = 0; k < original.hue.size(); ++k)
+        check(std::abs(original.hue[k] - back.hue[k]) < .002f, "A hue bin did not survive the round trip");
+    for (size_t c = 0; c < original.scan.size(); ++c)
+        check(std::abs(original.scan[c] - back.scan[c]) < .002f, "A scan column did not survive the round trip");
+    check(std::abs(original.brightness - back.brightness) < .002f, "Brightness did not survive the round trip");
+    check(std::abs(original.contrast - back.contrast) < .002f, "Contrast did not survive the round trip");
+    check(original.accent == back.accent, "The accent colour did not survive the round trip");
+    // Nonsense in the session must give the flat DNA rather than silence or a crash.
+    const auto rubbish = rack::PigmentDna::fromText("nonsense,,,7");
+    check(! rubbish.loaded, "Unreadable text should not read as a loaded picture");
+    check(rubbish.hue[0] == 1.0f && rubbish.scan[0] == .5f, "Unreadable text should give the flat DNA");
+}
+
+// The same photograph must always give the same sound, on any machine and in any session: the analysis samples a
+// fixed grid, so two reads of one image agree bit for bit.
+void analysisRepeats()
+{
+    const auto image = picture(97, 61, [](int x, int y)
+    {
+        return juce::Colour::fromHSV(static_cast<float>((x * 7 + y * 3) % 97) / 97.0f, .7f, .5f, 1.0f);
+    });
+    const auto first = rack::PigmentDna::analyse(image);
+    const auto second = rack::PigmentDna::analyse(image);
+    check(first == second, "Reading the same photograph twice gave two different DNAs");
+}
+
+// A photograph with no colour in it at all still has to do something musical, so a greyscale picture shapes the
+// bands by its brightness instead of by a hue histogram it cannot trust.
+void greyPhotographStillPlays()
+{
+    const auto dark = rack::PigmentDna::analyse(picture(40, 40, [](int, int) { return juce::Colour::greyLevel(.1f); }));
+    const auto light = rack::PigmentDna::analyse(picture(40, 40, [](int, int) { return juce::Colour::greyLevel(.9f); }));
+    check(dark.loaded && light.loaded, "A greyscale photograph should still load");
+    check(dark.hue[0] > dark.hue[11], "A dark greyscale photograph should ring low");
+    check(light.hue[11] > light.hue[0], "A light greyscale photograph should ring high");
+}
+
+// The card has to be safe before a picture is ever dropped on it, and it must not blow up on any setting.
+void pigmentIsFiniteWithNoPicture()
+{
+    rack::Pigment effect;
+    rack::PigmentControls controls;
+    effect.prepare(48000, controls);
+    const auto x = noise(12000, .6f, 5);
+    for (const auto depth : { 0.0f, .5f, 1.0f })
+        for (const auto scan : { 0.0f, 1.0f })
+            for (const auto resonance : { 0.0f, 1.0f })
+            {
+                controls.depth = depth;
+                controls.scanAmount = scan;
+                controls.resonance = resonance;
+                controls.drive = 1.0f;
+                effect.setTargets(controls);
+                for (size_t i = 0; i < x.size(); ++i)
+                {
+                    std::array<float, 2> frame { x[i], x[i] };
+                    effect.process(frame, 2, 1.0f);
+                    check(std::isfinite(frame[0]) && std::isfinite(frame[1]), "Pigment produced a non-finite sample");
+                    check(std::abs(frame[0]) < 1e3f, "Pigment ran away");
+                }
+            }
+}
+
+// Mix at zero must be the input untouched, whatever the picture says, so the card can always be backed out of.
+void pigmentMixZeroIsDry()
+{
+    rack::Pigment effect;
+    rack::PigmentControls controls;
+    controls.mix = 0;
+    controls.depth = 1;
+    controls.resonance = 1;
+    effect.prepare(48000, controls);
+    const auto x = noise(4000, .5f, 9);
+    auto worst = 0.0f;
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        std::array<float, 2> frame { x[i], x[i] };
+        effect.process(frame, 2, 1.0f);
+        worst = std::max(worst, std::abs(frame[0] - x[i]));
+    }
+    check(worst < 1e-6f, "Pigment at Mix 0 changed the sound: " + std::to_string(worst));
+}
+
+// The point of the hue mapping is that it is audible. A red DNA has to put more energy low than a blue one does.
+void pigmentFollowsTheDna()
+{
+    const auto x = noise(24000, .4f, 3);
+    auto run = [&x](const rack::PigmentDna& dna)
+    {
+        rack::PigmentDnaExchange exchange;
+        exchange.store(dna);
+        rack::Pigment effect;
+        rack::PigmentControls controls;
+        // The whole profile at once, so this measures the picture and not where the scan happens to be.
+        controls.scanAmount = 0;
+        controls.division = 25;
+        effect.prepare(48000, controls);
+        effect.beginBlock(controls, exchange, nullptr);
+        Signal y(x.size());
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            std::array<float, 2> frame { x[i], x[i] };
+            effect.process(frame, 2, 1.0f);
+            y[i] = frame[0];
+        }
+        return y;
+    };
+    const auto red = run(rack::PigmentDna::analyse(picture(48, 48, [](int, int) { return juce::Colour(0xffd02020); })));
+    const auto blue = run(rack::PigmentDna::analyse(picture(48, 48, [](int, int) { return juce::Colour(0xff2040d0); })));
+    // 120 Hz is inside the lowest few bands and 6 kHz inside the highest few.
+    const auto lowRed = magnitudeAt(red, 8000, 16000, 120, 48000);
+    const auto highRed = magnitudeAt(red, 8000, 16000, 6000, 48000);
+    const auto lowBlue = magnitudeAt(blue, 8000, 16000, 120, 48000);
+    const auto highBlue = magnitudeAt(blue, 8000, 16000, 6000, 48000);
+    check(lowRed / std::max(1e-9, highRed) > lowBlue / std::max(1e-9, highBlue) * 4.0,
+          "A red picture did not sound lower than a blue one");
+}
+
+// The card's host parameters exist on every copy, and nothing about it is on by default.
+void pigmentParametersExist(juce::AudioProcessor& processor)
+{
+    for (const auto* id : { "pigment_active", "pigment_depth", "pigment_scan", "pigment_focus", "pigment_rate",
+                            "pigment_resonance", "pigment_drive", "pigment_tilt", "pigment_mix", "pigment_tap",
+                            "pigment_feed" })
+    {
+        findParameter(processor, id);
+        findParameter(processor, juce::String("cart2_") + id);
+    }
+    check(getParam(processor, "pigment_active") == 0, "Pigment should start powered off");
+    check(std::abs(getParam(processor, "pigment_tilt")) < 1e-6f, "Pigment's Tilt does not default to neutral");
+}
+
+// A dropped picture is saved as its DNA, so a session that is written and read back plays the same photograph with
+// no file to find on disk. The processor keeps the editor's model private, so this goes through the saved session
+// itself, which is the path that matters: what the host writes to disk and hands back.
+void pigmentDnaSurvivesASession()
+{
+    const auto dna = rack::PigmentDna::analyse(picture(56, 40, [](int x, int y)
+    {
+        return juce::Colour::fromHSV(static_cast<float>(y) / 40.0f, .9f, .25f + .7f * static_cast<float>(x) / 56.0f, 1.0f);
+    }));
+    std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    juce::MemoryBlock saved;
+    processor->getStateInformation(saved);
+    auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
+    check(! xml->hasAttribute("pigmentDna"), "A session with no picture should not save a DNA");
+    xml->setAttribute("pigmentDna", dna.toText());
+    juce::MemoryBlock withPicture;
+    juce::AudioProcessor::copyXmlToBinary(*xml, withPicture);
+    processor->setStateInformation(withPicture.getData(), static_cast<int>(withPicture.getSize()));
+
+    juce::MemoryBlock again;
+    processor->getStateInformation(again);
+    const auto reopened = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
+    const auto back = rack::PigmentDna::fromText(reopened->getStringAttribute("pigmentDna"));
+    check(back.loaded, "A saved session lost its picture");
+    for (size_t k = 0; k < dna.hue.size(); ++k)
+        check(std::abs(dna.hue[k] - back.hue[k]) < .002f, "A saved session changed a hue bin");
+    for (size_t c = 0; c < dna.scan.size(); ++c)
+        check(std::abs(dna.scan[c] - back.scan[c]) < .002f, "A saved session changed a scan column");
+    check(dna.accent == back.accent, "A saved session changed the picture's colour");
+}
+
 // The card's host parameters exist, the choice lists the five characters, and the twists all default to neutral.
 void clutchParametersExist(juce::AudioProcessor& processor)
 {
@@ -826,7 +1033,7 @@ void clutchParametersExist(juce::AudioProcessor& processor)
               std::string("The Clutch's ") + id + " does not default to neutral");
 }
 
-// Version 14 and 15 racks (saved before the Clutch cartridge) numbered second copies from 19; they now start at 20.
+// Version 14 and 15 racks (saved before the Clutch cartridge) numbered second copies from 19; they now start at 21.
 void v15SessionLoads()
 {
     for (const auto version : { 14, 15 })
@@ -845,13 +1052,33 @@ void v15SessionLoads()
         processor->getStateInformation(again);
         const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
         const auto order = restored->getStringAttribute("cartridges");
-        check(order == "0,18,20,38", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
+        check(order == "0,18,21,39", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
                                          + order.toStdString());
     }
 }
 
+// Version 16 racks (saved before the Pigment cartridge) numbered second copies from 20; they now start at 21.
+void v16SessionLoads()
+{
+    std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    juce::MemoryBlock saved;
+    processor->getStateInformation(saved);
+    auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
+    xml->setAttribute("stateVersion", 16);
+    // Tape, Clutch (19), the second copy of Tape (20 then) and the second copy of Clutch (39 then).
+    xml->setAttribute("cartridges", "0,19,20,39");
+    juce::MemoryBlock old;
+    juce::AudioProcessor::copyXmlToBinary(*xml, old);
+    processor->setStateInformation(old.getData(), static_cast<int>(old.getSize()));
+    juce::MemoryBlock again;
+    processor->getStateInformation(again);
+    const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
+    const auto order = restored->getStringAttribute("cartridges");
+    check(order == "0,19,21,40", "A version 16 rack lost its cartridge numbering: " + order.toStdString());
+}
+
 // Version 8 and 9 racks (saved before the Convolution card, and before Resonator and Vocoder) numbered second copies
-// from 12 and 13; they now start at 20.
+// from 12 and 13; they now start at 21.
 void v8SessionLoads()
 {
     for (const auto [version, copy] : { std::pair { 8, 12u }, std::pair { 9, 13u } })
@@ -871,7 +1098,7 @@ void v8SessionLoads()
         processor->getStateInformation(again);
         const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
         const auto order = restored->getStringAttribute("cartridges");
-        check(order == "0,11,20", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
+        check(order == "0,11,21", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
                                       + order.toStdString());
     }
 }
@@ -1103,6 +1330,7 @@ int main(int argc, char** argv)
         {
             std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
             clutchParametersExist(*processor);
+            pigmentParametersExist(*processor);
         }
         rackProcessesSpectral();
         activeToggleNoPop();
@@ -1111,7 +1339,16 @@ int main(int argc, char** argv)
         v11SessionLoads();
         v12SessionLoads();
         v13SessionLoads();
+        redRingsLowAndBlueRingsHigh();
+        dnaSurvivesText();
+        analysisRepeats();
+        greyPhotographStillPlays();
+        pigmentIsFiniteWithNoPicture();
+        pigmentMixZeroIsDry();
+        pigmentFollowsTheDna();
+        pigmentDnaSurvivesASession();
         v15SessionLoads();
+        v16SessionLoads();
         thirtyCardRack();
         shapeCurveSaved();
         factoryPresetsLoad();

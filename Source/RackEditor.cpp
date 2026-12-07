@@ -174,7 +174,8 @@ constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "spectral_smear_tilt", "spectral_smear_blur", "spectral_smear_shimmer",
     "compressor_threshold", "compressor_ratio", "compressor_attack", "compressor_release", "compressor_makeup",
     "compressor_lean", "compressor_bloom", "compressor_split", "compressor_crossover", "compressor_ghost",
-    "compressor_drive", "compressor_mix" };
+    "compressor_drive", "compressor_mix",
+    "pigment_depth", "pigment_scan", "pigment_focus", "pigment_tilt", "pigment_drive", "pigment_mix" };
 
 // The modulation sources in the order of their jacks: parameter prefix and cable colour.
 constexpr std::array<const char*, 9> sourcePrefixes { "lfo_1_", "lfo_2_", "macro_", "env_", "seq_", "xy_x_", "xy_y_",
@@ -1001,6 +1002,7 @@ public:
             case 17: // Tonewheel
             case 18: // Slurry
             case 19: // Clutch
+            case 20: // Pigment
                 return cream;
             default:
                 return metalInk;
@@ -1625,7 +1627,8 @@ constexpr std::array<FeatureKnobs, editorModuleCount> featured {{
     {{ "drive", "tone", "level", "mix" }},
     {{ "low_gain", "mid1_gain", "mid2_gain", "high_gain" }},
     {{ "cutoff", "resonance", "drive", "mix" }},
-    {{ "threshold", "ratio", "lean", "mix" }}
+    {{ "threshold", "ratio", "lean", "mix" }},
+    {{ "depth", "scan", "resonance", "mix" }}
 }};
 
 juce::String controlName(juce::RangedAudioParameter& parameter, const juce::String& prefix)
@@ -2258,6 +2261,160 @@ private:
     juce::VBlankAttachment frames { this, [this] { tick(); } };
 };
 
+// The Pigment card's screen, and the only place in the plug-in where a file is dropped: the twelve hue bars of the
+// photograph the card holds, lit at the levels they are ringing at, with the scan position running across them.
+//
+// It draws the DNA rather than the photograph. A thumbnail would be prettier, but the file can be moved or deleted
+// after the session is saved, and a screen that shows a picture the sound no longer comes from would be a lie.
+class PigmentScreen final : public juce::Component, public juce::FileDragAndDropTarget
+{
+public:
+    PigmentScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : active(state.getRawParameterValue(prefix + "active"))
+    {
+        setComponentID(prefix + "screen");
+        setTitle("Colour bands of the Pigment card");
+        setHelpText("Drop a photograph here, or click to choose one, to shape the twelve bands.");
+        // It has to take clicks for a dropped file to land on it. That costs the card being dragged by its screen,
+        // the same as a knob does.
+        setInterceptsMouseClicks(true, false);
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    }
+
+    std::function<PigmentPicture()> source;
+    std::function<PigmentDna()> dna;
+    std::function<void(const PigmentDna&)> onDna;
+
+    // The image formats JUCE can decode. Anything else is left to whatever else wants the drop.
+    static bool isImage(const juce::String& path)
+    {
+        return juce::File(path).hasFileExtension("png;jpg;jpeg;gif;bmp;webp");
+    }
+
+    bool isInterestedInFileDrag(const juce::StringArray& files) override
+    {
+        return std::any_of(files.begin(), files.end(), [](const juce::String& f) { return isImage(f); });
+    }
+
+    void fileDragEnter(const juce::StringArray&, int, int) override { hovering = true; repaint(); }
+    void fileDragExit(const juce::StringArray&) override { hovering = false; repaint(); }
+
+    void filesDropped(const juce::StringArray& files, int, int) override
+    {
+        hovering = false;
+        repaint();
+        for (const auto& path : files)
+            if (isImage(path) && take(juce::File(path)))
+                return;
+    }
+
+    void mouseUp(const juce::MouseEvent& event) override
+    {
+        if (event.mouseWasDraggedSinceMouseDown())
+            return;
+        chooser = std::make_unique<juce::FileChooser>("Choose a photograph for Pigment", juce::File(),
+                                                      "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp");
+        chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+            [safe = juce::Component::SafePointer<PigmentScreen>(this)](const juce::FileChooser& dialog)
+            {
+                if (safe != nullptr && dialog.getResult().existsAsFile())
+                    safe->take(dialog.getResult());
+            });
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        const auto held = dna ? dna() : PigmentDna::neutral();
+        const juce::Colour accent(held.accent);
+        g.setColour(juce::Colours::white.withAlpha(.1f));
+        g.drawRoundedRectangle(area.translated(0, 1), 5, 1);
+        g.setColour(juce::Colour(0xff0a0c12));
+        g.fillRoundedRectangle(area, 5);
+        // The photograph's own dominant colour washes the glass, so the card takes on the picture at a glance.
+        if (held.loaded)
+        {
+            g.setGradientFill(juce::ColourGradient(accent.withAlpha(.26f), area.getCentreX(), area.getBottom(),
+                                                   juce::Colours::transparentBlack, area.getCentreX(), area.getY(), true));
+            g.fillRoundedRectangle(area, 5);
+        }
+        g.setColour(juce::Colours::black.withAlpha(.7f));
+        g.drawRoundedRectangle(area, 5, 1);
+
+        const auto graph = area.reduced(9, 0).withTrimmedTop(17).withTrimmedBottom(7);
+        const auto alpha = on ? 1.f : .35f;
+        const auto picture = on && source ? source() : PigmentPicture {};
+        const auto slot = graph.getWidth() / static_cast<float>(pigmentBands);
+        for (int k = 0; k < pigmentBands; ++k)
+        {
+            const auto u = static_cast<float>(k) / static_cast<float>(pigmentBands - 1);
+            const auto hue = juce::Colour::fromHSV(u * .92f, .8f, 1.f, 1.f);
+            const auto profile = juce::jlimit(0.f, 1.f, held.hue[static_cast<size_t>(k)]);
+            const auto live = juce::jlimit(0.f, 1.f, picture.bands[static_cast<size_t>(k)]);
+            const auto bar = graph.withTrimmedLeft(slot * static_cast<float>(k)).withWidth(slot).reduced(slot * .22f, 0);
+            // The hue's own weight in the photograph, drawn dim: the shape the card is working from.
+            g.setColour(hue.withAlpha(.22f * alpha));
+            g.fillRect(bar.withTop(bar.getBottom() - bar.getHeight() * profile));
+            // What it is ringing at right now, drawn bright on top.
+            g.setColour(hue.withAlpha(.95f * alpha));
+            g.fillRect(bar.withTop(bar.getBottom() - bar.getHeight() * live));
+        }
+
+        // The scan position: a bright line where the picture is being read from.
+        if (on)
+        {
+            const auto x = graph.getX() + graph.getWidth() * juce::jlimit(0.f, 1.f, picture.position);
+            g.setGradientFill(juce::ColourGradient(juce::Colours::white.withAlpha(.3f), x, 0,
+                                                   juce::Colours::transparentWhite, x + slot, 0, false));
+            g.fillRect(graph.withX(x).withWidth(slot));
+            g.setColour(juce::Colours::white.withAlpha(.7f));
+            g.fillRect(juce::Rectangle<float>(x - .6f, graph.getY(), 1.2f, graph.getHeight()));
+        }
+
+        const auto status = area.reduced(7, 3).removeFromTop(12);
+        g.setFont(readoutFont(10.5f));
+        g.setColour((held.loaded ? accent.withSaturation(.5f).brighter(.6f) : juce::Colour(0xff9aa3ad)).withAlpha(.9f * alpha));
+        g.drawText(held.loaded ? "PICTURE" : "DROP A PHOTO", status, juce::Justification::centredLeft);
+        if (held.loaded)
+        {
+            g.setColour(juce::Colours::white.withAlpha(.6f * alpha));
+            g.drawText(juce::String(juce::roundToInt(held.brightness * 100)) + "% LIT", status, juce::Justification::centredRight);
+        }
+        if (hovering)
+        {
+            g.setColour(juce::Colours::white.withAlpha(.7f));
+            g.drawRoundedRectangle(area.reduced(1.5f), 4, 1.6f);
+        }
+        retro::crtGlass(g, area, 5);
+    }
+
+private:
+    bool take(const juce::File& file)
+    {
+        const auto image = juce::ImageFileFormat::loadFrom(file);
+        if (! image.isValid())
+            return false;
+        if (onDna)
+            onDna(PigmentDna::analyse(image));
+        repaint();
+        return true;
+    }
+
+    void tick()
+    {
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        if (on || wasOn)
+            repaint();
+        wasOn = on;
+    }
+
+    const std::atomic<float>* active;
+    std::unique_ptr<juce::FileChooser> chooser;
+    bool wasOn = true, hovering = false;
+    juce::VBlankAttachment frames { this, [this] { tick(); } };
+};
+
 // The Convolution card's screen: the outline of the impulse the card plays, its first moment on the left and its
 // tail running out to the right, so Size and Decay can be seen. The IR's name and length sit along the top.
 class ImpulseScreen final : public juce::Component
@@ -2807,6 +2964,11 @@ public:
             clutchScreen = std::make_unique<ClutchScreen>(state, prefix);
             addAndMakeVisible(*clutchScreen);
         }
+        if (prefix.endsWith("pigment_"))
+        {
+            pigmentScreen = std::make_unique<PigmentScreen>(state, prefix);
+            addAndMakeVisible(*pigmentScreen);
+        }
         patchKey = std::make_unique<PatchKey>(state, prefix);
         if (prefix.endsWith("convolution_"))
         {
@@ -2858,7 +3020,7 @@ public:
                 : prefix.endsWith("vocoder_") ? "carrier" : prefix.endsWith("pitch_") ? "formant_mode"
                 : prefix.endsWith("distortion_") ? "mode" : prefix.endsWith("slurry_") ? "type"
                 : prefix.endsWith("chorus_") ? "stereo" : prefix.endsWith("tape_") ? "noise_type"
-                : prefix.endsWith("compressor_") ? "grip" : nullptr;
+                : prefix.endsWith("compressor_") ? "grip" : prefix.endsWith("pigment_") ? "rate" : nullptr;
             if (quickParameter != nullptr)
             {
                 const auto id = prefix + quickParameter;
@@ -2988,6 +3150,17 @@ public:
     {
         if (spectralScreen)
             spectralScreen->source = std::move(source);
+    }
+
+    // Supplies the live bands, the held picture and the way back for a dropped one, on a Pigment card.
+    void setPigmentSources(std::function<PigmentPicture()> picture, std::function<PigmentDna()> held,
+                           std::function<void(const PigmentDna&)> dropped)
+    {
+        if (! pigmentScreen)
+            return;
+        pigmentScreen->source = std::move(picture);
+        pigmentScreen->dna = std::move(held);
+        pigmentScreen->onDna = std::move(dropped);
     }
 
     // Supplies the live gain reduction for the screen on a Clutch card.
@@ -3194,6 +3367,7 @@ private:
     std::unique_ptr<GrainScreen> grainScreen;
     std::unique_ptr<SpectralScreen> spectralScreen;
     std::unique_ptr<ClutchScreen> clutchScreen;
+    std::unique_ptr<PigmentScreen> pigmentScreen;
     std::unique_ptr<ImpulseScreen> impulseScreen;
     std::unique_ptr<ResonatorScreen> resonatorScreen;
     std::unique_ptr<VocoderScreen> vocoderScreen;
@@ -9598,7 +9772,12 @@ private:
                         slot->drawer->setGrainSource([this, instance] { return model.grainPicture(instance); });
                     if (juce::String(modules[type].prefix) == "spectral")
                         slot->drawer->setSpectralSource([this, instance] { return model.spectralPicture(instance); });
+                    if (juce::String(modules[type].prefix) == "compressor")
                         slot->drawer->setClutchSource([this, instance] { return model.clutchPicture(instance); });
+                    if (juce::String(modules[type].prefix) == "pigment")
+                        slot->drawer->setPigmentSources([this, instance] { return model.pigmentPicture(instance); },
+                                                        [this] { return model.pigmentDna(); },
+                                                        [this](const PigmentDna& dropped) { model.setPigmentDna(dropped); });
                     if (juce::String(modules[type].prefix) == "convolution")
                         slot->drawer->setConvolutionSource([this, instance] { return model.convolutionPicture(instance); });
                     if (juce::String(modules[type].prefix) == "resonator")

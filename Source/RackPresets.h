@@ -84,7 +84,7 @@ struct CartridgeIds
     const char* active;
 };
 
-inline constexpr std::array<CartridgeIds, 20> cartridgeIds {{
+inline constexpr std::array<CartridgeIds, 21> cartridgeIds {{
     { "tape", "tape_active" }, { "tremolo", "tremolo_active" }, { "saturation", "saturation_active" },
     { "resampler", "resampler_active" }, { "chorus", "chorus_active" }, { "delay", "delay_active" },
     { "reverse", "reverse_active" }, { "reverb", "reverb_active" }, { "stretch", "stretch_active" },
@@ -92,7 +92,7 @@ inline constexpr std::array<CartridgeIds, 20> cartridgeIds {{
     { "convolution", "convolution_active" }, { "resonator", "resonator_active" }, { "vocoder", "vocoder_active" },
     { "pitch", "pitch_active" }, { "distortion", "distortion_active" },
     { "tonewheel", "tonewheel_active" }, { "slurry", "slurry_active" },
-    { "compressor", "compressor_active" } }};
+    { "compressor", "compressor_active" }, { "pigment", "pigment_active" } }};
 
 inline std::string cartridgeOf(const char* id)
 {
@@ -136,9 +136,9 @@ inline float impulseIndex(const char* name)
 
 // Settings for the cartridges no factory preset uses, so Generate can reach every effect in the rack. They are not
 // listed in the preset menu.
-inline const std::array<Preset, 20>& generatorExtras()
+inline const std::array<Preset, 22>& generatorExtras()
 {
-    static const std::array<Preset, 20> extras {{
+    static const std::array<Preset, 22> extras {{
         { "Stretch Swell", 2, {{ "stretch_active", 1 }, { "stretch_engine", 0 }, { "stretch_length", 2 },
             { "stretch_shape", 3 }, { "stretch_ratio", 3, 1 }, { "stretch_start", 0 }, { "stretch_land", 70, 15 },
             { "stretch_mix", 55, 10 }} },
@@ -189,7 +189,15 @@ inline const std::array<Preset, 20>& generatorExtras()
         { "Clutch Ghost Pump", 2, {{ "compressor_active", 1 }, { "compressor_grip", 3 },
             { "compressor_threshold", -24, 5 }, { "compressor_ratio", 7, 2 }, { "compressor_attack", 4, 2 },
             { "compressor_release", 180, 50 }, { "compressor_ghost", 70, 15 }, { "compressor_ghost_division", 12 },
-            { "compressor_bloom", 55, 15 }, { "compressor_drive", 25, 10 }, { "compressor_mix", 90, 8 }} }
+            { "compressor_bloom", 55, 15 }, { "compressor_drive", 25, 10 }, { "compressor_mix", 90, 8 }} },
+        // Pigment with no photograph on it is a twelve-band resonant filter with a scanning window, which is worth
+        // generating on its own; a picture dropped on the card afterwards reshapes these same settings.
+        { "Pigment Colour Scan", 2, {{ "pigment_active", 1 }, { "pigment_depth", 100 }, { "pigment_scan", 85, 10 },
+            { "pigment_focus", 70, 12 }, { "pigment_rate", 18 }, { "pigment_resonance", 65, 12 },
+            { "pigment_tilt", 0, 25 }, { "pigment_mix", 60, 12 }} },
+        { "Pigment Prism Hold", 4, {{ "pigment_active", 1 }, { "pigment_depth", 90, 8 }, { "pigment_scan", 20, 10 },
+            { "pigment_focus", 25, 10 }, { "pigment_rate", 21 }, { "pigment_resonance", 85, 8 },
+            { "pigment_drive", 20, 10 }, { "pigment_mix", 45, 12 }} }
     }};
     return extras;
 }

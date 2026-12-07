@@ -51,6 +51,8 @@ enum ModTarget
     compressorThresholdTarget, compressorRatioTarget, compressorAttackTarget, compressorReleaseTarget,
     compressorMakeupTarget, compressorLeanTarget, compressorBloomTarget, compressorSplitTarget,
     compressorCrossoverTarget, compressorGhostTarget, compressorDriveTarget, compressorMixTarget,
+    pigmentDepthTarget, pigmentScanTarget, pigmentFocusTarget, pigmentTiltTarget, pigmentDriveTarget,
+    pigmentMixTarget,
     modTargetCount
 };
 using ModOffsets = std::array<float, modTargetCount>;

@@ -89,6 +89,9 @@ enum Parameter
     convolutionTap, convolutionFeed, resonatorTap, resonatorFeed, vocoderTap, vocoderFeed, pitchTap, pitchFeed,
     distortionTap, distortionFeed, tonewheelTap, tonewheelFeed, slurryTap, slurryFeed, compressorTap, compressorFeed,
     busAReturn, busBReturn,
+    // Pigment. Registered after the buses because it was added later, so again nothing above it moves.
+    pigmentActive, pigmentDepth, pigmentScan, pigmentFocus, pigmentRate, pigmentResonance, pigmentDrive,
+    pigmentTilt, pigmentMix, pigmentTap, pigmentFeed,
     parameterCount
 };
 
@@ -152,14 +155,17 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "convolution_tap", "convolution_feed", "resonator_tap", "resonator_feed", "vocoder_tap", "vocoder_feed",
     "pitch_tap", "pitch_feed", "distortion_tap", "distortion_feed", "tonewheel_tap", "tonewheel_feed",
     "slurry_tap", "slurry_feed", "compressor_tap", "compressor_feed",
-    "bus_a_return", "bus_b_return"
+    "bus_a_return", "bus_b_return",
+    "pigment_active", "pigment_depth", "pigment_scan", "pigment_focus", "pigment_rate", "pigment_resonance",
+    "pigment_drive", "pigment_tilt", "pigment_mix", "pigment_tap", "pigment_feed"
 };
 
 enum Module
 {
     tapeModule, tremoloModule, saturationModule, resamplerModule, chorusModule, delayModule,
     reverseModule, reverbModule, stretchModule, vhsModule, grainModule, spectralModule, convolutionModule, resonatorModule,
-    vocoderModule, pitchModule, destructorModule, tonewheelModule, slurryModule, compressorModule, moduleCount
+    vocoderModule, pitchModule, destructorModule, tonewheelModule, slurryModule, compressorModule, pigmentModule,
+    moduleCount
 };
 using ChainOrder = std::array<Module, moduleCount>;
 // The chain as it runs. A custom rack holds at most cartridgeSlots cards, but a preset's fixed rack runs every effect
@@ -169,24 +175,27 @@ static_assert(moduleCount == rack::editorModuleCount);
 constexpr std::array cartridgePrefixes { "tape_", "tremolo_", "saturation_", "resampler_", "chorus_",
                                          "delay_", "reverse_", "reverb_", "stretch_", "vhs_", "grain_", "spectral_",
                                          "convolution_", "resonator_", "vocoder_", "pitch_", "distortion_",
-                                         "tonewheel_", "slurry_", "compressor_" };
+                                         "tonewheel_", "slurry_", "compressor_", "pigment_" };
+// The modules that existed when the patch buses were added. Their Tap and Feed were registered in one loop; a
+// module appended after them registers its own pair in its own block, so no earlier parameter ever moves.
+constexpr size_t patchedModules = compressorModule + 1;
 // The patch choices of each module, in Module order, so the chain can read a card's routing by index.
 constexpr std::array<Parameter, moduleCount> tapParameters {
     tapeTap, tremoloTap, saturationTap, resamplerTap, chorusTap, delayTap,
     reverseTap, reverbTap, stretchTap, vhsTap, grainTap, spectralTap,
     convolutionTap, resonatorTap, vocoderTap, pitchTap, distortionTap, tonewheelTap,
-    slurryTap, compressorTap };
+    slurryTap, compressorTap, pigmentTap };
 constexpr std::array<Parameter, moduleCount> feedParameters {
     tapeFeed, tremoloFeed, saturationFeed, resamplerFeed, chorusFeed, delayFeed,
     reverseFeed, reverbFeed, stretchFeed, vhsFeed, grainFeed, spectralFeed,
     convolutionFeed, resonatorFeed, vocoderFeed, pitchFeed, distortionFeed, tonewheelFeed,
-    slurryFeed, compressorFeed };
+    slurryFeed, compressorFeed, pigmentFeed };
 
 constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationActive, resamplerActive,
                                         chorusActive, delayActive, reverseActive, reverbActive, stretchActive,
                                         vhsActive, grainActive, spectralActive, convolutionActive,
                                         resonatorActive, vocoderActive, pitchActive, distortionActive,
-                                        tonewheelActive, slurryActive, compressorActive };
+                                        tonewheelActive, slurryActive, compressorActive, pigmentActive };
 // Sessions saved before version 11 packed a custom rack of up to 12 cards into one 64-bit word: 5 bits per slot
 // (instance + 2; 0 ends the list, 1 is an empty slot), with the top bit marking the rack as custom.
 constexpr uint64_t legacyCustomRack = uint64_t{1} << 63;
@@ -333,6 +342,7 @@ struct EffectBank
     rack::Tonewheel tonewheelEffect;
     rack::Slurry slurryEffect;
     rack::Clutch clutchEffect;
+    rack::Pigment pigmentEffect;
     rack::AnalogMotion analogMotion;
     std::array<juce::SmoothedValue<float>, moduleCount> moduleWet;
     // A cartridge just put into the rack swells in from silence while its card drops out of the dock, instead of
@@ -569,7 +579,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     // The patch buses. Tap sends what a card adds to a bus; Feed reads a card's input from one instead of the
     // main path. Both default to no routing, so a session saved before them sounds the same.
     // See docs/superpowers/specs/2026-12-07-patch-bus-routing-design.md.
-    for (size_t i = 0; i < moduleCount; ++i)
+    for (size_t i = 0; i < patchedModules; ++i)
     {
         const juce::String effect(rack::effectNames[i].name);
         choice(tapParameters[i], effect + " Tap", { "Off", "A", "B" }, 0);
@@ -577,6 +587,19 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     }
     number(busAReturn, "Bus A Return", "%", 0, 200, .1f, 100);
     number(busBReturn, "Bus B Return", "%", 0, 200, .1f, 100);
+    // The Pigment cartridge, whose band levels come from a dropped photograph rather than from knobs.
+    // See docs/superpowers/specs/2026-12-07-pigment-image-dna-design.md.
+    toggle(pigmentActive, "Pigment Active", false);
+    number(pigmentDepth, "Pigment Depth", "%", 0, 100, .1f, 100);
+    number(pigmentScan, "Pigment Scan", "%", 0, 100, .1f, 70);
+    number(pigmentFocus, "Pigment Focus", "%", 0, 100, .1f, 50);
+    choice(pigmentRate, "Pigment Rate", rack::GranularCloud::divisionNames(), 18);
+    number(pigmentResonance, "Pigment Resonance", "%", 0, 100, .1f, 50);
+    number(pigmentDrive, "Pigment Drive", "%", 0, 100, .1f, 0);
+    number(pigmentTilt, "Pigment Tilt", "%", -100, 100, .1f, 0);
+    number(pigmentMix, "Pigment Mix", "%", 0, 100, .1f, 100);
+    choice(pigmentTap, "Pigment Tap", { "Off", "A", "B" }, 0);
+    choice(pigmentFeed, "Pigment Feed", { "Main", "A", "B" }, 0);
     toggle(transportStop, "Tape Stop", false);
     number(transportStopTime, "Tape Stop Time", "ms", 50, 4000, 1, 900, 700);
     number(transportStartTime, "Tape Start Time", "ms", 20, 2000, 1, 350, 300);
@@ -763,6 +786,7 @@ public:
             bank.tonewheelEffect.prepare(sampleRate, tonewheelControls(routed, layer));
             bank.slurryEffect.prepare(sampleRate, slurryControls(routed, layer));
             bank.clutchEffect.prepare(sampleRate, clutchControls(routed, layer));
+            bank.pigmentEffect.prepare(sampleRate, pigmentControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 rack::initialise(bank.moduleWet[i], sampleRate, value(enabledParameters[i], layer), powerSeconds);
@@ -886,6 +910,7 @@ public:
             bank.tonewheelEffect.setTargets(tonewheelControls(routed, layer));
             bank.slurryEffect.setTargets(slurryControls(routed, layer));
             bank.clutchEffect.beginBlock(clutchControls(routed, layer), playHead);
+            bank.pigmentEffect.beginBlock(pigmentControls(routed, layer), pigmentExchange, playHead);
             for (size_t i = 0; i < enabledParameters.size(); ++i)
                 bank.moduleWet[i].setTargetValue(value(enabledParameters[i], layer));
         }
@@ -1085,11 +1110,14 @@ public:
     void getStateInformation(juce::MemoryBlock& output) override
     {
         auto updated = state.copyState();
-        updated.setProperty("stateVersion", 16, nullptr);
+        updated.setProperty("stateVersion", 17, nullptr);
         if (const auto [order, custom] = layout.load(); custom)
             updated.setProperty("cartridges", cartridgeList(order), nullptr);
         updated.setProperty("shapeCurve", shapeCurve(0).toText(), nullptr);
         updated.setProperty("shapeCurve2", shapeCurve(1).toText(), nullptr);
+        // The photograph's DNA, not its path: a session opened elsewhere sounds right with nothing to find on disk.
+        if (const auto dna = pigmentDna(); dna.loaded)
+            updated.setProperty("pigmentDna", dna.toText(), nullptr);
         const auto identity = presetIdentity();
         if (identity.origin >= 0)
             updated.setProperty("presetOrigin", identity.origin, nullptr);
@@ -1161,7 +1189,7 @@ private:
         {
             const auto restored = juce::ValueTree::fromXml(*xml);
             const auto version = static_cast<int>(restored.getProperty("stateVersion", 1));
-            if (version < 1 || version > 16)
+            if (version < 1 || version > 17)
                 return false;
 
             rackGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -1195,11 +1223,13 @@ private:
                 if (custom)
                     order = parseCartridges(restored.getProperty("cartridges").toString());
                 // Racks saved before the Pitch cartridge numbered second copies from 15, before Destructor from 16,
-                // before Tonewheel and Slurry from 17 and before Clutch from 19; they now start at moduleCount.
-                if (version <= 15)
+                // before Tonewheel and Slurry from 17, before Clutch from 19 and before Pigment from 20; they now
+                // start at moduleCount.
+                if (version <= 16)
                 {
                     const auto previous = version == 11 ? pitchModule : version == 12 ? destructorModule
-                                        : version == 13 ? tonewheelModule : compressorModule;
+                                        : version == 13 ? tonewheelModule : version <= 15 ? compressorModule
+                                        : pigmentModule;
                     for (auto& item : order)
                         if (item >= previous)
                             item += moduleCount - previous;
@@ -1207,14 +1237,14 @@ private:
             }
             else
             {
-                auto packed = static_cast<uint64_t>(restored.getProperty("cartridgeOrder").toString().getHexValue64());
+                const auto packed = static_cast<uint64_t>(restored.getProperty("cartridgeOrder").toString().getHexValue64());
                 // Racks saved with fewer effects numbered second copies from that count; they now start later.
-                packed = withNewNumbering(packed, version < 6 ? vhsModule : version < 7 ? grainModule
-                                                 : version < 8 ? spectralModule : version < 9 ? convolutionModule
-                                                 : version < 10 ? resonatorModule : pitchModule);
+                const auto previous = version < 6 ? vhsModule : version < 7 ? grainModule
+                                    : version < 8 ? spectralModule : version < 9 ? convolutionModule
+                                    : version < 10 ? resonatorModule : pitchModule;
                 custom = (packed & legacyCustomRack) != 0;
                 if (custom)
-                    order = decodeLegacyCartridges(packed);
+                    order = decodeLegacyCartridges(packed, previous);
             }
             if (restored.hasProperty("editorScale"))
                 setEditorScale(static_cast<float>(static_cast<double>(restored.getProperty("editorScale"))));
@@ -1226,6 +1256,11 @@ private:
                                                                 : rack::ShapeCurve {});
             setShapeCurve(1, restored.hasProperty("shapeCurve2") ? rack::ShapeCurve::fromText(restored.getProperty("shapeCurve2").toString())
                                                                  : rack::ShapeCurve {});
+            // Sessions from before Pigment, and sessions where no picture was ever dropped, get the flat DNA: all
+            // twelve bands alike, so the card is an ordinary resonant filter rather than silent.
+            setPigmentDna(restored.hasProperty("pigmentDna")
+                              ? rack::PigmentDna::fromText(restored.getProperty("pigmentDna").toString())
+                              : rack::PigmentDna::neutral());
             const auto origin = static_cast<int>(restored.getProperty("presetOrigin", -1));
             const auto isPreset = origin >= 0 && origin < static_cast<int>(rack::presets().size());
             const auto isGenerated = origin >= rack::generatedOriginBase
@@ -1248,25 +1283,6 @@ private:
     // moduleCount.
     // Works on the legacy packed word, before decodeLegacyCartridges reads it. A renumbered instance that no longer
     // fits the word's five bits ends the list there.
-    static uint64_t withNewNumbering(uint64_t packed, int previousModules)
-    {
-        if ((packed & legacyCustomRack) == 0)
-            return packed;
-        auto renumbered = legacyCustomRack;
-        for (size_t i = 0; i < legacySlots; ++i)
-        {
-            auto item = static_cast<int>((packed >> (legacyBitsPerSlot * i)) & legacySlotMask) - 2;
-            if (item >= previousModules)
-                item += moduleCount - previousModules;
-            if (item + 2 > static_cast<int>(legacySlotMask))
-                item = rack::noCartridge;
-            renumbered |= static_cast<uint64_t>(item + 2) << (legacyBitsPerSlot * i);
-            if (item == rack::noCartridge)
-                break;
-        }
-        return renumbered;
-    }
-
     // Keeps empty slots and each valid instance once, in order, up to the end marker or the rack's size.
     template <typename Items>
     static rack::CartridgeOrder cleanCartridges(const Items& items)
@@ -1287,11 +1303,22 @@ private:
         return ordered;
     }
 
-    static rack::CartridgeOrder decodeLegacyCartridges(uint64_t packed)
+    // Unpacks a rack from the five-bits-per-slot word sessions used before version 11, renumbering the second and
+    // later copies of each cartridge for however many modules there are now.
+    //
+    // The renumbering happens here, on the unpacked numbers, and not on the word itself: a second copy numbered
+    // from twenty-one modules does not fit in five bits, so renumbering in place would have had to throw the card
+    // away. Nothing is limited by the old format once it has been read.
+    static rack::CartridgeOrder decodeLegacyCartridges(uint64_t packed, int previousModules)
     {
         std::array<int, legacySlots> items {};
         for (size_t i = 0; i < legacySlots; ++i)
-            items[i] = static_cast<int>((packed >> (legacyBitsPerSlot * i)) & legacySlotMask) - 2;
+        {
+            auto item = static_cast<int>((packed >> (legacyBitsPerSlot * i)) & legacySlotMask) - 2;
+            if (item >= previousModules)
+                item += moduleCount - previousModules;
+            items[i] = item;
+        }
         return cleanCartridges(items);
     }
 
@@ -1562,6 +1589,24 @@ private:
         return banks[instance / moduleCount].clutchEffect.picture();
     }
 
+    rack::PigmentPicture pigmentPicture(int instance) const override
+    {
+        return banks[instance / moduleCount].pigmentEffect.picture();
+    }
+
+    rack::PigmentDna pigmentDna() const override
+    {
+        const juce::ScopedLock lock(pigmentLock);
+        return pigmentModel;
+    }
+
+    void setPigmentDna(const rack::PigmentDna& dna) override
+    {
+        const juce::ScopedLock lock(pigmentLock);
+        pigmentModel = dna;
+        pigmentExchange.store(dna);
+    }
+
     rack::StretchPreview stretchPreview(int instance) const override
     {
         const auto layer = instance / moduleCount;
@@ -1746,6 +1791,7 @@ private:
                 case tonewheelModule: bank.tonewheelEffect.process(frame, channelCount, wet); break;
                 case slurryModule: bank.slurryEffect.process(frame, channelCount, wet); break;
                 case compressorModule: bank.clutchEffect.process(frame, channelCount, wet); break;
+                case pigmentModule: bank.pigmentEffect.process(frame, channelCount, wet); break;
                 case moduleCount: jassertfalse; break;
             }
             // What the card added, at the Mix it is set to. A difference rather than a second pass at Mix 100 %:
@@ -1821,6 +1867,7 @@ private:
         bank.tonewheelEffect.setTargets(tonewheelControls(routed, layer));
         bank.slurryEffect.setTargets(slurryControls(routed, layer));
         bank.clutchEffect.setTargets(clutchControls(routed, layer));
+        bank.pigmentEffect.setTargets(pigmentControls(routed, layer));
     }
     float globalPitchAmount() const { return value(globalPitch) + .01f * value(globalDetune); }
 
@@ -1861,6 +1908,7 @@ private:
         result[tonewheelModule] = tonewheelModule;
         result[slurryModule] = slurryModule;
         result[compressorModule] = compressorModule;
+        result[pigmentModule] = pigmentModule;
         return result;
     }
 
@@ -2088,6 +2136,20 @@ private:
         return c;
     }
 
+    rack::PigmentControls pigmentControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::PigmentControls c;
+        c.depth = route(percent(pigmentDepth, layer), m, rack::pigmentDepthTarget, 0, 1);
+        c.scanAmount = route(percent(pigmentScan, layer), m, rack::pigmentScanTarget, 0, 1);
+        c.focus = route(percent(pigmentFocus, layer), m, rack::pigmentFocusTarget, 0, 1);
+        c.division = juce::jlimit(0, 25, option(pigmentRate, layer));
+        c.resonance = percent(pigmentResonance, layer);
+        c.drive = route(percent(pigmentDrive, layer), m, rack::pigmentDriveTarget, 0, 1);
+        c.tilt = route(value(pigmentTilt, layer) * .01f, m, rack::pigmentTiltTarget, -1, 1);
+        c.mix = route(percent(pigmentMix, layer), m, rack::pigmentMixTarget, 0, 1);
+        return c;
+    }
+
     rack::SlurryControls slurryControls(const rack::ModOffsets& m, int layer = 0) const
     {
         rack::SlurryControls c;
@@ -2180,6 +2242,10 @@ private:
     std::array<rack::ShapeTableExchange, 2> shapeExchange;
     std::array<rack::ShapeCurve, 2> shapeModel;
     juce::CriticalSection shapeLock;
+    // One photograph for the whole plug-in, shared by every copy of the Pigment card.
+    rack::PigmentDnaExchange pigmentExchange;
+    rack::PigmentDna pigmentModel = rack::PigmentDna::neutral();
+    juce::CriticalSection pigmentLock;
     std::array<std::atomic<bool>, rack::cartridgeCopies> pendingMachine {};
     std::atomic<unsigned> orderEdit { 0 };
     std::atomic<uint64_t> rackGeneration { 0 };
