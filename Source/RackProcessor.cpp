@@ -247,6 +247,17 @@ constexpr std::array<Parameter, moduleCount> wetParameters {
     distortionWetDot, tonewheelWetDot, slurryWetDot, compressorWetDot,
     pigmentWetDot, cellWetDot, riptideWetDot };
 
+// Each card's own Mix, in Module order, so the rack can recover what the card actually added rather than
+// guessing at it. `parameterCount` means the card has no Mix of its own: its output IS its effect, with no
+// internal dry path, which is the same thing as a Mix pinned at 100 %.
+constexpr std::array<Parameter, moduleCount> mixParameters {
+    parameterCount, parameterCount, saturationMix, parameterCount,
+    chorusMix, delayMix, reverseMix, reverbMix,
+    stretchMix, vhsMix, grainMix, spectralMix,
+    convolutionMix, resonatorMix, vocoderMix, pitchMix,
+    distortionMix, parameterCount, slurryMix, compressorMix,
+    pigmentMix, cellMix, riptideMix };
+
 constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationActive, resamplerActive,
                                         chorusActive, delayActive, reverseActive, reverbActive, stretchActive,
                                         vhsActive, grainActive, spectralActive, convolutionActive,
@@ -410,6 +421,39 @@ struct EffectBank
     // The two dots on each card's face: the level of the sound as it arrived and the level of what the card put on
     // top of it. Both 1 until somebody moves them.
     std::array<juce::SmoothedValue<float>, moduleCount> moduleDryDot, moduleWetDot;
+    // Each card's own Mix, read by the rack so the dot mixer can work out what the card put on top of its input
+    // rather than taking the difference and hoping.
+    std::array<juce::SmoothedValue<float>, moduleCount> moduleMix;
+    // Four cards answer later than they are asked. Comparing their output against the input of the same instant
+    // would subtract a sound that has not reached them yet, so the rack keeps their input delayed by exactly
+    // their own latency and compares like with like. Every other card has an empty line and uses its input as it
+    // stands.
+    struct AlignedDry
+    {
+        std::vector<std::array<float, 2>> ring;
+        int64_t mask = 0, write = 0;
+        int delay = 0;
+        void prepare(int latency)
+        {
+            delay = juce::jmax(0, latency);
+            auto size = 2;
+            while (size < delay + 2)
+                size <<= 1;
+            ring.assign(static_cast<size_t>(size), std::array<float, 2> { 0.0f, 0.0f });
+            mask = size - 1;
+            write = 0;
+        }
+        std::array<float, 2> step(const std::array<float, 2>& in)
+        {
+            if (ring.empty() || delay <= 0)
+                return in;
+            ring[static_cast<size_t>(write & mask)] = in;
+            const auto out = ring[static_cast<size_t>((write - delay) & mask)];
+            ++write;
+            return out;
+        }
+    };
+    std::array<AlignedDry, moduleCount> alignedDry;
 };
 
 // How long a newly inserted effect takes to swell in, and how long the power switch takes to fade one in or out.
@@ -925,7 +969,17 @@ public:
                 rack::initialise(bank.moduleEntry[i], sampleRate, 1.0f, entrySeconds);
                 rack::initialise(bank.moduleDryDot[i], sampleRate, percent(dryParameters[i], layer), .02);
                 rack::initialise(bank.moduleWetDot[i], sampleRate, percent(wetParameters[i], layer), .02);
+                rack::initialise(bank.moduleMix[i], sampleRate, cardMix(i, layer), .02);
+                bank.alignedDry[i].prepare(0);
             }
+        }
+        // Only the four cards that answer late need a line, and each one only as long as it is late by.
+        for (auto& bank : banks)
+        {
+            bank.alignedDry[spectralModule].prepare(banks[0].spectralEffect.latencySamples());
+            bank.alignedDry[convolutionModule].prepare(banks[0].convolutionEffect.latencySamples());
+            bank.alignedDry[pitchModule].prepare(banks[0].pitchEffect.latencySamples());
+            bank.alignedDry[cellModule].prepare(banks[0].cellEffect.latencySamples());
         }
         rack::initialise(mix, sampleRate, percent(globalMix));
         for (size_t b = 0; b < rack::busCount; ++b)
@@ -1057,6 +1111,7 @@ public:
                     route(percent(dryParameters[i], layer), routed, rack::dryDotTarget(i), 0, 1));
                 bank.moduleWetDot[i].setTargetValue(
                     route(percent(wetParameters[i], layer), routed, rack::wetDotTarget(i), 0, 1));
+                bank.moduleMix[i].setTargetValue(cardMix(i, layer));
             }
         }
         for (size_t b = 0; b < rack::busCount; ++b)
@@ -1981,26 +2036,43 @@ private:
                 case riptideModule: bank.riptideEffect.process(frame, channelCount, wet); break;
                 case moduleCount: jassertfalse; break;
             }
-            // What the card added, at the Mix it is set to. A difference rather than a second pass at Mix 100 %:
-            // it is exact for every card, needs no per-card knowledge of which knob its Mix is, and costs nothing.
+            // The card's dry and its wet, told apart properly.
             //
-            // The card's two dots are levels on either side of that difference: Dry scales the sound as it arrived,
-            // Wet scales what the card put on top of it. Both are 1 by default, where `before * 1 + added * 1` is
-            // the frame the card produced, so nothing changes for a session that has never touched them. Tap takes
-            // the wet at its own level, so a dot pulled down is heard on the bus as well as in the chain.
+            // This used to be the plain difference `frame - before`, and on any card that takes something away
+            // that is the wrong signal: the difference between a lowpass and its input is the band the filter
+            // removed, phase inverted. Turning the Dry dot down on a filter handed you an upside-down highpass
+            // instead of the filtered sound, which is why almost none of the cards sounded right on these knobs.
+            //
+            // What is wanted is the card's own wet -- its output as if its Mix were full -- and it can be had
+            // exactly, with no division and without asking the card for anything. A card blends
+            //     frame = aligned * (1 - mix) + wetOnly * mix
+            // so the wet, already scaled by the card's Mix, is
+            //     wetOnly * mix = (frame - aligned) + aligned * mix
+            // where `aligned` is the card's input delayed by the card's own latency, because four of them answer
+            // later than they are asked.
+            //
+            // The two dots are then levels on either side of that split:
+            //     out = aligned * dry * (1 - mix * wet) + wetOnly * mix * wet
+            // Both at 1 gives `frame` back exactly, so a session that has never touched them is untouched. Dry
+            // alone gives the sound as it arrived; Wet alone gives what the card made of it and nothing else.
+            // Tap sends that same wet to the bus, so a bus now carries a card's sound rather than a subtraction.
             const auto dryLevel = bank.moduleDryDot[effect].getNextValue();
             const auto wetLevel = bank.moduleWetDot[effect].getNextValue();
-            if (tap != 0)
+            const auto cardMixNow = bank.moduleMix[effect].getNextValue();
+            const auto aligned = bank.alignedDry[effect].step(before);
+            if (tap != 0 || dryLevel != 1.0f || wetLevel != 1.0f)
                 for (int c = 0; c < channelCount; ++c)
                 {
                     const auto cs = static_cast<size_t>(c);
-                    buses[static_cast<size_t>(tap - 1)][cs] += (frame[cs] - before[cs]) * wetLevel;
-                }
-            if (dryLevel != 1.0f || wetLevel != 1.0f)
-                for (int c = 0; c < channelCount; ++c)
-                {
-                    const auto cs = static_cast<size_t>(c);
-                    frame[cs] = before[cs] * dryLevel + (frame[cs] - before[cs]) * wetLevel;
+                    const auto wetOnly = (frame[cs] - aligned[cs]) + aligned[cs] * cardMixNow;
+                    // Tap is a send, not a split: it takes a copy of the card's wet and leaves the main path
+                    // alone, exactly as it did when it sent the difference. It is deliberately not scaled by the
+                    // Wet dot, so Wet at nothing with Tap set is a card removed from the main path and heard only
+                    // through its bus -- which is the whole point of having a bus.
+                    if (tap != 0)
+                        buses[static_cast<size_t>(tap - 1)][cs] += wetOnly;
+                    if (dryLevel != 1.0f || wetLevel != 1.0f)
+                        frame[cs] = aligned[cs] * dryLevel * (1.0f - cardMixNow * wetLevel) + wetOnly * wetLevel;
                 }
         }
         // The buses come back on top of the main path, which nothing above has taken anything away from.
@@ -2033,6 +2105,12 @@ private:
     float value(Parameter parameter, int layer = 0) const
     {
         return values[layer][parameter]->load(std::memory_order_relaxed);
+    }
+    // A card with no Mix of its own has no internal dry path, which is a Mix of 100 %.
+    float cardMix(size_t module, int layer) const
+    {
+        const auto parameter = mixParameters[module];
+        return parameter == parameterCount ? 1.0f : juce::jlimit(0.0f, 1.0f, percent(parameter, layer));
     }
     float percent(Parameter parameter, int layer = 0) const { return value(parameter, layer) * 0.01f; }
     int option(Parameter parameter, int layer = 0) const

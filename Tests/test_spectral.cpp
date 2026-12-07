@@ -565,6 +565,140 @@ void patchBusesAreSilentUnpatched()
                                               + std::to_string(tested) + " against " + std::to_string(control));
 }
 
+// ---- the two dots on a card's face ------------------------------------------------------------------------
+//
+// These used to mix a plain difference, `frame - before`, and on any card that takes something away that is the
+// wrong signal entirely: the difference between a filtered sound and its input is the part the filter removed,
+// phase inverted. The decisive case is a card that replaces rather than adds.
+//
+// Shifty at Mix 100 % moves a 400 Hz tone to 800 Hz. With the Dry dot down and the Wet dot up the card's own
+// sound is an 800 Hz tone and nothing else. A difference would be an 800 Hz tone AND an inverted 400 Hz tone --
+// the original coming back, upside down, through a knob labelled Wet.
+void dotWetIsTheCardsSoundNotADifference()
+{
+    constexpr double rate = 48000;
+    Signal x(static_cast<size_t>(rate));
+    for (size_t i = 0; i < x.size(); ++i)
+        x[i] = .4f * static_cast<float>(std::sin(2.0 * juce::MathConstants<double>::pi * 400.0
+                                                 * static_cast<double>(i) / rate));
+    auto run = [&](float dry, float wet)
+    {
+        std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        setParam(*processor, "pitch_active", 1);
+        setParam(*processor, "pitch_semitones", 12);
+        setParam(*processor, "pitch_mix", 100);
+        setParam(*processor, "pitch_dry_dot", dry);
+        setParam(*processor, "pitch_wet_dot", wet);
+        return runPlugin(*processor, x);
+    };
+    const auto both = run(100, 100);
+    const auto bothAgain = run(100, 100);
+    const auto wetOnly = run(0, 100);
+    const auto dryOnly = run(100, 0);
+    const auto from = x.size() / 2, count = x.size() / 2 - 1;
+
+    const auto shifted = magnitudeAt(wetOnly, from, count, 800, rate);
+    const auto original = magnitudeAt(wetOnly, from, count, 400, rate);
+    std::cout << "  dots: wet-only has 800 Hz=" << shifted << " and 400 Hz=" << original << "\n";
+    check(shifted > original * 6.0,
+          "The Wet dot handed back the original alongside the effect, which is a difference and not a wet: 800 Hz "
+              + std::to_string(shifted) + " against 400 Hz " + std::to_string(original));
+
+    // And with Mix full the card's wet IS its output, so Wet alone must carry the same shifted tone at the same
+    // level as the card running normally. Compared as a magnitude rather than sample by sample, because the
+    // rack's analogue motion is a random walk and two runs of one setting already differ a little.
+    // Shifty overlap-adds grains, so how much of its output lands in any one bin depends on where the grain
+    // boundaries happen to fall against the tone: two runs of the same settings differ by up to eight times in a
+    // single bin while their total level agrees to a few per cent. So the level claim is made on the level --
+    // the window's RMS -- and measured against the spread of two runs that ARE the card's own output, rather
+    // than against a number chosen in advance.
+    const auto rms = [&](const Signal& y)
+    {
+        double total = 0;
+        for (size_t i = 0; i < count; ++i)
+            total += static_cast<double>(y[from + i]) * static_cast<double>(y[from + i]);
+        return std::sqrt(total / static_cast<double>(count));
+    };
+    const auto ratio = [](double a, double b) { return a > b ? a / juce::jmax(b, 1.0e-9) : b / juce::jmax(a, 1.0e-9); };
+    const auto control = ratio(rms(both), rms(bothAgain)), tested = ratio(rms(wetOnly), rms(both));
+    std::cout << "  dots RMS: wet-only=" << rms(wetOnly) << " card=" << rms(both) << " card again=" << rms(bothAgain)
+              << " dry-only=" << rms(dryOnly) << " (tested " << tested << " against a run-to-run spread of "
+              << control << ")\n";
+    check(tested <= juce::jmax(control, 1.12) * 1.1,
+          "At Mix 100 % the Wet dot alone should carry the card's own output: " + std::to_string(rms(wetOnly))
+              + " against " + std::to_string(rms(both)) + ", a spread of " + std::to_string(tested)
+              + " where two runs of the card itself spread " + std::to_string(control));
+
+    // Dry alone is the sound as it arrived: the tone the card was given, at the card's own delay, with none of
+    // the shift in it.
+    const auto keptLow = magnitudeAt(dryOnly, from, count, 400, rate);
+    const auto keptHigh = magnitudeAt(dryOnly, from, count, 800, rate);
+    check(keptLow > keptHigh * 6.0, "The Dry dot alone was not the card's input: 400 Hz " + std::to_string(keptLow)
+                                        + " against 800 Hz " + std::to_string(keptHigh));
+}
+
+// Whatever the two dots now mean, a session that has never touched them must be untouched. Both at 100 % has to
+// give back the card's own output, on a card with latency and a partial Mix where the arithmetic is least likely
+// to cancel by luck.
+void dotsAtTheirDefaultsChangeNothing()
+{
+    const auto x = noise(24000, .3f, 23);
+    auto run = [&](bool touchTheDots)
+    {
+        std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        setParam(*processor, "spectral_active", 1);
+        setParam(*processor, "spectral_mix", 55);
+        setParam(*processor, "delay_active", 1);
+        setParam(*processor, "delay_mix", 40);
+        if (touchTheDots)
+        {
+            // Set to exactly what they already are, so only the arithmetic path differs.
+            setParam(*processor, "spectral_dry_dot", 100);
+            setParam(*processor, "spectral_wet_dot", 100);
+            setParam(*processor, "delay_dry_dot", 100);
+            setParam(*processor, "delay_wet_dot", 100);
+        }
+        return runPlugin(*processor, x);
+    };
+    const auto plain = run(false), again = run(false), touched = run(true);
+    const auto spread = [&x](const Signal& a, const Signal& b)
+    {
+        double total = 0;
+        for (size_t i = 0; i < x.size(); ++i)
+            total += std::abs(a[i] - b[i]);
+        return total / static_cast<double>(x.size());
+    };
+    const auto control = spread(plain, again), tested = spread(plain, touched);
+    check(tested <= control * 1.5 + 1e-6, "The dots at their defaults changed the sound: " + std::to_string(tested)
+                                              + " against a run-to-run spread of " + std::to_string(control));
+}
+
+// A bus should carry a card's sound, not a subtraction. Tapping Shifty at Mix 100 % into bus A and listening to
+// the return alone must be the shifted tone.
+void tapCarriesTheCardsWet()
+{
+    constexpr double rate = 48000;
+    Signal x(static_cast<size_t>(rate));
+    for (size_t i = 0; i < x.size(); ++i)
+        x[i] = .4f * static_cast<float>(std::sin(2.0 * juce::MathConstants<double>::pi * 400.0
+                                                 * static_cast<double>(i) / rate));
+    std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+    setParam(*processor, "pitch_active", 1);
+    setParam(*processor, "pitch_semitones", 12);
+    setParam(*processor, "pitch_mix", 100);
+    setParam(*processor, "pitch_tap", 1);       // A
+    setParam(*processor, "pitch_dry_dot", 0);   // keep the main path quiet so the bus is what is heard
+    setParam(*processor, "pitch_wet_dot", 0);
+    setParam(*processor, "bus_a_return", 100);
+    const auto y = runPlugin(*processor, x);
+    const auto from = x.size() / 2, count = x.size() / 2 - 1;
+    const auto shifted = magnitudeAt(y, from, count, 800, rate);
+    const auto original = magnitudeAt(y, from, count, 400, rate);
+    std::cout << "  tap: bus carries 800 Hz=" << shifted << " and 400 Hz=" << original << "\n";
+    check(shifted > original * 6.0, "A tapped bus carried a subtraction rather than the card's wet: 800 Hz "
+                                        + std::to_string(shifted) + " against 400 Hz " + std::to_string(original));
+}
+
 // Tapping Echolot into bus A and feeding Destructor from it changes the sound, and winding that bus's return back
 // to nothing puts it back exactly as it was. That round trip is the whole feature: the main path is never touched,
 // so the patch can always be taken out again.
@@ -2650,6 +2784,9 @@ int main(int argc, char** argv)
             parametersExist(*processor);
         }
         patchBusesAreSilentUnpatched();
+        dotWetIsTheCardsSoundNotADifference();
+        dotsAtTheirDefaultsChangeNothing();
+        tapCarriesTheCardsWet();
         patchBusCarriesTheWet();
         patchBusFeedFromNothingIsSilent();
         {
