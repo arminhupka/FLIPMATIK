@@ -108,6 +108,14 @@ double magnitudeAt(const Signal& x, size_t from, size_t count, double hz, double
     return std::abs(sum);
 }
 
+double bandEnergy(const Signal& x, size_t from, size_t count, double low, double high, double rate)
+{
+    auto sum = 0.0;
+    for (double hz = low; hz < high; hz += 5)
+        sum += magnitudeAt(x, from, count, hz, rate);
+    return sum;
+}
+
 double strongestFrequency(const Signal& x, size_t from, size_t count, double rate)
 {
     double best = 0, bestMagnitude = 0;
@@ -132,7 +140,7 @@ void identityIsDelayedInput()
 
 void mixZeroIsDry()
 {
-    for (int mode = 0; mode < 6; ++mode)
+    for (int mode = 0; mode < 10; ++mode)
     {
         SpectralMutator mutator;
         const auto x = noise(20000, .5f);
@@ -807,6 +815,190 @@ void sessionsKeepTheDefaultsTheyWereMixedAgainst()
     check(std::abs(getParam(*third, "cell_mode") - 2.0f) < .01f, "A stored SONIC CELL mode was overwritten");
     check(std::abs(getParam(*third, "cell_transport") - 80.0f) < .5f, "A stored Transport amount was overwritten");
 }
+
+// Prism's four new modes, each doing something none of the six it shipped with can.
+//
+// Mirror turns the spectrum over about a bin the knob picks: Warp scales the spectrum and keeps its order, this
+// one reverses it, so a sound low down comes back high up.
+void prismMirrorTurnsTheSpectrumOver()
+{
+    constexpr double rate = 44100;
+    // Noise with everything below 900 Hz and nothing above it: three one-pole passes, so the top is well down.
+    auto x = noise(static_cast<size_t>(rate * 2), .5f);
+    auto low = 0.0f;
+    const auto pole = static_cast<float>(1.0 - std::exp(-2.0 * juce::MathConstants<double>::pi * 450.0 / rate));
+    for (int pass = 0; pass < 3; ++pass)
+    {
+        low = 0;
+        for (auto& sample : x)
+        {
+            low += (sample - low) * pole;
+            sample = low;
+        }
+    }
+    SpectralMutator mutator;
+    const auto y = render(mutator, controlsFor(SpectralMode::mirror, .5f), x, 256, rate);
+    const auto from = static_cast<size_t>(rate * 1.0), count = static_cast<size_t>(rate * .8);
+    const auto inLow = bandEnergy(x, from, count, 100, 900, rate), inHigh = bandEnergy(x, from, count, 2000, 8000, rate);
+    const auto outLow = bandEnergy(y, from, count, 100, 900, rate), outHigh = bandEnergy(y, from, count, 2000, 8000, rate);
+    std::cout << "  prism mirror: in " << inLow << " low / " << inHigh << " high, out " << outLow << " / " << outHigh << "\n";
+    check(inLow > inHigh * 20.0, "The test signal was not low-band to start with");
+    check(outHigh > outLow * 2.0, "Mirror did not turn the spectrum over: " + std::to_string(outHigh) + " high against "
+                                      + std::to_string(outLow) + " low");
+}
+
+// Sieve keeps the partials or keeps everything that is not a partial, and passes everything in the middle.
+void prismSieveSplitsToneFromAir()
+{
+    constexpr double rate = 44100;
+    const auto hiss = noise(static_cast<size_t>(rate * 2), .25f);
+    Signal x(hiss.size());
+    for (size_t i = 0; i < x.size(); ++i)
+        x[i] = hiss[i] + static_cast<float>(.35 * std::sin(2.0 * juce::MathConstants<double>::pi * 1000.0
+                                                           * static_cast<double>(i) / rate));
+    const auto from = static_cast<size_t>(rate * 1.0), count = static_cast<size_t>(rate * .8);
+    auto measure = [&](float amount)
+    {
+        SpectralMutator mutator;
+        const auto y = render(mutator, controlsFor(SpectralMode::sieve, amount), x, 256, rate);
+        // The tone, and the air well away from it.
+        const auto tone = magnitudeAt(y, from, count, 1000, rate);
+        const auto air = bandEnergy(y, from, count, 2500, 7000, rate);
+        return std::pair { tone, air };
+    };
+    const auto [middleTone, middleAir] = measure(.5f);
+    const auto [tonalTone, tonalAir] = measure(0.0f);
+    const auto [airTone, airAir] = measure(1.0f);
+    std::cout << "  prism sieve: tone/air is " << middleTone << "/" << middleAir << " in the middle, "
+              << tonalTone << "/" << tonalAir << " keeping tone, " << airTone << "/" << airAir << " keeping air\n";
+    // Keeping the tone: the tone survives and the air goes.
+    check(tonalTone > middleTone * .5, "Sieve threw away the tone it was asked to keep");
+    check(tonalAir < middleAir * .4, "Sieve kept the air when it was asked for the tone only: "
+                                         + std::to_string(tonalAir) + " against " + std::to_string(middleAir));
+    // Keeping the air: the other way round.
+    check(airTone < middleTone * .4, "Sieve kept the tone when it was asked for the air only: "
+                                         + std::to_string(airTone) + " against " + std::to_string(middleTone));
+    check(airAir > middleAir * .5, "Sieve threw away the air it was asked to keep");
+}
+
+// Shimmer folds octave and fifth copies of the spectrum into itself, so a single tone comes back as a stack.
+void prismShimmerStacksOctaves()
+{
+    constexpr double rate = 44100;
+    Signal x(static_cast<size_t>(rate * 2));
+    for (size_t i = 0; i < x.size(); ++i)
+        x[i] = static_cast<float>(.5 * std::sin(2.0 * juce::MathConstants<double>::pi * 500.0
+                                                * static_cast<double>(i) / rate));
+    const auto from = static_cast<size_t>(rate * 1.0), count = static_cast<size_t>(rate * .8);
+    auto at = [&](const Signal& y, double hz) { return magnitudeAt(y, from, count, hz, rate); };
+    SpectralMutator up, down;
+    const auto high = render(up, controlsFor(SpectralMode::shimmer, 1.0f), x, 256, rate);
+    const auto lowOctave = render(down, controlsFor(SpectralMode::shimmer, 0.0f), x, 256, rate);
+    std::cout << "  prism shimmer: up gives " << at(high, 500) << " at 500, " << at(high, 1000) << " at 1000 and "
+              << at(high, 750) << " at 750; down gives " << at(lowOctave, 250) << " at 250\n";
+    check(at(high, 1000) > at(high, 500) * .25, "Shimmer up put no octave above the tone");
+    check(at(high, 750) > at(high, 500) * .1, "Shimmer at the top put no fifth above the tone");
+    check(at(lowOctave, 250) > at(lowOctave, 500) * .25, "Shimmer down put no octave below the tone");
+    // And it adds rather than replacing: the tone itself is still there.
+    check(at(high, 500) > 0 && at(lowOctave, 500) > 0, "Shimmer replaced the tone instead of stacking on it");
+}
+
+// Contrast is a compander across the spectrum: below the middle it expands into a skeleton, above it flattens
+// into a wash, and the total energy is held either way.
+void prismContrastCompandsTheSpectrum()
+{
+    constexpr double rate = 44100;
+    // Three tones over a noise floor, so there is something to expand away from and something to compress into.
+    const auto hiss = noise(static_cast<size_t>(rate * 2), .12f);
+    Signal x(hiss.size());
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        const auto t = static_cast<double>(i) / rate;
+        x[i] = hiss[i] + static_cast<float>(.3 * (std::sin(2.0 * juce::MathConstants<double>::pi * 400.0 * t)
+                                                  + std::sin(2.0 * juce::MathConstants<double>::pi * 1300.0 * t)
+                                                  + std::sin(2.0 * juce::MathConstants<double>::pi * 3100.0 * t)));
+    }
+    const auto from = static_cast<size_t>(rate * 1.0), count = static_cast<size_t>(rate * .8);
+    // Spectral flatness: the geometric mean of twenty-four log-spaced band energies over their arithmetic mean.
+    // Near one is noise, near nothing is a few partials over silence.
+    auto flatness = [&](const Signal& y)
+    {
+        double logTotal = 0, total = 0;
+        constexpr int bands = 24;
+        for (int b = 0; b < bands; ++b)
+        {
+            const auto lowHz = 150.0 * std::pow(8000.0 / 150.0, static_cast<double>(b) / bands);
+            const auto highHz = 150.0 * std::pow(8000.0 / 150.0, static_cast<double>(b + 1) / bands);
+            const auto energy = bandEnergy(y, from, count, lowHz, highHz, rate) / (highHz - lowHz) + 1.0e-9;
+            logTotal += std::log(energy);
+            total += energy;
+        }
+        return std::exp(logTotal / bands) / (total / bands);
+    };
+    SpectralMutator plain, skeleton, wash;
+    const auto middle = render(plain, controlsFor(SpectralMode::contrast, .5f), x, 256, rate);
+    const auto expanded = render(skeleton, controlsFor(SpectralMode::contrast, 0.0f), x, 256, rate);
+    const auto compressed = render(wash, controlsFor(SpectralMode::contrast, 1.0f), x, 256, rate);
+    const auto flatMiddle = flatness(middle), flatExpanded = flatness(expanded), flatCompressed = flatness(compressed);
+    std::cout << "  prism contrast: flatness " << flatExpanded << " expanded, " << flatMiddle << " in the middle, "
+              << flatCompressed << " compressed\n";
+    check(flatExpanded < flatMiddle * .6, "Contrast below the middle did not expand: " + std::to_string(flatExpanded)
+                                              + " against " + std::to_string(flatMiddle));
+    check(flatCompressed > flatMiddle * 1.3, "Contrast above the middle did not flatten: "
+                                                 + std::to_string(flatCompressed) + " against "
+                                                 + std::to_string(flatMiddle));
+    // The level is held either way, so the knob is about contrast and not about loudness.
+    const auto quiet = rms(middle, from, from + count), loud = rms(expanded, from, from + count),
+               flat = rms(compressed, from, from + count);
+    check(loud > quiet * .4 && loud < quiet * 2.5 && flat > quiet * .4 && flat < quiet * 2.5,
+          "Contrast changed the level as well as the contrast: " + std::to_string(loud) + " and "
+              + std::to_string(flat) + " against " + std::to_string(quiet));
+}
+
+// Prism's working band: a new capacity that belongs to every mode at once. Freezing above two kilohertz has to
+// hold the top of the sound and leave the bass playing through, which no setting of Mix can do because Mix is the
+// whole band together.
+void prismBandLeavesTheRestAlone()
+{
+    constexpr double rate = 44100;
+    // A bass tone that stops halfway, and a treble tone that stops with it. If the band works, the freeze holds
+    // the treble after it stops and the bass simply goes quiet with the input.
+    Signal x(static_cast<size_t>(rate * 6), 0.0f);
+    for (size_t i = 0; i < static_cast<size_t>(rate * 2.4); ++i)
+    {
+        const auto t = static_cast<double>(i) / rate;
+        x[i] = static_cast<float>(.4 * std::sin(2.0 * juce::MathConstants<double>::pi * 180.0 * t)
+                                  + .4 * std::sin(2.0 * juce::MathConstants<double>::pi * 5000.0 * t));
+    }
+    auto c = controlsFor(SpectralMode::freeze, 1.0f);
+    c.division = 18;   // one bar: at 120 BPM the capture falls at 2 s, inside the tone
+    auto run = [&](float low, float high)
+    {
+        auto controls = c;
+        controls.bandLow = low;
+        controls.bandHigh = high;
+        SpectralMutator mutator;
+        return render(mutator, controls, x, 256, rate);
+    };
+    const auto whole = run(20, 20000), banded = run(2000, 20000);
+    const auto after = static_cast<size_t>(rate * 3.2), count = static_cast<size_t>(rate * .8);
+    const auto wholeBass = magnitudeAt(whole, after, count, 180, rate);
+    const auto wholeTop = magnitudeAt(whole, after, count, 5000, rate);
+    const auto bandedBass = magnitudeAt(banded, after, count, 180, rate);
+    const auto bandedTop = magnitudeAt(banded, after, count, 5000, rate);
+    std::cout << "  prism band: after the input stops, the whole-band freeze holds " << wholeBass << " at 180 and "
+              << wholeTop << " at 5k; banded above 2k holds " << bandedBass << " and " << bandedTop << "\n";
+    check(wholeBass > wholeTop * .05, "The whole-band freeze did not hold the bass");
+    check(bandedTop > wholeTop * .4, "The banded freeze lost the top it was asked to hold: "
+                                         + std::to_string(bandedTop) + " against " + std::to_string(wholeTop));
+    check(bandedBass < wholeBass * .1, "The band let the freeze hold a bass the card was told to leave alone: "
+                                           + std::to_string(bandedBass) + " against " + std::to_string(wholeBass));
+
+    // And wide open the band changes nothing at all: a session saved before it existed is untouched.
+    const auto again = run(20, 20000);
+    for (size_t i = 0; i < whole.size(); ++i)
+        check(std::abs(whole[i] - again[i]) < 1.0e-6f, "The band wide open is not the card as it was");
+}
 // A bus should carry a card's sound, not a subtraction. Tapping Shifty at Mix 100 % into bus A and listening to
 // the return alone must be the shifted tone.
 void tapCarriesTheCardsWet()
@@ -1348,14 +1540,6 @@ void cellTransportVocoderIsTransparent()
 // Energy across a stretch of the spectrum rather than at one exact frequency. A transported partial lands where
 // the plan put it, which is not a round number, so a narrowband probe at a frequency chosen in advance would miss
 // it completely and call a working transport a silent one.
-double bandEnergy(const Signal& x, size_t from, size_t count, double low, double high, double rate)
-{
-    auto sum = 0.0;
-    for (double hz = low; hz < high; hz += 5)
-        sum += magnitudeAt(x, from, count, hz, rate);
-    return sum;
-}
-
 // The test that a gain engine cannot pass.
 //
 // The recipient holds partials at 220, 440, 660, 880 and 1760 Hz and nothing in between. The donor holds the same
@@ -2924,6 +3108,11 @@ int main(int argc, char** argv)
     busPanPlacesTheReturn();
     sonicCellDoesSomethingOutOfTheBox();
     sessionsKeepTheDefaultsTheyWereMixedAgainst();
+    prismMirrorTurnsTheSpectrumOver();
+    prismSieveSplitsToneFromAir();
+    prismShimmerStacksOctaves();
+    prismContrastCompandsTheSpectrum();
+    prismBandLeavesTheRestAlone();
         patchBusCarriesTheWet();
         patchBusFeedFromNothingIsSilent();
         {

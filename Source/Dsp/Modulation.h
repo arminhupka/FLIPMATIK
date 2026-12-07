@@ -75,6 +75,8 @@ enum ModTarget
     cellTransportTarget,
     // How far Pigment's body is tuned to the note playing. Last, for the same reason.
     pigmentTrackTarget,
+    // Prism's working band. Last, for the same reason.
+    spectralLowTarget, spectralHighTarget,
     modTargetCount
 };
 // A card's two dots, by module index. The pairs sit together at the end of ModTarget in Module order.
@@ -501,6 +503,8 @@ private:
         names.add("Pigment Texture");
         names.add("Sonic Cell Transport");
         names.add("Pigment Follow");
+        names.add("Prism Low");
+        names.add("Prism High");
         // One name per target, or a cable lands on the wrong knob. The editor's own test walks every target and
         // checks each name against the parameter it is meant to drive; this catches the count on the spot.
         jassert(names.size() == static_cast<int>(modTargetCount));

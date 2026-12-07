@@ -119,6 +119,8 @@ enum Parameter
     // How far Pigment's body is tuned to the note playing rather than to the picture's own ladder. Last, like
     // every other late arrival.
     pigmentTrack,
+    // The band Prism works in. Appended after it, like everything else.
+    spectralLow, spectralHigh,
     parameterCount
 };
 
@@ -200,7 +202,8 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "pigment_engine", "pigment_excite", "pigment_texture",
     "cell_transport",
     "bus_a_pan", "bus_b_pan",
-    "pigment_track"
+    "pigment_track",
+    "spectral_low", "spectral_high"
 };
 
 enum Module
@@ -658,7 +661,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(grainToneLowpass, "Swarm Tone LPF", "Hz", 200, 20000, 1, 20000, 3000);
     number(grainMix, "Swarm Mix", "%", 0, 100, .1f, 50);
     toggle(spectralActive, "Prism Active", false);
-    choice(spectralMode, "Prism Mode", { "Freeze", "Smear", "Drift", "Warp", "Sparse", "Phase" }, 1);
+    choice(spectralMode, "Prism Mode", { "Freeze", "Smear", "Drift", "Warp", "Sparse", "Phase",
+                                         "Mirror", "Sieve", "Shimmer", "Contrast" }, 1);
     number(spectralAmount, "Prism Amount", "%", 0, 100, .1f, 50);
     choice(spectralSize, "Prism Size", { "1K", "2K", "4K" }, 1);
     number(spectralTone, "Prism Tone", "%", 0, 100, .1f, 50);
@@ -887,6 +891,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     // not what anybody wants from the card, and a session saved before this existed is put back to 0 when its
     // state is restored, so nothing already mixed changes.
     number(pigmentTrack, "Pigment Follow", "%", 0, 100, .1f, 100);
+    // Prism's working band. Wide open by default, which is the card as it was: a session saved before these
+    // existed has them at their own defaults and is untouched.
+    number(spectralLow, "Prism Low", "Hz", 20, 2000, 1, 20, 300);
+    number(spectralHigh, "Prism High", "Hz", 500, 20000, 1, 20000, 2000);
     // A bus carries the wet of every card that taps it, so where it lands in the stereo field is a mix decision
     // of its own: centre is unity, either extreme is that side alone, constant power in between.
     number(busAPan, "Bus A Pan", "", -100, 100, 1, 0);
@@ -2565,7 +2573,7 @@ private:
     rack::SpectralControls spectralControls(const rack::ModOffsets& m, int layer = 0) const
     {
         rack::SpectralControls c;
-        c.mode = juce::jlimit(0, 5, option(spectralMode, layer));
+        c.mode = juce::jlimit(0, 9, option(spectralMode, layer));
         c.amount = route(percent(spectralAmount, layer), m, rack::spectralAmountTarget, 0, 1);
         c.size = juce::jlimit(0, 2, option(spectralSize, layer));
         c.tone = route(percent(spectralTone, layer), m, rack::spectralToneTarget, 0, 1);
@@ -2574,6 +2582,8 @@ private:
     c.smearTilt = route(value(spectralSmearTilt, layer) * .01f, m, rack::spectralSmearTiltTarget, -1, 1);
     c.smearBlur = route(percent(spectralSmearBlur, layer), m, rack::spectralSmearBlurTarget, 0, 1);
     c.smearShimmer = route(percent(spectralSmearShimmer, layer), m, rack::spectralSmearShimmerTarget, 0, 1);
+        c.bandLow = route(value(spectralLow, layer), m, rack::spectralLowTarget, 20, 2000);
+        c.bandHigh = route(value(spectralHigh, layer), m, rack::spectralHighTarget, 500, 20000);
         return c;
     }
 

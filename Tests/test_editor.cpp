@@ -598,7 +598,7 @@ void checkSpectralCard(int argc, char** argv)
         check(find(editor, id) != nullptr, (juce::String("The Spectral card is missing ") + id).toRawUTF8());
     check(value(processor, "spectral_active") == 1, "Inserting the Spectral cartridge did not power it");
     auto& mode = control<juce::ComboBox>(editor, "spectral_quick_mode");
-    check(mode.getNumItems() == 6, "The Spectral mode selector should list six modes");
+    check(mode.getNumItems() == 10, "The Spectral mode selector should list ten modes");
     mode.setSelectedId(4, juce::sendNotificationSync);
     check(value(processor, "spectral_mode") == 3, "The Spectral mode selector missed the parameter");
     mode.setSelectedId(2, juce::sendNotificationSync);

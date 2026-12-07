@@ -14,7 +14,9 @@
 
 namespace rack
 {
-enum class SpectralMode { freeze, smear, drift, warp, sparse, phase };
+// APPEND ONLY. The host parameter is a choice built from this order and a session stores the index, so a mode
+// inserted anywhere but the end would repoint every saved preset at a different sound.
+enum class SpectralMode { freeze, smear, drift, warp, sparse, phase, mirror, sieve, shimmer, contrast };
 
 struct SpectralControls
 {
@@ -29,6 +31,11 @@ struct SpectralControls
     float smearTilt = 0;   // -1 lows hold longest, 0 the whole band alike, 1 highs hold longest
     float smearBlur = 0;   // 0 to 1; how far the held magnitudes spread across neighbouring bins
     float smearShimmer = 0;// 0 to 1; how much of an octave-up copy of the tail folds back into the tail
+    // The band the card works in, in hertz. Outside it a bin comes out as it went in, whatever the mode, so the
+    // card can hold or shatter the top of a mix while its bass plays through -- which no setting of Mix can do,
+    // because Mix is the whole band at once. Wide open by default, which is the card as it was.
+    float bandLow = 20;
+    float bandHigh = 20000;
 };
 
 // What the card's screen shows: the output spectrum as log-spaced bars, and the window in use.
@@ -152,7 +159,7 @@ public:
 
     void setTargets(SpectralControls controls)
     {
-        controls.mode = juce::jlimit(0, 5, controls.mode);
+        controls.mode = juce::jlimit(0, static_cast<int>(SpectralMode::contrast), controls.mode);
         controls.size = juce::jlimit(0, sizeCount - 1, controls.size);
         targets = controls;
         mixValue.setTargetValue(controls.mix);
@@ -303,7 +310,7 @@ private:
         {
             std::vector<float> out, time;
             std::vector<float> mag, ph, prevPh, inst, held, acc, adv, chase, frozenTarget, frozenCurrent, frozenPhase,
-                outMag, outPhase, sorted, blurred;
+                outMag, outPhase, sorted, blurred, foldA, foldB, foldRe, foldIm;
             int64_t nextStart = 0;
             bool capture = false;
             int lastMode = -1;
@@ -320,7 +327,8 @@ private:
                 c.out.assign(static_cast<size_t>(2 * largest), 0.0f);
                 c.time.assign(static_cast<size_t>(2 * largest), 0.0f);
                 for (auto* v : { &c.mag, &c.ph, &c.prevPh, &c.inst, &c.held, &c.acc, &c.adv, &c.chase, &c.frozenTarget,
-                                 &c.frozenCurrent, &c.frozenPhase, &c.outMag, &c.outPhase, &c.sorted, &c.blurred })
+                                 &c.frozenCurrent, &c.frozenPhase, &c.outMag, &c.outPhase, &c.sorted, &c.blurred,
+                                 &c.foldA, &c.foldB, &c.foldRe, &c.foldIm })
                     v->assign(bins, 0.0f);
             }
             logPos.assign(bins, 0.0f);
@@ -428,6 +436,20 @@ private:
             }
         }
 
+        // A raised-cosine edge a third of an octave wide: 0 on the wrong side of `hertz`, 1 a third of an octave
+        // past it. `rising` is the low edge of a band, which lets the high side through.
+        static float octaveEdge(float hz, float hertz, bool rising)
+        {
+            constexpr auto width = .3333f;   // of an octave
+            const auto octaves = std::log2(hz / juce::jmax(1.0f, hertz)) * (rising ? 1.0f : -1.0f);
+            if (octaves <= 0)
+                return 0.0f;
+            if (octaves >= width)
+                return 1.0f;
+            const auto u = octaves / width;
+            return u * u * (3.0f - 2.0f * u);
+        }
+
         void frame(Channel& c, const float* input, int64_t mask, int64_t start, bool picture)
         {
             const auto bins = n / 2 + 1;
@@ -459,6 +481,8 @@ private:
                 c.chase = c.mag;
                 c.frozen = false;
                 c.fade = 0;
+                std::fill(c.foldA.begin(), c.foldA.end(), 0.0f);
+                std::fill(c.foldB.begin(), c.foldB.end(), 0.0f);
             }
             c.outMag = c.mag;
             c.outPhase = c.ph;
@@ -573,13 +597,188 @@ private:
                     for (int k = 0; k < bins; ++k)
                         c.outPhase[static_cast<size_t>(k)] = amount * 2.0f * pi * random();
                     break;
+
+                // Mirror: the spectrum reflected about a bin Amount picks, so what was low comes out high and
+                // what was high comes out low. Warp scales the spectrum and keeps its order; this turns it over,
+                // which is a different sound entirely -- a voice comes back as its own negative.
+                case SpectralMode::mirror:
+                {
+                    // Reflected in LOG frequency about an axis the knob sweeps from 150 Hz to 4 kHz, so a partial
+                    // an octave below the axis comes back an octave above it. Reflecting in bin number instead
+                    // puts everything an ear can hear up against Nyquist, where the mirror is a mute.
+                    const auto perBinHz = static_cast<float>(sampleRateForBars) / static_cast<float>(n);
+                    const auto axisHz = 150.0f * std::pow(4000.0f / 150.0f, amount);
+                    const auto pivot = axisHz / perBinHz;
+                    const auto squared = pivot * pivot;
+                    std::fill(c.outMag.begin(), c.outMag.begin() + bins, 0.0f);
+                    for (int k = 1; k < bins; ++k)
+                    {
+                        const auto target = static_cast<int>(std::lround(squared / static_cast<float>(k)));
+                        if (target < 1 || target >= bins)
+                            continue;
+                        const auto ks = static_cast<size_t>(k), ts = static_cast<size_t>(target);
+                        if (c.mag[ks] > c.outMag[ts])
+                        {
+                            c.outMag[ts] = c.mag[ks];
+                            c.outPhase[ts] = c.ph[ks];
+                        }
+                    }
+                    break;
+                }
+
+                // Sieve: the tonal part of the sound, or everything that is not the tonal part.
+                //
+                // A bin standing well above its neighbours is a partial; a bin sitting at the level of its
+                // neighbours is noise, breath or the body of a transient. Comparing each bin against the local
+                // average over a few bins either side separates the two, and the knob chooses which half
+                // survives: below the middle it keeps the partials and takes the air out, above it keeps the air
+                // and takes the notes out. The middle itself passes everything, so the control is neutral where
+                // it starts and opposite at its two ends.
+                case SpectralMode::sieve:
+                {
+                    // The local average, as three box passes over five bins -- cheap, and smooth enough that a
+                    // partial's own skirt does not count as its neighbourhood.
+                    std::copy(c.mag.begin(), c.mag.begin() + bins, c.blurred.begin());
+                    for (int pass = 0; pass < 3; ++pass)
+                    {
+                        std::copy(c.blurred.begin(), c.blurred.begin() + bins, c.sorted.begin());
+                        for (int k = 0; k < bins; ++k)
+                        {
+                            auto total = 0.0f;
+                            auto counted = 0;
+                            for (int j = k - 2; j <= k + 2; ++j)
+                                if (j >= 0 && j < bins)
+                                {
+                                    total += c.sorted[static_cast<size_t>(j)];
+                                    ++counted;
+                                }
+                            c.blurred[static_cast<size_t>(k)] = total / static_cast<float>(juce::jmax(1, counted));
+                        }
+                    }
+                    const auto keepTonal = juce::jmax(0.0f, (.5f - amount) * 2.0f);
+                    const auto keepAir = juce::jmax(0.0f, (amount - .5f) * 2.0f);
+                    for (int k = 0; k < bins; ++k)
+                    {
+                        const auto ks = static_cast<size_t>(k);
+                        const auto above = c.mag[ks] / (c.blurred[ks] + 1.0e-9f);
+                        const auto tonal = juce::jlimit(0.0f, 1.0f, (above - 1.25f) / 1.75f);
+                        const auto select = 1.0f - keepTonal * (1.0f - tonal) - keepAir * tonal;
+                        c.outMag[ks] = c.mag[ks] * juce::jlimit(0.0f, 1.0f, select);
+                    }
+                    break;
+                }
+
+                // Shimmer: the spectrum with octave and fifth copies of itself folded in, added rather than
+                // substituted. Warp moves the sound; this thickens it, which is the shimmering stack a reverb
+                // gets from a pitch shifter in its tail, with no pitch shifter and no tail.
+                case SpectralMode::shimmer:
+                {
+                    const auto up = juce::jmax(0.0f, (amount - .5f) * 2.0f);
+                    const auto down = juce::jmax(0.0f, (.5f - amount) * 2.0f);
+                    const auto fifth = juce::jmax(0.0f, (amount - .72f) / .28f);
+                    const auto hold = 1.0f / (1.0f + .8f * up + .8f * down + .5f * fifth);
+                    // Written as a deposit from each source bin into the bin that stands for its new frequency,
+                    // not as a copy into each output bin from wherever its half lies. The difference matters: a
+                    // copy reads from bin k/2, which for an odd k is not half of k, so the copy's phase advances
+                    // at a frequency the bin it sits in does not stand for and the four overlapping frames cancel
+                    // most of it. Depositing source k into bin 2k puts a component whose phase advances at twice
+                    // k's rate into the bin that is at twice k's frequency, which is coherent by construction.
+                    //
+                    // Each fold carries its own phase accumulator, advanced at its own multiple of the source's
+                    // instantaneous frequency, and the folds are summed as complex numbers, which is the only way
+                    // two components landing in one bin add up correctly.
+                    for (int k = 0; k < bins; ++k)
+                    {
+                        const auto ks = static_cast<size_t>(k);
+                        c.foldRe[ks] = c.mag[ks] * std::cos(c.ph[ks]);
+                        c.foldIm[ks] = c.mag[ks] * std::sin(c.ph[ks]);
+                    }
+                    const auto deposit = [&](int source, int target, float ratio, float gain, std::vector<float>& acc)
+                    {
+                        const auto ss = static_cast<size_t>(source);
+                        acc[ss] = wrap(acc[ss] + ratio * c.inst[ss]);
+                        if (target < 1 || target >= bins)
+                            return;
+                        const auto m = c.mag[ss] * gain;
+                        c.foldRe[static_cast<size_t>(target)] += m * std::cos(acc[ss]);
+                        c.foldIm[static_cast<size_t>(target)] += m * std::sin(acc[ss]);
+                    };
+                    if (up > 0)
+                        for (int k = 1; k < bins; ++k)
+                            deposit(k, 2 * k, 2.0f, up * .8f, c.foldA);
+                    else if (down > 0)
+                        for (int k = 2; k < bins; ++k)
+                            deposit(k, k / 2, .5f, down * .8f, c.foldA);
+                    if (fifth > 0)
+                        for (int k = 1; k < bins; ++k)
+                            deposit(k, 3 * k / 2, 1.5f, fifth * .5f, c.foldB);
+                    for (int k = 0; k < bins; ++k)
+                    {
+                        const auto ks = static_cast<size_t>(k);
+                        c.outMag[ks] = std::sqrt(c.foldRe[ks] * c.foldRe[ks] + c.foldIm[ks] * c.foldIm[ks]) * hold;
+                        c.outPhase[ks] = std::atan2(c.foldIm[ks], c.foldRe[ks]);
+                    }
+                    break;
+                }
+
+                // Contrast: a compander across the spectrum rather than across time.
+                //
+                // Below the middle it expands -- the loud bins stay and the quiet ones fall away, so a full mix
+                // comes back as its own skeleton. Above it, it compresses, until every bin is at the same level
+                // and the sound is its own noise floor playing its own shape. The total energy is held either
+                // way, so the knob is a decision about contrast and not about level.
+                case SpectralMode::contrast:
+                {
+                    const auto power = amount < .5f ? 1.0f + (.5f - amount) * 5.0f
+                                                    : 1.0f / (1.0f + (amount - .5f) * 2.6f);
+                    auto peak = 1.0e-9f;
+                    auto before = 0.0;
+                    for (int k = 0; k < bins; ++k)
+                    {
+                        peak = juce::jmax(peak, c.mag[static_cast<size_t>(k)]);
+                        before += static_cast<double>(c.mag[static_cast<size_t>(k)]) * c.mag[static_cast<size_t>(k)];
+                    }
+                    auto after = 0.0;
+                    for (int k = 0; k < bins; ++k)
+                    {
+                        const auto ks = static_cast<size_t>(k);
+                        // Taken against the frame's own peak, so the argument of the power is never above one and
+                        // the curve cannot run away whatever the material.
+                        c.outMag[ks] = peak * std::pow(c.mag[ks] / peak, power);
+                        after += static_cast<double>(c.outMag[ks]) * c.outMag[ks];
+                    }
+                    const auto gain = after > 1.0e-12 ? static_cast<float>(std::sqrt(before / after)) : 1.0f;
+                    for (int k = 0; k < bins; ++k)
+                        c.outMag[static_cast<size_t>(k)] *= gain;
+                    break;
+                }
             }
 
+            // The band the card works in. Outside it the bin comes back as it went in, whatever the mode, with a
+            // third of an octave of raised cosine at each edge so nothing clicks as the edge is moved. Mixed as
+            // complex numbers rather than as magnitude and phase, because half way between two phases is not a
+            // phase and crossfading them rings.
+            const auto lowEdge = juce::jmax(10.0f, params->bandLow), highEdge = juce::jmin(24000.0f, params->bandHigh);
+            const auto banded = lowEdge > 25.0f || highEdge < 19000.0f;
+            const auto perBin = static_cast<float>(sampleRateForBars) / static_cast<float>(n);
             for (int k = 0; k < bins; ++k)
             {
                 const auto ks = static_cast<size_t>(k);
-                c.time[2 * ks] = c.outMag[ks] * std::cos(c.outPhase[ks]);
-                c.time[2 * ks + 1] = c.outMag[ks] * std::sin(c.outPhase[ks]);
+                auto re = c.outMag[ks] * std::cos(c.outPhase[ks]);
+                auto im = c.outMag[ks] * std::sin(c.outPhase[ks]);
+                if (banded)
+                {
+                    const auto hz = juce::jmax(1.0f, static_cast<float>(k) * perBin);
+                    const auto rise = octaveEdge(hz, lowEdge, true), fall = octaveEdge(hz, highEdge, false);
+                    if (const auto inside = rise * fall; inside < .9999f)
+                    {
+                        const auto keep = 1.0f - inside;
+                        re = re * inside + c.mag[ks] * std::cos(c.ph[ks]) * keep;
+                        im = im * inside + c.mag[ks] * std::sin(c.ph[ks]) * keep;
+                    }
+                }
+                c.time[2 * ks] = re;
+                c.time[2 * ks + 1] = im;
             }
             c.time[1] = 0.0f;
             c.time[static_cast<size_t>(n) + 1] = 0.0f;
