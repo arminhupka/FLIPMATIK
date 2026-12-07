@@ -112,6 +112,8 @@ enum Parameter
     // Pigment's second engine and its two controls. Appended last, so every parameter index a host has already
     // learned keeps pointing at the same knob.
     pigmentEngine, pigmentExcite, pigmentTexture,
+    // SONIC CELL's transport engine. Appended after those, for the same reason they were appended after the dots.
+    cellTransport,
     parameterCount
 };
 
@@ -190,7 +192,8 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "pitch_dry_dot", "pitch_wet_dot", "distortion_dry_dot", "distortion_wet_dot", "tonewheel_dry_dot", "tonewheel_wet_dot",
     "slurry_dry_dot", "slurry_wet_dot", "compressor_dry_dot", "compressor_wet_dot", "pigment_dry_dot", "pigment_wet_dot",
     "cell_dry_dot", "cell_wet_dot", "riptide_dry_dot", "riptide_wet_dot",
-    "pigment_engine", "pigment_excite", "pigment_texture"
+    "pigment_engine", "pigment_excite", "pigment_texture",
+    "cell_transport"
 };
 
 enum Module
@@ -660,7 +663,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     // is on by default, and Evolve starts at nothing, so a card just inserted is the mildest version of itself.
     // See docs/superpowers/specs/2026-12-07-sonic-cell-design.md.
     toggle(cellActive, "Sonic Cell Active", false);
-    choice(cellMode, "Sonic Cell Mode", { "Recombine", "Motion", "Evolve" }, 1);
+    choice(cellMode, "Sonic Cell Mode", { "Recombine", "Motion", "Evolve", "Transport" }, 1);
     // Mutation and Punch compound: at the old 50 and 65, a card held at an attack was mutating at 17.5% of full,
     // before the band confidences and the smoothing took their own share of it, and the card read as doing almost
     // nothing. 70 is clearly transformative where it matters and still leaves Punch its whole range to stand the
@@ -820,6 +823,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     choice(pigmentEngine, "Pigment Engine", { "Colour", "Material" }, 1);
     number(pigmentExcite, "Pigment Excite", "%", 0, 100, .1f, 60);
     number(pigmentTexture, "Pigment Texture", "%", 0, 100, .1f, 35);
+    // Registered last, so no host-visible parameter index moves. Zero by default: a session that opens in
+    // Transport mode with the control untouched sounds exactly like the corrected gain engine.
+    number(cellTransport, "Sonic Cell Transport", "%", 0, 100, .1f, 0);
 
     for (auto& parameter : extraCopies)
         layout.add(std::move(parameter));
@@ -1239,7 +1245,7 @@ public:
     void getStateInformation(juce::MemoryBlock& output) override
     {
         auto updated = state.copyState();
-        updated.setProperty("stateVersion", 20, nullptr);
+        updated.setProperty("stateVersion", 21, nullptr);
         if (const auto [order, custom] = layout.load(); custom)
             updated.setProperty("cartridges", cartridgeList(order), nullptr);
         updated.setProperty("shapeCurve", shapeCurve(0).toText(), nullptr);
@@ -1318,7 +1324,7 @@ private:
         {
             const auto restored = juce::ValueTree::fromXml(*xml);
             const auto version = static_cast<int>(restored.getProperty("stateVersion", 1));
-            if (version < 1 || version > 20)
+            if (version < 1 || version > 21)
                 return false;
 
             rackGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -2337,8 +2343,9 @@ private:
     rack::SonicCellControls cellControls(const rack::ModOffsets& m, int layer = 0) const
     {
         rack::SonicCellControls c;
-        c.mode = juce::jlimit(0, 2, option(cellMode, layer));
+        c.mode = juce::jlimit(0, 3, option(cellMode, layer));
         c.mutation = route(percent(cellMutation, layer), m, rack::cellMutationTarget, 0, 1);
+        c.transport = percent(cellTransport, layer);
         c.distance = route(percent(cellDistance, layer), m, rack::cellDistanceTarget, 0, 1);
         c.motion = route(percent(cellMotion, layer), m, rack::cellMotionTarget, 0, 1);
         c.evolve = route(percent(cellEvolve, layer), m, rack::cellEvolveTarget, 0, 1);

@@ -37,7 +37,7 @@ inline constexpr double quietEnterDb = -64.0, quietLeaveDb = -58.0;
 
 // How far the card is allowed to go. APPEND ONLY: the host parameter is a choice built from this list and a saved
 // session stores the index.
-enum class SonicCellMode { recombine, motion, evolve };
+enum class SonicCellMode { recombine, motion, evolve, transport };
 
 struct SonicCellControls
 {
@@ -56,6 +56,9 @@ struct SonicCellControls
     bool freeze = false;
     int seed = 1;
     float mix = 1;
+    // Transport mode only: how far the recipient's movable content is allowed to be moved toward where the
+    // donor's sits. 0 is the corrected gain engine exactly; 1 is the full plan at the widest bound.
+    float transport = 0;       // 0 to 1
 };
 
 // What the card's screen shows: a fixed-size snapshot the audio thread publishes, never its own memory.
@@ -66,6 +69,9 @@ struct SonicCellPicture
     float broadband = 0;                   // the envelope transfer's own move, in dB, applied to every band
     int donor = -1, motionDonor = -1;      // which of those bars this event is taking its attributes from
     int learned = 0;
+    // Transport telemetry, so a mode that is quietly doing nothing cannot look like one that is working.
+    float transportSemitones = 0;          // mean absolute displacement actually applied, in semitones
+    float transportClipped = 0;            // 0 to 1: how much movable mass wanted to go further than the bound
     bool frozen = false, active = false;
 };
 
@@ -112,6 +118,26 @@ public:
         split.assign(bins, {});
         binGain.assign(bins, 1.0f);
         buildBands(bins);
+        // Transport's working set, every byte of it taken here: the audio thread never allocates.
+        for (auto& v : vocoders)
+        {
+            v.analysis.assign(bins, 0.0f);
+            v.synthesis.assign(bins, 0.0f);
+        }
+        meanMagnitude.assign(bins, 0.0f);
+        magnitude.assign(bins, 0.0f);
+        phase.assign(bins, 0.0f);
+        binRatio.assign(bins, 1.0f);
+        warpReal.assign(bins, 0.0f);
+        warpImag.assign(bins, 0.0f);
+        peakOf.assign(bins, 0);
+        peaks.assign(bins, 0);
+        peakCount = 0;
+        vocoderReady = false;
+        movable.fill(0.0f);
+        donorShape.fill(0.0f);
+        transportSemitones = 0;
+        transportClipped = 0;
 
         position = 0;
         nextFrame = 0;
@@ -151,6 +177,7 @@ public:
         recentDurations.fill(static_cast<float>(.3 * rate));
         durationAt = 0;
         expectedLength = static_cast<float>(.3 * rate);
+        initialise(transportAmount, rate, controls.transport, .05);
         initialise(mutation, rate, controls.mutation, .03);
         initialise(motionAmount, rate, controls.motion, .03);
         initialise(punchAmount, rate, controls.punch, .03);
@@ -201,7 +228,8 @@ public:
 
     void setTargets(SonicCellControls controls)
     {
-        mode = juce::jlimit(0, 2, controls.mode);
+        mode = juce::jlimit(0, 3, controls.mode);
+        transportAmount.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.transport));
         mutation.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.mutation));
         motionAmount.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.motion));
         punchAmount.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.punch));
@@ -250,6 +278,17 @@ public:
         recipientMotion.fill(0.0f);
         recipientSupport.fill(0.0f);
         lastRelative.fill(0.0f);
+        // The vocoder's phase history belongs to the audio that produced it. Carried across a jump it would
+        // propagate a phase from material the card is no longer playing, which arrives as a smear.
+        vocoderReady = false;
+        donorShape.fill(0.0f);
+        transportSemitones = 0;
+        transportClipped = 0;
+        for (auto& v : vocoders)
+        {
+            std::fill(v.analysis.begin(), v.analysis.end(), 0.0f);
+            std::fill(v.synthesis.begin(), v.synthesis.end(), 0.0f);
+        }
         recentDurations.fill(static_cast<float>(.3 * sampleRate));
         durationAt = 0;
         expectedLength = static_cast<float>(.3 * sampleRate);
@@ -274,6 +313,7 @@ public:
         const auto strength = mutation.getNextValue();
         const auto moving = motionAmount.getNextValue();
         const auto punching = punchAmount.getNextValue();
+        const auto transporting = transportAmount.getNextValue();
         const auto count = juce::jlimit(1, 2, channelCount);
         const auto now = position++;
         const auto run = presence > .0005f || present;
@@ -293,7 +333,7 @@ public:
                 nextFrame = juce::jmax<int64_t>(0, now + 1 - n);
             while (nextFrame + n <= now + 1)
             {
-                frame(nextFrame, count, strength, moving, punching);
+                frame(nextFrame, count, strength, moving, punching, transporting);
                 nextFrame += hop;
             }
         }
@@ -338,6 +378,8 @@ public:
         result.donor = shownDonor.load(std::memory_order_relaxed);
         result.motionDonor = shownMotionDonor.load(std::memory_order_relaxed);
         result.learned = shownLearned.load(std::memory_order_relaxed);
+        result.transportSemitones = shownSemitones.load(std::memory_order_relaxed);
+        result.transportClipped = shownClipped.load(std::memory_order_relaxed);
         result.frozen = shownFrozen.load(std::memory_order_relaxed);
         result.active = running.load(std::memory_order_relaxed);
         return result;
@@ -543,7 +585,7 @@ private:
     // One analysis and synthesis frame. Both channels are transformed before anything is decided, because the gain
     // field is shared: deciding it per channel would let the two sides pick different donors and the stereo image
     // would wobble. That shared decision is why this card cannot stagger its channels the way Prism does.
-    void frame(int64_t start, int channelCount, float strength, float moving, float punching)
+    void frame(int64_t start, int channelCount, float strength, float moving, float punching, float transporting)
     {
         const auto bins = binGain.size();
         for (int c = 0; c < channelCount; ++c)
@@ -603,6 +645,17 @@ private:
         detect(start, relative, level, punching);
         trackRecipient(relative, support);
         gainField(level, strength, moving);
+        // Transport rewrites the spectrum itself; the field above still multiplies whatever comes out of it, so
+        // at Transport zero -- where every ratio is one and the vocoder is the identity -- what is left is the
+        // corrected gain engine exactly.
+        if (mode == static_cast<int>(SonicCellMode::transport))
+            warpSpectrum(channelCount, power, support, transporting * strength * held);
+        else
+        {
+            vocoderReady = false;
+            transportSemitones = 0;
+            transportClipped = 0;
+        }
 
         for (int c = 0; c < channelCount; ++c)
         {
@@ -994,9 +1047,12 @@ private:
             envelopeDb += (0.0f - envelopeDb) * .4f;
             if (std::abs(envelopeDb) <= 1.0e-3f)
                 envelopeDb = 0.0f;
+            for (auto& value : donorShape)
+                value *= .6f;
             if (settled && envelopeDb == 0.0f)
             {
                 std::fill(binGain.begin(), binGain.end(), 1.0f);
+                donorShape.fill(0.0f);
                 return;
             }
             applyField(0.0f);
@@ -1047,6 +1103,11 @@ private:
                 removeWeightedMean(shape, next.confidence);
             }
         }
+
+        // Kept for the transport plan, which needs where the donor's energy sits rather than how far the
+        // recipient is from it. Taken after the Evolve chain, so a transported frame inherits the same lineage
+        // the gain field does.
+        donorShape = shape;
 
         const auto motionWeight = mode == static_cast<int>(SonicCellMode::recombine) ? 0.0f : moving;
         // Transplanting the broadband envelope as well costs groove, which this music cannot spare, so it is off
@@ -1112,6 +1173,312 @@ private:
     // The field, smoothed across its neighbours and turned into bin gains, plus whatever broadband move the
     // envelope transfer asked for. Shared by both paths through gainField, so a field on its way down to nothing
     // is still applied while it gets there.
+    // ---------------------------------------------------------------------------------------------------
+    // Transport. The recipient's movable content is moved to where the donor's sits, instead of being
+    // reweighted where it already is -- which is the one thing a gain field can never do.
+    //
+    // There is no protected branch and no moved branch. Protection is a frequency ratio of exactly one over the
+    // protected region, so the whole frame goes through a single phase model: nothing has to be recombined,
+    // and because every source bin is deposited exactly once no energy can be counted twice.
+    void warpSpectrum(int channelCount, const std::array<double, cellBands>& power,
+                      const std::array<float, cellBands>& support, float amount)
+    {
+        const auto bins = static_cast<int>(binGain.size());
+        const auto lastBin = bins - 1;
+        if (lastBin < 8)
+            return;
+        amount = juce::jlimit(0.0f, 1.0f, amount);
+
+        // One band is a fixed frequency ratio, because buildBands spaces the centres geometrically. So a
+        // displacement measured in bands is a displacement measured in semitones, and the whole plan can be made
+        // in band coordinates and read back out as a ratio.
+        const auto octavesPerBand = std::log2(static_cast<float>(sampleRate) * .47f / 40.0f)
+                                  / static_cast<float>(cellBands + 1);
+        const auto semitonesPerBand = 12.0f * octavesPerBand;
+
+        // ---- what may move -------------------------------------------------------------------------------
+        // The fundamental region: the *lowest* band down there that still holds something real, not the loudest
+        // one. On a sound whose second or third partial is the strongest -- which is most of them -- the loudest
+        // band is not the note, and protecting it instead would leave the note free to move. A card that moves
+        // the note is a pitch shifter wearing this one's name.
+        auto loudest = 0.0;
+        for (int b = 0; b < cellBands; ++b)
+            if (bandHertz(b) < 1000.0f)
+                loudest = juce::jmax(loudest, power[static_cast<size_t>(b)]);
+        auto anchor = -1;
+        for (int b = 0; b < cellBands && anchor < 0; ++b)
+            if (bandHertz(b) < 1000.0f && power[static_cast<size_t>(b)] > loudest * .06) // within 12 dB of it
+                anchor = b;
+        for (int b = 0; b < cellBands; ++b)
+        {
+            const auto bs = static_cast<size_t>(b);
+            auto m = juce::jlimit(0.0f, 1.0f, support[bs]);
+            if (protectBass)
+            {
+                const auto taper = juce::jlimit(0.0f, 1.0f, std::log2(juce::jmax(1.0f, bandHertz(b) / bassHz)) * 3.0f);
+                m *= taper * taper * (3.0f - 2.0f * taper);
+            }
+            if (anchor >= 0)
+            {
+                // Held still at the anchor and everywhere below it, free a couple of bands above: the low
+                // anchors stay where they are and the upper partials are what moves.
+                const auto away = juce::jlimit(0.0f, 1.0f, (static_cast<float>(b - anchor) - .5f) / 2.0f);
+                m *= away * away * (3.0f - 2.0f * away);
+            }
+            movable[bs] = m;
+        }
+
+        // ---- the plan ------------------------------------------------------------------------------------
+        std::array<double, cellBands> fromMass {}, toMass {};
+        auto fromSum = 0.0, toSum = 0.0;
+        for (int b = 0; b < cellBands; ++b)
+        {
+            const auto bs = static_cast<size_t>(b);
+            fromMass[bs] = power[bs] * static_cast<double>(movable[bs]);
+            toMass[bs] = std::pow(10.0, juce::jlimit(-40.0f, 20.0f, donorShape[bs]) / 10.0)
+                       * static_cast<double>(movable[bs]);
+            fromSum += fromMass[bs];
+            toSum += toMass[bs];
+        }
+
+        std::array<float, cellBands> shift {};
+        auto clippedMass = 0.0, movedMass = 0.0, displacement = 0.0;
+        if (amount > 1.0e-4f && fromSum > 1.0e-18 && toSum > 1.0e-18)
+        {
+            std::array<double, cellBands + 1> fromCdf {}, toCdf {};
+            for (int b = 0; b < cellBands; ++b)
+            {
+                const auto bs = static_cast<size_t>(b);
+                fromCdf[bs + 1] = fromCdf[bs] + fromMass[bs] / fromSum;
+                toCdf[bs + 1] = toCdf[bs] + toMass[bs] / toSum;
+            }
+            // Conservative at the bottom of the control, creative at the top, as the brief's audition ranges ask.
+            const auto maxBands = (2.0f + 5.0f * amount) / juce::jmax(.001f, semitonesPerBand);
+            // A single monotone sweep: both cumulative distributions are walked once, in step. Monotone by
+            // construction, which is precisely why two moved components can never cross and collide.
+            auto pointer = 0;
+            for (int b = 0; b < cellBands; ++b)
+            {
+                const auto bs = static_cast<size_t>(b);
+                const auto quantile = (fromCdf[bs] + fromCdf[bs + 1]) * .5;
+                while (pointer < cellBands - 1 && toCdf[static_cast<size_t>(pointer) + 1] < quantile)
+                    ++pointer;
+                const auto ps = static_cast<size_t>(pointer);
+                const auto span = toCdf[ps + 1] - toCdf[ps];
+                const auto inside = span > 1.0e-12 ? juce::jlimit(0.0, 1.0, (quantile - toCdf[ps]) / span) : .5;
+                const auto wanted = static_cast<float>(pointer) + static_cast<float>(inside)
+                                  - (static_cast<float>(b) + .5f);
+                const auto bounded = juce::jlimit(-maxBands, maxBands, wanted);
+                // Clipped mapping is not an exact match to the target distribution, so the card measures how
+                // much of the mass hit the bound rather than implying the plan was carried out in full.
+                if (std::abs(wanted) > maxBands + 1.0e-4f)
+                    clippedMass += fromMass[bs];
+                shift[bs] = bounded * amount * movable[bs];
+                movedMass += fromMass[bs];
+                displacement += fromMass[bs] * std::abs(static_cast<double>(shift[bs]) * semitonesPerBand);
+            }
+        }
+        // Held through the gaps rather than dropped on every silent frame. A reading taken between two notes
+        // would otherwise say the mode had done nothing, which is the one thing this number exists to rule out.
+        if (movedMass > 1.0e-18)
+        {
+            transportSemitones = static_cast<float>(displacement / movedMass);
+            transportClipped = static_cast<float>(clippedMass / juce::jmax(1.0e-18, fromSum));
+        }
+        else
+        {
+            transportSemitones *= .96f;
+            transportClipped *= .96f;
+        }
+
+        // ---- the plan, read back out as a ratio for every bin ---------------------------------------------
+        const auto span = std::log(static_cast<double>(sampleRate) * .47 / 40.0);
+        binRatio[0] = 1.0f;
+        for (int k = 1; k <= lastBin; ++k)
+        {
+            const auto hz = static_cast<double>(k) * sampleRate / n;
+            // The inverse of bandHertz: where this bin sits on the band axis, as a continuous position.
+            const auto place = juce::jlimit(0.0, static_cast<double>(cellBands - 1),
+                                            std::log(juce::jmax(1.0, hz) / 40.0) / juce::jmax(1.0e-9, span)
+                                                * (cellBands + 1) - 1.0);
+            const auto lower = static_cast<int>(place);
+            const auto upper = juce::jmin(cellBands - 1, lower + 1);
+            const auto blend = static_cast<float>(place - lower);
+            const auto bands = shift[static_cast<size_t>(lower)] * (1.0f - blend)
+                             + shift[static_cast<size_t>(upper)] * blend;
+            binRatio[static_cast<size_t>(k)] = std::exp2(bands * octavesPerBand);
+        }
+
+        // ---- resynthesis ---------------------------------------------------------------------------------
+        // Peaks are picked once, from the mean magnitude across the channels, so both sides get the same peak
+        // structure and the same ratio and the stereo image cannot split down the middle.
+        for (int k = 0; k <= lastBin; ++k)
+        {
+            auto mean = 0.0f;
+            for (int c = 0; c < channelCount; ++c)
+            {
+                const auto& t = channels[static_cast<size_t>(c)].time;
+                const auto re = t[static_cast<size_t>(2 * k)], im = t[static_cast<size_t>(2 * k + 1)];
+                mean += re * re + im * im;
+            }
+            meanMagnitude[static_cast<size_t>(k)] = std::sqrt(mean / static_cast<float>(juce::jmax(1, channelCount)));
+        }
+        peakCount = 0;
+        for (int k = 2; k < lastBin - 1; ++k)
+        {
+            const auto ks = static_cast<size_t>(k);
+            if (meanMagnitude[ks] > meanMagnitude[ks - 1] && meanMagnitude[ks] >= meanMagnitude[ks + 1]
+                && meanMagnitude[ks] > meanMagnitude[ks - 2] && meanMagnitude[ks] >= meanMagnitude[ks + 2])
+                peaks[static_cast<size_t>(peakCount++)] = k;
+        }
+        if (peakCount == 0)
+        {
+            // A flat or silent frame has no maximum to lock to. Every bin becomes its own peak rather than
+            // nothing being a peak, because the branch that advances no phase at all leaves the whole
+            // accumulator a frame stale, and a stale phase is heard the moment the sound comes back.
+            for (int k = 0; k <= lastBin; ++k)
+            {
+                peaks[static_cast<size_t>(k)] = k;
+                peakOf[static_cast<size_t>(k)] = k;
+            }
+            peakCount = lastBin + 1;
+        }
+        else
+        {
+            auto p = 0;
+            for (int k = 0; k <= lastBin; ++k)
+            {
+                while (p + 1 < peakCount
+                       && std::abs(k - peaks[static_cast<size_t>(p) + 1]) < std::abs(k - peaks[static_cast<size_t>(p)]))
+                    ++p;
+                peakOf[static_cast<size_t>(k)] = peaks[static_cast<size_t>(p)];
+            }
+        }
+
+        const auto perBin = 2.0f * pi * static_cast<float>(hop) / static_cast<float>(n);
+        const auto wrap = [](float x) { return x - 2.0f * pi * std::round(x / (2.0f * pi)); };
+        for (int c = 0; c < channelCount; ++c)
+        {
+            auto& v = vocoders[static_cast<size_t>(c)];
+            auto& t = channels[static_cast<size_t>(c)].time;
+            for (int k = 0; k <= lastBin; ++k)
+            {
+                const auto ks = static_cast<size_t>(k);
+                const auto re = t[2 * ks], im = t[2 * ks + 1];
+                magnitude[ks] = std::sqrt(re * re + im * im);
+                phase[ks] = std::atan2(im, re);
+            }
+            if (! vocoderReady)
+            {
+                std::copy(phase.begin(), phase.begin() + bins, v.synthesis.begin());
+            }
+            else
+            {
+                // Each peak advances at the frequency it is being moved to, estimated from its own phase
+                // advance since the last frame rather than from its bin centre.
+                for (int i = 0; i < peakCount; ++i)
+                {
+                    const auto ks = static_cast<size_t>(peaks[static_cast<size_t>(i)]);
+                    const auto centre = perBin * static_cast<float>(ks);
+                    const auto omega = centre + wrap(phase[ks] - v.analysis[ks] - centre);
+                    // Wrapped, never simply accumulated. At the top of the spectrum one frame advances a phase
+                    // by some 1600 radians; a few seconds of that and a float's step is a thirtieth of a radian,
+                    // which overlap-add turns into a few per cent of the signal quietly cancelling itself.
+                    v.synthesis[ks] = wrap(v.synthesis[ks] + omega * binRatio[ks]);
+                }
+                // Inside a peak's region of influence the bins keep their phase relative to the peak: the local
+                // waveform shape survives the move, which is what stops a warped frame sounding like a chorus.
+                for (int k = 0; k <= lastBin; ++k)
+                {
+                    const auto ks = static_cast<size_t>(k);
+                    const auto ps = static_cast<size_t>(peakOf[ks]);
+                    if (ps != ks)
+                        v.synthesis[ks] = wrap(v.synthesis[ps] + (phase[ks] - phase[ps]));
+                }
+            }
+            std::fill(warpReal.begin(), warpReal.end(), 0.0f);
+            std::fill(warpImag.begin(), warpImag.end(), 0.0f);
+            warpReal[0] = t[0];
+            for (int k = 1; k <= lastBin; ++k)
+            {
+                const auto ks = static_cast<size_t>(k);
+                const auto target = static_cast<float>(k) * binRatio[ks];
+                if (target < 1.0f || target > static_cast<float>(lastBin))
+                    continue;
+                const auto lower = static_cast<size_t>(target);
+                const auto blend = target - static_cast<float>(lower);
+                const auto re = magnitude[ks] * std::cos(v.synthesis[ks]);
+                const auto im = magnitude[ks] * std::sin(v.synthesis[ks]);
+                warpReal[lower] += re * (1.0f - blend);
+                warpImag[lower] += im * (1.0f - blend);
+                if (lower + 1 < static_cast<size_t>(bins))
+                {
+                    warpReal[lower + 1] += re * blend;
+                    warpImag[lower + 1] += im * blend;
+                }
+            }
+            for (int k = 0; k <= lastBin; ++k)
+            {
+                const auto ks = static_cast<size_t>(k);
+                t[2 * ks] = warpReal[ks];
+                t[2 * ks + 1] = warpImag[ks];
+            }
+            std::copy(phase.begin(), phase.begin() + bins, v.analysis.begin());
+        }
+        vocoderReady = true;
+
+        // ---- bounded energy control ----------------------------------------------------------------------
+        // Two source bins landing in one target bin can cancel. What each band was *meant* to receive is known
+        // from the plan, so the realised band powers are measured and corrected toward it -- bounded, so this
+        // can never quietly become a gain stage of its own.
+        std::array<double, cellBands> planned {}, realised {};
+        for (int b = 0; b < cellBands; ++b)
+        {
+            const auto bs = static_cast<size_t>(b);
+            planned[bs] += power[bs] * (1.0 - static_cast<double>(movable[bs]));
+            const auto to = juce::jlimit(0.0f, static_cast<float>(cellBands - 1),
+                                         static_cast<float>(b) + shift[bs]);
+            const auto lower = static_cast<size_t>(to);
+            const auto upper = juce::jmin(static_cast<size_t>(cellBands - 1), lower + 1);
+            const auto blend = static_cast<double>(to - static_cast<float>(lower));
+            planned[lower] += fromMass[bs] * (1.0 - blend);
+            planned[upper] += fromMass[bs] * blend;
+        }
+        for (int k = 1; k <= lastBin; ++k)
+        {
+            const auto ks = static_cast<size_t>(k);
+            auto mean = 0.0;
+            for (int c = 0; c < channelCount; ++c)
+            {
+                const auto& t = channels[static_cast<size_t>(c)].time;
+                const auto re = static_cast<double>(t[2 * ks]), im = static_cast<double>(t[2 * ks + 1]);
+                mean += re * re + im * im;
+            }
+            mean /= juce::jmax(1, channelCount);
+            const auto& sp = split[ks];
+            realised[static_cast<size_t>(sp.lower)] += sp.lowerWeight * mean;
+            if (sp.upper != sp.lower)
+                realised[static_cast<size_t>(sp.upper)] += sp.upperWeight * mean;
+        }
+        std::array<float, cellBands> correction {};
+        for (int b = 0; b < cellBands; ++b)
+        {
+            const auto bs = static_cast<size_t>(b);
+            const auto want = juce::jmax(1.0e-20, planned[bs]), got = juce::jmax(1.0e-20, realised[bs]);
+            correction[bs] = juce::jlimit(-12.0f, 12.0f, 10.0f * static_cast<float>(std::log10(want / got)));
+        }
+        for (int k = 1; k <= lastBin; ++k)
+        {
+            const auto ks = static_cast<size_t>(k);
+            const auto& sp = split[ks];
+            const auto db = correction[static_cast<size_t>(sp.lower)] * sp.lowerWeight
+                          + (sp.upper != sp.lower ? correction[static_cast<size_t>(sp.upper)] * sp.upperWeight : 0.0f);
+            const auto gain = std::pow(10.0f, db / 20.0f);
+            if (std::isfinite(gain))
+                binGain[ks] *= gain;
+        }
+    }
+
     void applyField(float broadband)
     {
         appliedBroadband = broadband;
@@ -1158,6 +1525,8 @@ private:
         shownDonor.store(shownSlot(donorIndex), std::memory_order_relaxed);
         shownMotionDonor.store(shownSlot(motionIndex), std::memory_order_relaxed);
         shownLearned.store(usable, std::memory_order_relaxed);
+        shownSemitones.store(transportSemitones, std::memory_order_relaxed);
+        shownClipped.store(transportClipped, std::memory_order_relaxed);
         shownFrozen.store(frozen, std::memory_order_relaxed);
     }
 
@@ -1189,11 +1558,26 @@ private:
     int eligibleCount = 0;
     float envelopeDb = 0, appliedBroadband = 0, lastLevelDb = -120;
     std::array<float, 8> recentDurations {};
-    juce::SmoothedValue<float> mutation, motionAmount, punchAmount, mixValue, presentValue;
+    juce::SmoothedValue<float> mutation, motionAmount, punchAmount, mixValue, presentValue, transportAmount;
+
+    // Transport's own state. Every buffer here is sized in prepare and only ever read or written on the audio
+    // thread; nothing in this block allocates, decodes, locks or logs once the card is running.
+    struct Vocoder
+    {
+        std::vector<float> analysis, synthesis; // last frame's analysis phase, and the running synthesis phase
+    };
+    std::array<Vocoder, 2> vocoders {};
+    std::vector<float> meanMagnitude, magnitude, phase, binRatio, warpReal, warpImag;
+    std::vector<int> peakOf, peaks;
+    int peakCount = 0;
+    bool vocoderReady = false;
+    std::array<float, cellBands> movable {}, donorShape {};
+    float transportSemitones = 0, transportClipped = 0;
     std::array<std::atomic<float>, 16> shownCells {};
     std::array<std::atomic<float>, cellBands> shownField {};
     std::atomic<float> shownBroadband { 0.0f };
     std::atomic<int> shownDonor { -1 }, shownMotionDonor { -1 }, shownLearned { 0 };
+    std::atomic<float> shownSemitones { 0.0f }, shownClipped { 0.0f };
     std::atomic<bool> shownFrozen { false }, running { false };
 };
 }

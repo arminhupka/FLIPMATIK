@@ -452,7 +452,7 @@ void v7SessionLoads()
     processor->getStateInformation(saved);
     auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
     check(xml != nullptr, "The saved state should be XML");
-    check(xml->getIntAttribute("stateVersion") == 20, "New sessions should be saved as state version 20");
+    check(xml->getIntAttribute("stateVersion") == 21, "New sessions should be saved as state version 21");
 
     // A version 7 rack: tape, grain, then a second copy of tape (numbered from 11 then, from 20 now).
     constexpr uint64_t customRack = uint64_t { 1 } << 63;
@@ -987,6 +987,264 @@ void cellDependsOnWhatItHeard()
     for (size_t i = 0; i < neutralBright.size(); ++i)
         worst = std::max(worst, std::abs(neutralBright[i] - neutralDark[i]));
     check(worst < 1e-6f, "At Mutation 0 two different histories gave two different outputs: " + std::to_string(worst));
+}
+
+// A run of events built from a chosen set of partials, so a test can say exactly where the energy is and, more
+// to the point, exactly where it is not. The noise floor is low enough that a transported partial stands well
+// clear of it.
+Signal partialEvents(int count, double base, const std::vector<double>& ratios, double rate, float level,
+                     unsigned seed, float hiss = .01f)
+{
+    std::mt19937 random(seed);
+    std::uniform_real_distribution<float> spread(-1.0f, 1.0f);
+    const auto on = static_cast<size_t>(.22 * rate);
+    const auto off = static_cast<size_t>(.14 * rate);
+    Signal y;
+    y.reserve(static_cast<size_t>(count) * (on + off));
+    for (int e = 0; e < count; ++e)
+    {
+        for (size_t i = 0; i < on; ++i)
+        {
+            const auto t = static_cast<double>(i) / rate;
+            const auto shape = static_cast<float>(std::sin(juce::MathConstants<double>::pi
+                                                           * static_cast<double>(i) / static_cast<double>(on)));
+            auto sample = 0.0;
+            for (const auto ratio : ratios)
+                sample += std::sin(2.0 * juce::MathConstants<double>::pi * base * ratio * t) / ratios.size();
+            y.push_back(level * shape * (static_cast<float>(sample) + hiss * spread(random)));
+        }
+        y.insert(y.end(), off, 0.0f);
+    }
+    return y;
+}
+
+// Isolation: Transport mode with the control down and Mutation at zero must reconstruct the input, because every
+// ratio is one and a phase vocoder at a ratio of one is the identity. If this does not hold nothing above it can.
+void cellTransportVocoderIsTransparent()
+{
+    constexpr double rate = 48000;
+    rack::SonicCellControls controls;
+    controls.mode = static_cast<int>(rack::SonicCellMode::transport);
+    controls.mutation = 0;
+    controls.transport = 0;
+    controls.mix = 1;
+    const auto x = noise(96000, .25f, 21);
+    rack::SonicCell cell;
+    cell.setPresent(true, true);
+    cell.prepare(rate, controls);
+    const auto y = throughCell(x, controls, &cell);
+    const auto latency = static_cast<size_t>(cell.latencySamples());
+    auto worst = 0.0f, loudest = 0.0f;
+    for (size_t i = latency + 4096; i + 1 < x.size(); ++i)
+    {
+        worst = std::max(worst, std::abs(y[i] - x[i - latency]));
+        loudest = std::max(loudest, std::abs(x[i - latency]));
+    }
+    std::cout << "  transport vocoder: worst=" << worst << " peak=" << loudest << "\n";
+    check(worst < loudest * .05f, "The transport vocoder is not transparent at a ratio of one: "
+                                      + std::to_string(worst) + " against a peak of " + std::to_string(loudest));
+}
+
+// Energy across a stretch of the spectrum rather than at one exact frequency. A transported partial lands where
+// the plan put it, which is not a round number, so a narrowband probe at a frequency chosen in advance would miss
+// it completely and call a working transport a silent one.
+double bandEnergy(const Signal& x, size_t from, size_t count, double low, double high, double rate)
+{
+    auto sum = 0.0;
+    for (double hz = low; hz < high; hz += 5)
+        sum += magnitudeAt(x, from, count, hz, rate);
+    return sum;
+}
+
+// The test that a gain engine cannot pass.
+//
+// The recipient holds partials at 220, 440, 660, 880 and 1760 Hz and nothing in between. The donor holds the same
+// fundamental with its upper partials stretched, so its second partial sits near 520 Hz where the recipient is a
+// null. A field of gains can lift what is there and cut what is there; bounded at +12 dB it cannot manufacture a
+// partial in a null, and it can never empty a band that holds one. Transport does both, because it moves the
+// recipient's own content instead of reweighting it: the null fills, and the band it came from empties.
+void cellTransportPutsEnergyWhereThereWasNone()
+{
+    constexpr double rate = 48000;
+    const std::vector<double> plain { 1, 2, 3, 4, 8 };
+    const std::vector<double> stretched { 1, 2.36, 3.54, 4.72, 9.45 };
+    const auto history = partialEvents(10, 220, stretched, rate, .35f, 5);
+    const auto recipient = partialEvents(6, 220, plain, rate, .35f, 11);
+
+    auto run = [&](int mode, float transport)
+    {
+        rack::SonicCellControls controls;
+        controls.mode = mode;
+        controls.mutation = 1;
+        controls.transport = transport;
+        controls.distance = 1;
+        controls.punch = 0;
+        controls.motion = 0;
+        controls.bassProtect = true;
+        controls.bassHz = 120;
+        rack::SonicCell cell;
+        cell.setPresent(true, true);
+        cell.prepare(rate, controls);
+        throughCell(history, controls, &cell);
+        check(cell.learnedCells() >= 4, "SONIC CELL learned too little before a transport run: "
+                                            + std::to_string(cell.learnedCells()));
+        return throughCell(recipient, controls, &cell);
+    };
+
+    const auto gain = run(static_cast<int>(rack::SonicCellMode::motion), 0.0f);
+    const auto moved = run(static_cast<int>(rack::SonicCellMode::transport), 1.0f);
+    const auto from = recipient.size() / 3;
+    const auto count = recipient.size() - from - 1;
+
+    // Between the recipient's second and third partials there is nothing at all to lift.
+    const auto nullGain = bandEnergy(gain, from, count, 500, 600, rate);
+    const auto nullMoved = bandEnergy(moved, from, count, 500, 600, rate);
+    // And its eighth partial is a band holding real energy, which a gain engine cannot empty.
+    const auto heldGain = bandEnergy(gain, from, count, 1700, 1800, rate);
+    const auto heldMoved = bandEnergy(moved, from, count, 1700, 1800, rate);
+    std::cout << "  transport: null 500-600 gain=" << nullGain << " moved=" << nullMoved
+              << " | held 1700-1800 gain=" << heldGain << " moved=" << heldMoved << "\n";
+    check(nullMoved > nullGain * 5.0,
+          "Transport did not put energy where the recipient had none: " + std::to_string(nullMoved)
+              + " against the gain engine's " + std::to_string(nullGain));
+    check(heldMoved < heldGain * .3,
+          "Transport added content without moving it: the band it came from still holds "
+              + std::to_string(heldMoved) + " against the gain engine's " + std::to_string(heldGain));
+}
+
+// And it must be a transport, not a transposition: the fundamental is the note, and the note does not move.
+void cellTransportLeavesTheNoteAlone()
+{
+    constexpr double rate = 48000;
+    const std::vector<double> plain { 1, 2, 3, 4, 8 };
+    const std::vector<double> stretched { 1, 2.36, 3.54, 4.72, 9.45 };
+    const auto history = partialEvents(10, 220, stretched, rate, .35f, 5);
+    const auto recipient = partialEvents(6, 220, plain, rate, .35f, 11);
+
+    rack::SonicCellControls controls;
+    controls.mode = static_cast<int>(rack::SonicCellMode::transport);
+    controls.mutation = 1;
+    controls.transport = 1;
+    controls.distance = 1;
+    controls.punch = 0;
+    controls.bassProtect = true;
+    rack::SonicCell cell;
+    cell.setPresent(true, true);
+    cell.prepare(rate, controls);
+    throughCell(history, controls, &cell);
+    const auto moved = throughCell(recipient, controls, &cell);
+    const auto from = recipient.size() / 3;
+    const auto count = recipient.size() - from - 1;
+    const auto at220 = magnitudeAt(moved, from, count, 220, rate);
+    auto worst = 0.0;
+    for (double hz = 180; hz <= 270; hz += 2)
+        if (std::abs(hz - 220) > 12)
+            worst = std::max(worst, magnitudeAt(moved, from, count, hz, rate));
+    std::cout << "  transport: fundamental=" << at220 << " strongest neighbour=" << worst << "\n";
+    check(at220 > worst * 2.0, "Transport moved the fundamental: 220 Hz read " + std::to_string(at220)
+                                   + " against " + std::to_string(worst) + " beside it");
+}
+
+// At Transport zero every ratio is one, the vocoder is the identity, and what is left has to be the corrected
+// gain engine -- the same samples the mode it was built on would have produced.
+void cellTransportZeroIsTheBaseline()
+{
+    constexpr double rate = 48000;
+    const auto history = events(8, 3000, rate, .35f, 4);
+    const auto recipient = events(5, 700, rate, .35f, 17);
+
+    auto run = [&](int mode, float transport)
+    {
+        rack::SonicCellControls controls;
+        controls.mode = mode;
+        controls.mutation = .8f;
+        controls.transport = transport;
+        controls.motion = .5f;
+        controls.distance = .7f;
+        rack::SonicCell cell;
+        cell.setPresent(true, true);
+        cell.prepare(rate, controls);
+        throughCell(history, controls, &cell);
+        return throughCell(recipient, controls, &cell);
+    };
+
+    const auto baseline = run(static_cast<int>(rack::SonicCellMode::motion), 0.0f);
+    const auto atZero = run(static_cast<int>(rack::SonicCellMode::transport), 0.0f);
+    auto worst = 0.0f, loudest = 0.0f;
+    for (size_t i = 0; i < baseline.size(); ++i)
+    {
+        worst = std::max(worst, std::abs(baseline[i] - atZero[i]));
+        loudest = std::max(loudest, std::abs(baseline[i]));
+    }
+    std::cout << "  transport: worst difference at zero=" << worst << " against a peak of " << loudest << "\n";
+    check(worst < loudest * .02f + 1e-5f,
+          "Transport at zero did not converge to the corrected engine: " + std::to_string(worst)
+              + " against a peak of " + std::to_string(loudest));
+}
+
+// A mode that quietly does nothing has to look different from one that is working, which is what the telemetry is
+// for. It must read zero when the control is down and a real displacement when it is up.
+void cellTransportSaysWhatItDid()
+{
+    constexpr double rate = 48000;
+    const std::vector<double> plain { 1, 2, 3, 4, 8 };
+    const std::vector<double> stretched { 1, 2.36, 3.54, 4.72, 9.45 };
+    const auto history = partialEvents(10, 220, stretched, rate, .35f, 5);
+    const auto recipient = partialEvents(6, 220, plain, rate, .35f, 11);
+
+    auto run = [&](float transport)
+    {
+        rack::SonicCellControls controls;
+        controls.mode = static_cast<int>(rack::SonicCellMode::transport);
+        controls.mutation = 1;
+        controls.transport = transport;
+        controls.distance = 1;
+        controls.punch = 0;
+        rack::SonicCell cell;
+        cell.setPresent(true, true);
+        cell.prepare(rate, controls);
+        throughCell(history, controls, &cell);
+        throughCell(recipient, controls, &cell);
+        return cell.picture();
+    };
+
+    const auto off = run(0.0f);
+    const auto on = run(1.0f);
+    std::cout << "  transport: semitones off=" << off.transportSemitones << " on=" << on.transportSemitones
+              << " clipped=" << on.transportClipped << "\n";
+    check(off.transportSemitones < 1e-4f, "Transport reported a displacement with the control down: "
+                                              + std::to_string(off.transportSemitones));
+    check(on.transportSemitones > .15f, "Transport claimed to be on but never moved anything: "
+                                            + std::to_string(on.transportSemitones));
+    check(on.transportClipped >= 0.0f && on.transportClipped <= 1.0f,
+          "Transport reported an impossible clipped fraction: " + std::to_string(on.transportClipped));
+}
+
+// Whatever is thrown at it, nothing may leave the card that is not a finite, bounded number.
+void cellTransportStaysFinite()
+{
+    constexpr double rate = 48000;
+    rack::SonicCellControls controls;
+    controls.mode = static_cast<int>(rack::SonicCellMode::transport);
+    controls.mutation = 1;
+    controls.transport = 1;
+    controls.punch = 0;
+    controls.bassProtect = false;
+    rack::SonicCell cell;
+    cell.setPresent(true, true);
+    cell.prepare(rate, controls);
+    Signal nasty;
+    const auto silence = Signal(static_cast<size_t>(rate / 4), 0.0f);
+    nasty.insert(nasty.end(), silence.begin(), silence.end());
+    const auto loud = noise(static_cast<size_t>(rate), .98f, 31);
+    nasty.insert(nasty.end(), loud.begin(), loud.end());
+    nasty.insert(nasty.end(), silence.begin(), silence.end());
+    const auto tiny = noise(static_cast<size_t>(rate / 2), 1e-7f, 32);
+    nasty.insert(nasty.end(), tiny.begin(), tiny.end());
+    const auto y = throughCell(nasty, controls, &cell);
+    for (const auto sample : y)
+        check(std::isfinite(sample) && std::abs(sample) < 8.0f,
+              "Transport produced a sample it should not have: " + std::to_string(sample));
 }
 
 // Distance has to choose a different donor, not simply more of the same one: the far end of the sorted distances
@@ -2408,6 +2666,12 @@ int main(int argc, char** argv)
         cellEvolveStaysInsideMemory();
         cellMutationFadesRatherThanSnaps();
         cellDoesNotCatchUpOnABacklog();
+        cellTransportVocoderIsTransparent();
+        cellTransportPutsEnergyWhereThereWasNone();
+        cellTransportLeavesTheNoteAlone();
+        cellTransportZeroIsTheBaseline();
+        cellTransportSaysWhatItDid();
+        cellTransportStaysFinite();
         redRingsLowAndBlueRingsHigh();
         dnaSurvivesText();
         analysisRepeats();
