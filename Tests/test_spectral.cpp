@@ -673,6 +673,43 @@ void dotsAtTheirDefaultsChangeNothing()
                                               + " against a run-to-run spread of " + std::to_string(control));
 }
 
+// The two buses can be placed across the stereo field. A card lifted off the main path and heard only through
+// bus A, with that bus hard left, is in the left channel and not in the right; centred it is in both at the same
+// weight, which a constant-power law keeps level with the hard-panned version rather than 3 dB down.
+void busPanPlacesTheReturn()
+{
+    const auto x = noise(24000, .3f, 11);
+    auto run = [&](float pan)
+    {
+        std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        setParam(*processor, "delay_active", 1);
+        setParam(*processor, "delay_mix", 100);
+        setParam(*processor, "delay_tap", 1);
+        // Off the main path, so what comes out is the bus and nothing else.
+        setParam(*processor, "delay_dry_dot", 0);
+        setParam(*processor, "delay_wet_dot", 0);
+        setParam(*processor, "bus_a_return", 100);
+        setParam(*processor, "bus_a_pan", pan);
+        return runPlugin(*processor, x);
+    };
+    const auto rms = [](const Signal& y)
+    {
+        double total = 0;
+        for (size_t i = y.size() / 2; i < y.size(); ++i)
+            total += static_cast<double>(y[i]) * static_cast<double>(y[i]);
+        return std::sqrt(total / static_cast<double>(y.size() / 2));
+    };
+    const auto hardLeft = rms(run(-100)), middle = rms(run(0)), hardRight = rms(run(100));
+    std::cout << "  bus pan: left channel is " << hardLeft << " hard left, " << middle << " centred and "
+              << hardRight << " hard right\n";
+    check(middle > .0005, "Bus A carried nothing to pan");
+    check(hardRight < middle * .1, "Bus A panned hard right was still in the left channel: " + std::to_string(hardRight)
+                                       + " against " + std::to_string(middle));
+    check(hardLeft > middle * 1.25 && hardLeft < middle * 1.6,
+          "Bus A panned hard left did not keep its weight: " + std::to_string(hardLeft) + " against "
+              + std::to_string(middle) + " centred, where constant power wants about 1.41 times");
+}
+
 // A bus should carry a card's sound, not a subtraction. Tapping Shifty at Mix 100 % into bus A and listening to
 // the return alone must be the shifted tone.
 void tapCarriesTheCardsWet()
@@ -2787,6 +2824,7 @@ int main(int argc, char** argv)
         dotWetIsTheCardsSoundNotADifference();
         dotsAtTheirDefaultsChangeNothing();
         tapCarriesTheCardsWet();
+    busPanPlacesTheReturn();
         patchBusCarriesTheWet();
         patchBusFeedFromNothingIsSilent();
         {
