@@ -475,7 +475,7 @@ private:
                  "Swarm Density Random", "Swarm Width", "Swarm Offset", "Swarm Voices", "Swarm Stretch Speed",
                  "Swarm Tone LPF", "Swarm Tone HPF",
                  "Prism Amount", "Prism Tone", "Prism Mix",
-                 "Postcard Width", "Postcard Wet",
+                 "Postcard Width", "Postcard Mix",
                  "Windharp Decay", "Windharp Tone", "Windharp Mix", "Choirbot Formant", "Choirbot Mix",
                  "Postcard Dry", "Shifty Pitch", "Shifty Formant", "Shifty Mix",
                  "Destructor Drive", "Destructor Tone", "Destructor Mix",
@@ -514,8 +514,8 @@ private:
         // user has already patched.
         for (size_t module = 0; module < dottedInRun; ++module)
         {
-            names.add(juce::String(effectNames[module].name) + " Dry");
-            names.add(juce::String(effectNames[module].name) + " Wet");
+            names.add(juce::String(effectNames[module].name) + " Dry Level");
+            names.add(juce::String(effectNames[module].name) + " Wet Level");
         }
         names.add("Pigment Excite");
         names.add("Pigment Texture");
@@ -528,10 +528,10 @@ private:
         for (const auto* knob : { "Flip", "Grip", "Body", "Sift", "Mix" })
             names.add(juce::String("Moodring ") + knob);
         // The two late cards' dots, in the same order their targets are declared in.
-        names.add("Paradox Dry");
-        names.add("Paradox Wet");
-        names.add("Moodring Dry");
-        names.add("Moodring Wet");
+        names.add("Paradox Dry Level");
+        names.add("Paradox Wet Level");
+        names.add("Moodring Dry Level");
+        names.add("Moodring Wet Level");
         // One name per target, or a cable lands on the wrong knob. The editor's own test walks every target and
         // checks each name against the parameter it is meant to drive; this catches the count on the spot.
         jassert(names.size() == static_cast<int>(modTargetCount));

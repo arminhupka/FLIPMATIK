@@ -1000,6 +1000,10 @@ public:
             case 19: // Clutch
             case 20: // Pigment
             case 21: // Sonic Cell
+            // Moodring's body is a saturated plum, dark enough that the dark ink below it left every caption on
+            // the panel -- Flip, Grip, Body, Sift, Voices, both dots -- barely a shade off its own background.
+            // Riptide's sea foam and Paradox's acid are both pale, so those two keep the dark ink.
+            case 24: // Moodring
                 return cream;
             default:
                 return metalInk;
@@ -2768,12 +2772,16 @@ public:
         // The picture takes a little over a quarter of the glass; the bars it was reduced to take the rest.
         auto panel = inner.withTrimmedTop(2).withTrimmedBottom(2);
         // On the card the photograph is a stamp beside the bands, because the card's job is to show the sound.
-        // On the panel it is the point, so it takes most of the width and the bands run beside it.
-        const auto frame = panel.removeFromLeft(big ? panel.getWidth() * .56f
-                                                    : juce::jmin(62.f, panel.getWidth() * .3f));
+        // On the panel it is the point. The panel's copy now stands in a tall column rather than a wide band,
+        // so the two stack -- picture over bars -- instead of sitting side by side: split across a column that
+        // narrow, neither the photograph nor twelve bars would have been wide enough to read.
+        const auto upright = big && panel.getHeight() > panel.getWidth();
+        const auto frame = upright ? panel.removeFromTop(panel.getHeight() * .56f)
+                                   : panel.removeFromLeft(big ? panel.getWidth() * .56f
+                                                              : juce::jmin(62.f, panel.getWidth() * .3f));
         drawPhoto(g, frame, held, picture, on, focus, depth, alpha);
 
-        const auto graph = panel.withTrimmedLeft(8);
+        const auto graph = upright ? panel.withTrimmedTop(8) : panel.withTrimmedLeft(8);
         const auto slot = graph.getWidth() / static_cast<float>(pigmentBands);
         for (int k = 0; k < pigmentBands; ++k)
         {
@@ -5289,7 +5297,14 @@ public:
             // Tap and Feed are the patch bay's, not the panel's: they are on the dock bar's patch key and in the
             // bay itself, where a card's routing can be read against every other card's rather than on its own.
             const auto patching = !global && (id == prefix + "tap" || id == prefix + "feed");
-            if (!matches || patching || id.endsWith("_slot") || (!global && id == prefix + "active"
+            // Postcard is the one card that carries a Dry and a Mix of its own inside its engine, from before the
+            // rack grew a pair of level dots for every card. Showing both pairs put four blend knobs on one panel
+            // -- Dry, Mix, Dry Level, Wet Level -- with no way to tell from the panel which of them was which.
+            // The card's own pair is the one its presets move and the one the rack reads as its depth, so that is
+            // the pair the panel shows; its dots are still on the dock bar, where every card's are.
+            const auto doubled = !global && rack::withoutCopyPrefix(prefix) == "convolution_"
+                              && (id.endsWith("dry_dot") || id.endsWith("wet_dot"));
+            if (!matches || patching || doubled || id.endsWith("_slot") || (!global && id == prefix + "active"
                     && prefix != "lfo_1_" && prefix != "lfo_2_"))
                 continue;
             auto tile = std::make_unique<ParameterTile>(state, *parameter, controlName(*parameter, prefix),
@@ -5317,12 +5332,13 @@ public:
                 customColumns = 5;
                 arranged = { find("low_gain"), find("mid1_gain"), find("mid2_gain"), find("high_gain"), find("output"),
                              find("low_freq"), find("mid1_freq"), find("mid2_freq"), find("high_freq"), nullptr,
-                             nullptr, find("mid1_q"), find("mid2_q"), nullptr, nullptr };
+                             nullptr, find("mid1_q"), find("mid2_q"), find("dry_dot"), find("wet_dot") };
             }
             else
             {
                 customColumns = 5;
-                arranged = { find("type"), find("cutoff"), find("resonance"), find("drive"), find("mix") };
+                arranged = { find("type"), find("cutoff"), find("resonance"), find("drive"), find("mix"),
+                             find("dry_dot"), find("wet_dot") };
             }
             if (std::count(arranged.begin(), arranged.end(), nullptr) > (type == 17 ? 5 : 0))
                 arranged.clear(), customColumns = 0;
@@ -5579,7 +5595,11 @@ public:
         const auto count = static_cast<int>(split ? mainTiles.size() : !arranged.empty() ? arranged.size() : tiles.size());
         // Up to six columns, so most panels fit in two rows without scrolling; a long panel (Grain) gets up to eight,
         // on a wider plate. A card with a layout of its own (Tonewheel, Slurry) keeps it.
+        // Pigment's picture stands in a column of its own (see below), so its controls get a fixed five across
+        // the room that leaves -- fourteen tiles in three rows, which is what lets the panel open without a
+        // scrollbar. Left to the general rule it would have asked for six narrow columns beside the picture.
         const auto columns = !arranged.empty() ? customColumns
+                           : pigmentInstance >= 0 ? 5
                            : count > 18 ? juce::jlimit(6, 8, (count + 2) / 3) : juce::jlimit(3, 6, (count + 1) / 2);
         const auto rows = (count + columns - 1) / columns;
         // Three rows (Tonewheel) sit a little closer so the panel still fits without scrolling.
@@ -5591,7 +5611,8 @@ public:
         plateArt.clear();
         const auto room = getLocalBounds().reduced(17, 11);
         // The plate keeps its proportions for short panels and grows taller, up to the room it has, for long ones.
-        const auto plateWidth = juce::jmin(room.getWidth(), 640 + 105 * juce::jmax(0, columns - 6));
+        const auto plateWidth = juce::jmin(room.getWidth(), pigmentInstance >= 0 ? 800
+                                                           : 640 + 105 * juce::jmax(0, columns - 6));
         const auto extras = (delayInstance >= 0 ? 60 : 0) + (stretchInstance >= 0 ? 84 : 0) + (response != nullptr ? responseHeight(dense) : 0);
         const auto needed = 16 + 64 + 4 + extras + 8 + gridHeight + 5 + 21;
         plate = art.fitInspector(room.withSizeKeepingCentre(plateWidth, juce::jmin(369, room.getHeight())), type);
@@ -5618,8 +5639,14 @@ public:
             map.setBounds(area.removeFromTop(84).reduced(4, 3));
         if (response != nullptr)
             response->setBounds(area.removeFromTop(responseHeight(dense)).reduced(4, 3));
-        if (photograph != nullptr)
-            photograph->setBounds(area.removeFromTop(dense ? 132 : 186).reduced(4, 3));
+        // The picture used to be a band across the whole width of the plate, 186 px of it, which left the
+        // controls below the fold: the panel opened on a photograph and a scrollbar, and the knobs you came for
+        // were the part you had to go looking for. It now stands in a column down the left, a little under a
+        // third of the width, beside the controls rather than on top of them. Its height is the window's, set
+        // once the window is placed, so the two always end level.
+        const auto pictureColumn = photograph != nullptr
+                                 ? area.removeFromLeft(juce::roundToInt(static_cast<float>(area.getWidth()) * .3f))
+                                 : juce::Rectangle<int>();
         area.removeFromTop(wellRim);
         // A scrolling window also keeps clear of the trim along the plate's bottom edge.
         if (gridHeight >= area.getHeight())
@@ -5627,6 +5654,8 @@ public:
         if (gridHeight < area.getHeight())
             area = area.withSizeKeepingCentre(area.getWidth(), gridHeight);
         view.setBounds(area);
+        if (photograph != nullptr)
+            photograph->setBounds(pictureColumn.withTrimmedRight(10).withY(area.getY()).withHeight(area.getHeight()));
         const int gutter = gridHeight > view.getHeight() ? view.getScrollBarThickness() : 0;
         grid.setSize(view.getWidth() - gutter, gridHeight);
         auto top = 0;

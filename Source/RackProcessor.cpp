@@ -808,7 +808,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(convolutionHighCut, "Postcard High Cut", "Hz", 1000, 20000, 1, 20000, 6000);
     number(convolutionWidth, "Postcard Width", "%", 0, 150, .1f, 100);
     // The Wet knob keeps the old Mix parameter's ID, so automation and saved sessions still find it.
-    number(convolutionMix, "Postcard Wet", "%", 0, 100, .1f, 35);
+    number(convolutionMix, "Postcard Mix", "%", 0, 100, .1f, 35);
     number(convolutionDry, "Postcard Dry", "%", 0, 100, .1f, 100);
     toggle(resonatorActive, "Windharp Active", false);
     choice(resonatorChord, "Windharp Chord", rack::Harmony::chordNames(), 0);
@@ -886,10 +886,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     // Only the cards that existed when the dots were added. A card added since then registers its own pair in
     // its own block at the end, like every other late arrival, because extending this loop would shift every
     // parameter registered after it and re-point whatever a host has already automated.
+    // "Dry Level" and "Wet Level", not "Dry" and "Wet": Postcard already had a "Postcard Dry" and a "Postcard
+    // Wet" of its own from before the dots existed, so the plain names gave the host -- and the modulation
+    // destination list, which is a choice parameter -- two entries spelled identically. A host restoring
+    // automation by name resolves a repeated string to whichever came first, which is not a coin the user gets
+    // to see flipped. The longer name also says what these are: levels either side of the card, not a blend.
     for (size_t i = 0; i < rack::dottedInRun; ++i)
     {
         const juce::String effect(rack::effectNames[i].name);
-        const auto dryName = effect + " Dry", wetName = effect + " Wet";
+        const auto dryName = effect + " Dry Level", wetName = effect + " Wet Level";
         number(dryParameters[i], dryName.toRawUTF8(), "%", 0, 100, .1f, 100);
         number(wetParameters[i], wetName.toRawUTF8(), "%", 0, 100, .1f, 100);
     }
@@ -934,8 +939,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(paradoxTrim, "Paradox Trim", "%", 0, 200, .1f, 100);
     choice(paradoxTap, "Paradox Tap", { "Off", "A", "B" }, 0);
     choice(paradoxFeed, "Paradox Feed", { "Main", "A", "B" }, 0);
-    number(paradoxDryDot, "Paradox Dry", "%", 0, 100, .1f, 100);
-    number(paradoxWetDot, "Paradox Wet", "%", 0, 100, .1f, 100);
+    number(paradoxDryDot, "Paradox Dry Level", "%", 0, 100, .1f, 100);
+    number(paradoxWetDot, "Paradox Wet Level", "%", 0, 100, .1f, 100);
 
     // Moodring. See Source/Dsp/Moodring.h. Flip at 0 is the card's input exactly; Key Auto reads the root from
     // the material itself. Mood is what the card is for: the chord changes quality and nothing else moves.
@@ -950,8 +955,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(moodringVoices, "Moodring Voices", "", 1, rack::moodVoices, 1, 6);
     choice(moodringTap, "Moodring Tap", { "Off", "A", "B" }, 0);
     choice(moodringFeed, "Moodring Feed", { "Main", "A", "B" }, 0);
-    number(moodringDryDot, "Moodring Dry", "%", 0, 100, .1f, 100);
-    number(moodringWetDot, "Moodring Wet", "%", 0, 100, .1f, 100);
+    number(moodringDryDot, "Moodring Dry Level", "%", 0, 100, .1f, 100);
+    number(moodringWetDot, "Moodring Wet Level", "%", 0, 100, .1f, 100);
 
     number(spectralLow, "Prism Low", "Hz", 20, 2000, 1, 20, 300);
     number(spectralHigh, "Prism High", "Hz", 500, 20000, 1, 20000, 2000);

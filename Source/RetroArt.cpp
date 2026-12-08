@@ -2882,16 +2882,51 @@ void title(juce::Graphics& g, Area area, const juce::String& text, size_t effect
             }
             break;
         }
-        case 22: // Dark letters on the pale face, followed by three stripes that have slid apart.
+        // A title is always printed on its card's header band, never on the face below it (see hasHeader --
+        // every one of the last three cards has one), and all three of these headers are near-black. They were
+        // inked in the card's own dark colour, or left to the default's dark teal, which put dark letters on a
+        // dark ground: the name of the card was the one thing on the panel you could not read. Each one now
+        // prints in the pale half of its own pair, over a black shadow, like every card before them.
+        case 22: // Sea foam on the deep header, followed by three stripes that have slid apart.
         {
-            print(Colours::white.withAlpha(.35f), 0, 1.2f);
-            print(riptideDeep);
+            print(Colours::black.withAlpha(.7f), 0, 1.2f);
+            print(riptideSurf);
             for (int i = 0; i < 3; ++i)
             {
                 const auto x = ink.getRight() + 5.f + static_cast<float>(i) * 4.5f;
                 const auto drift = ink.getHeight() * .18f * static_cast<float>(i - 1);
-                g.setColour((i == 2 ? riptideSurf : riptideDeep).withAlpha(.9f));
+                g.setColour((i == 2 ? riptideSurf : riptideSurf.darker(.45f)).withAlpha(.9f));
                 g.fillRect(AreaF(x - 1.5f, ink.getY() + drift, 3.f, ink.getHeight() * .8f));
+            }
+            break;
+        }
+        case 23: // Acid on the ink header, followed by a bar that turns into a wave.
+        {
+            print(Colours::black.withAlpha(.7f), 0, 1.2f);
+            print(paradoxAcid);
+            g.setColour(paradoxAcid.withAlpha(.85f));
+            const auto from = ink.getRight() + 5.f;
+            g.fillRect(AreaF(from, ink.getY() + ink.getHeight() * .2f, 2.6f, ink.getHeight() * .6f));
+            Path wave;
+            for (auto x = from + 4.f; x <= from + 20.f; x += 1.f)
+            {
+                const Point p { x, ink.getCentreY() + ink.getHeight() * .22f * std::sin((x - from) * .55f) };
+                x == from + 4.f ? wave.startNewSubPath(p) : wave.lineTo(p);
+            }
+            g.strokePath(wave, juce::PathStrokeType(1.4f));
+            break;
+        }
+        case 24: // Glow on the near-black header, followed by a third stepping down a semitone.
+        {
+            print(Colours::black.withAlpha(.7f), 0, 1.2f);
+            print(moodGlow);
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto x = ink.getRight() + 5.f + static_cast<float>(i) * 5.f;
+                // The middle one has dropped: the card's whole job, in three marks.
+                const auto drop = i == 1 ? ink.getHeight() * .3f : 0.f;
+                g.setColour((i == 1 ? moodGlow : moodGlow.withMultipliedSaturation(.4f)).withAlpha(.9f));
+                g.fillRect(AreaF(x - 1.7f, ink.getY() + drop, 3.4f, ink.getHeight() * .62f));
             }
             break;
         }
@@ -3206,9 +3241,14 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
     // The expanded panel of a card: the same finish, header and trim as the card, spread over a larger plate.
     // One per effect, as on the card itself (see face): this table was four short of the effect count, so Clutch,
     // Pigment, Sonic Cell and Riptide read a radius from past its end and their panels came up as ellipses.
+    // One radius per effect. It was two short again when Paradox and Moodring were added, and a missing entry
+    // here is not a crash but a zero: both panels came up with square corners while every other card's were
+    // rounded. The static_assert is what stops the next card repeating it.
     static constexpr std::array<float, faceColours.size()> corners { 10.f, 16.f, 14.f, 7.f, 26.f, 12.f, 8.f, 18.f,
                                                                      13.f, 9.f, 15.f, 11.f, 17.f, 12.f, 14.f, 11.f,
-                                                                     8.f, 13.f, 11.f, 12.f, 9.f, 15.f, 17.f };
+                                                                     8.f, 13.f, 11.f, 12.f, 9.f, 15.f, 17.f,
+                                                                     13.f, 16.f };
+    static_assert(corners.back() > 0.f, "every effect needs a corner radius; the last entry is still unset");
     const auto e = safeEffect(effect);
     const auto whole = area.toFloat().reduced(1);
     const auto radius = corners[e];
