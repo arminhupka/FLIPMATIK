@@ -1631,8 +1631,14 @@ constexpr std::array<FeatureKnobs, editorModuleCount> featured {{
     {{ "threshold", "ratio", "lean", "mix" }},
     {{ "depth", "scan", "resonance", "mix" }},
     {{ "mutation", "distance", "motion", "mix" }},
-    {{ "spread", "tilt", "reverse", "mix" }}
+    {{ "spread", "tilt", "reverse", "mix" }},
+    // Paradox and Moodring were added without a row here. A missing entry is not a build error but four null
+    // ids, and a null id attaches nothing: both cards came up with a face and no knobs on it, and the only way
+    // to reach either card was to open its panel. The static_assert below is what stops the next one.
+    {{ "recast", "fold", "pulse", "mix" }},
+    {{ "flip", "grip", "body", "mix" }}
 }};
+static_assert(featured.back().knobs[0] != nullptr, "every card needs its four face knobs named");
 
 juce::String controlName(juce::RangedAudioParameter& parameter, const juce::String& prefix)
 {
