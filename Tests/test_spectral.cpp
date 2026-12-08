@@ -2446,6 +2446,79 @@ void riptideReversesFromTheTopDown()
 }
 
 // Silence, DC, over-scale impulses, a full-scale square and every extreme of every control at once.
+// Reverse used to crackle, and the more of it you asked for the worse it got.
+//
+// A band is read by a head that drifts behind the write head by the difference between its speed and real
+// time. When it runs out of buffer it has to jump, and the jump was bare: the read position stepped, which is
+// a step in the output, which is a click. Normally a jump is taken at a transient, where the seam is masked --
+// but a band running BACKWARDS drifts at 1 + speed rather than |1 - speed|, several times faster, so it runs
+// out of buffer several times a second whether or not there is a transient anywhere near.
+//
+// Measured on a pad with no transients in it at all, at Spread 70, counting steps bigger than three times the
+// largest step the input itself makes: none at Reverse 50, 103 at Reverse 75, 377 at Reverse 100, the worst of
+// them thirteen times the input's own. A jump now hands the old head to a five millisecond equal-power
+// crossfade and the count is zero across the range.
+void riptideReverseDoesNotCrackle()
+{
+    constexpr double rate = 48000;
+    constexpr size_t count = static_cast<size_t>(rate * 4);
+    // A smooth pad: five tones, no transients, so every discontinuity in the output is the card's own.
+    Signal x(count, 0.0f);
+    for (const double hz : { 110.0, 165.0, 220.0, 277.0, 330.0 })
+        for (size_t i = 0; i < count; ++i)
+            x[i] += static_cast<float>(.14 * std::sin(6.283185307179586 * hz * static_cast<double>(i) / rate + hz));
+
+    auto ownStep = 0.0f;
+    for (size_t i = 1; i < count; ++i)
+        ownStep = std::max(ownStep, std::abs(x[i] - x[i - 1]));
+
+    // The claim is relative, and deliberately: turning Reverse up must not ADD discontinuities. An absolute
+    // count is not stable enough to assert on, because the rack's analogue motion is a random walk and on a pad
+    // this smooth it puts the odd step over any fixed bar on its own -- 0, 1 and 3 all measured at Reverse 0
+    // across three runs of the same settings. What is not within a random walk is 377.
+    std::vector<int> clicks;
+    std::vector<float> worsts;
+    for (const float reverse : { 0.f, 25.f, 50.f, 75.f, 100.f })
+    {
+        std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        setParam(*processor, "riptide_active", 1);
+        setParam(*processor, "riptide_mix", 100);
+        setParam(*processor, "riptide_spread", 70);
+        setParam(*processor, "riptide_reverse", reverse);
+        setParam(*processor, "riptide_grip", 50);
+        const auto y = runPlugin(*processor, x);
+
+        auto worst = 0.0f;
+        auto found = 0;
+        for (size_t i = static_cast<size_t>(rate) + 1; i < y.size(); ++i)
+        {
+            const auto step = std::abs(y[i] - y[i - 1]);
+            worst = std::max(worst, step);
+            if (step > ownStep * 4.0f)
+                ++found;
+        }
+        std::cout << "  riptide reverse " << reverse << ": biggest step " << worst << " (the pad's own "
+                  << ownStep << "), jumps over 4x: " << found << "\n";
+        clicks.push_back(found);
+        worsts.push_back(worst);
+    }
+
+    const auto quiet = clicks.front();
+    for (size_t i = 0; i < clicks.size(); ++i)
+    {
+        check(clicks[i] <= quiet + 20,
+              "Riptide crackles when Reverse is raised: " + std::to_string(clicks[i])
+                  + " jumps bigger than four times anything the input does, against "
+                  + std::to_string(quiet) + " with Reverse at nothing");
+        // A loose ceiling on top of the count. The card shifts whole bands against each other, so its output
+        // genuinely has steeper slopes than its input did. Before the crossfade, Reverse 100 reached 13.6 times
+        // the input's own step, so six catches a return to bare jumps without failing on the walk.
+        check(worsts[i] < ownStep * 6.0f,
+              "Riptide's biggest jump is " + std::to_string(worsts[i]) + " against the input's own "
+                  + std::to_string(ownStep));
+    }
+}
+
 void riptideSurvivesEverything()
 {
     Signal awkward;
@@ -3278,6 +3351,7 @@ int main(int argc, char** argv)
         riptideSpreadAndReverseBothBite();
         riptideSpeedsAreWhatTheyClaim();
         riptideReversesFromTheTopDown();
+        riptideReverseDoesNotCrackle();
         riptideSurvivesEverything();
         cellReconstructsItsInput();
         cellLatencyIsWhatItSays();

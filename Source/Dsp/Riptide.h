@@ -71,6 +71,7 @@ public:
         while (size < longest)
             size <<= 1;
         ringMask = size - 1;
+        fadeSamples = juce::jmax(16, static_cast<int>(std::lround(.005 * rate)));
         for (auto& channel : channels)
             for (auto& band : channel.bands)
             {
@@ -79,6 +80,8 @@ public:
                 band.offset = 0;
                 band.pull = 0;
                 band.pullLeft = 0;
+                band.fadeOffset = 0;
+                band.fadeLeft = 0;
                 band.fast = band.slow = 0;
                 band.since = 0;
             }
@@ -192,9 +195,9 @@ public:
                     const auto target = speeds[bs] > 1.0f ? spanSamples : 0.0f;
                     if (glide <= 0)
                     {
-                        band.offset = target;
+                        // Grip at nothing snaps rather than glides, which is also a jump in read position.
+                        handOver(band, target);
                         band.pull = 0;
-                        band.pullLeft = 0;
                     }
                     else
                     {
@@ -212,25 +215,36 @@ public:
                     band.offset += band.pull;
                     --band.pullLeft;
                 }
-                // The safety pull, for a band with no transients in it at all.
+                // The safety pull, for a band with no transients in it at all. A band that has run out of
+                // buffer has to jump, and the jump hands the old head over to the crossfade below rather than
+                // cutting to the new one. This is where the crackle was: a band running BACKWARDS drifts at
+                // 1 + speed instead of |1 - speed|, several times faster, so it runs out of buffer several
+                // times a second with no transient anywhere near to mask the seam. Measured on a pad with no
+                // transients in it at all, at Spread 70: no jumps at Reverse 50, 103 at Reverse 75 and 377 at
+                // Reverse 100, the largest of them thirteen times the biggest step the input itself made.
                 if (band.offset < 0.0f)
                 {
-                    band.offset = spanSamples;
-                    band.pullLeft = 0;
+                    handOver(band, spanSamples);
                     caught[bs] = 1.0f;
                 }
                 else if (band.offset > spanSamples)
                 {
-                    band.offset = 0.0f;
-                    band.pullLeft = 0;
+                    handOver(band, 0.0f);
                     caught[bs] = 1.0f;
                 }
 
-                const auto whole = static_cast<int>(band.offset);
-                const auto fraction = band.offset - static_cast<float>(whole);
-                const auto a = band.ring[static_cast<size_t>((write - whole) & ringMask)];
-                const auto b2 = band.ring[static_cast<size_t>((write - whole - 1) & ringMask)];
-                mixed += a + (b2 - a) * fraction;
+                auto read = readHead(band, band.offset);
+                // The old head keeps drifting at the same speed and fades out over a few milliseconds, so a
+                // jump arrives as a crossfade rather than as a step. Equal power, because the two heads are
+                // reading unrelated parts of the band and a linear fade would dip in the middle.
+                if (band.fadeLeft > 0)
+                {
+                    band.fadeOffset += 1.0f - speeds[bs];
+                    const auto t = static_cast<float>(band.fadeLeft) / static_cast<float>(fadeSamples);
+                    read = read * std::sqrt(1.0f - t) + readHead(band, band.fadeOffset) * std::sqrt(t);
+                    --band.fadeLeft;
+                }
+                mixed += read;
                 if (c == 0)
                 {
                     shownOffsets[bs].store(juce::jlimit(0.0f, 1.0f, band.offset / spanSamples), std::memory_order_relaxed);
@@ -246,6 +260,7 @@ public:
                     band.low = 0;
                     band.offset = 0;
                     band.pullLeft = 0;
+                    band.fadeLeft = 0;
                     band.fast = band.slow = 0;
                 }
                 mixed = input;
@@ -286,13 +301,38 @@ private:
     {
         std::vector<float> ring;
         float low = 0, offset = 0, pull = 0, fast = 0, slow = 0;
-        int pullLeft = 0, since = 0;
+        // Where the read head was before it last jumped, still drifting, still being read: a jump in read
+        // position is a step in the output, and a step is a click. See the crossfade in process().
+        float fadeOffset = 0;
+        int pullLeft = 0, since = 0, fadeLeft = 0;
     };
 
     struct Channel
     {
         std::array<Band, riptideBands> bands {};
     };
+
+    // Reads a band at a fractional offset behind the write head.
+    float readHead(const Band& band, float offset) const
+    {
+        const auto whole = static_cast<int>(offset);
+        const auto fraction = offset - static_cast<float>(whole);
+        const auto a = band.ring[static_cast<size_t>((write - whole) & ringMask)];
+        const auto b = band.ring[static_cast<size_t>((write - whole - 1) & ringMask)];
+        return a + (b - a) * fraction;
+    }
+
+    // Moves the read head, leaving the old position behind as a head that fades out. The ring is sized for the
+    // longest span plus headroom, so the old head has room to keep drifting for the length of the fade without
+    // ever reaching the write head: the fastest a band can drift is about 2.3 samples a sample, which over a
+    // five millisecond fade is some 570 samples against better than 2400 of headroom.
+    void handOver(Band& band, float to)
+    {
+        band.fadeOffset = band.offset;
+        band.fadeLeft = fadeSamples;
+        band.offset = to;
+        band.pullLeft = 0;
+    }
 
     void buildCrossovers()
     {
@@ -332,6 +372,7 @@ private:
     std::array<float, riptideBands> coefficients {}, speeds {}, caught {};
     double sampleRate = 48000, tempo = 120;
     int write = 0, ringMask = 0, countdown = 0, divisionCountdown = 0, catchMode = 0, refractory = 1440;
+    int fadeSamples = 240;   // about five milliseconds: long enough to hide a seam, short enough not to smear
     float fastRate = .01f, slowRate = .0002f;
     juce::SmoothedValue<float> spread, tilt, reverse, span, grip, mix;
     std::array<std::atomic<float>, riptideBands> shownOffsets {}, shownCaught {};
