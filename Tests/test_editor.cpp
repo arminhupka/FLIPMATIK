@@ -1935,7 +1935,12 @@ void checkCardScreens(int argc, char** argv, int rackSnapshot, int panelSnapshot
     check(big != nullptr, "Pigment's panel has no photograph on it");
     check(big->isVisible(), "Pigment's big photograph is not visible");
     const auto& small = control<juce::Component>(editor, "pigment_screen");
-    check(big->getWidth() > small.getWidth() * 2 && big->getHeight() > small.getHeight(),
+    // By area, and not by width: the panel's copy now stands in a column down the left of the plate rather
+    // than in a band across the top of it, so it is taller than the stamp and about as wide, with several
+    // times the room. Measuring width alone would have called that a regression; it is what stopped the panel
+    // opening on a photograph with every knob below the fold.
+    check(big->getWidth() * big->getHeight() > small.getWidth() * small.getHeight() * 2
+              && big->getHeight() > small.getHeight() * 2,
           "Pigment's panel view is no bigger than the stamp on its card: "
               + std::to_string(big->getWidth()) + "x" + std::to_string(big->getHeight()) + " against "
               + std::to_string(small.getWidth()) + "x" + std::to_string(small.getHeight()));

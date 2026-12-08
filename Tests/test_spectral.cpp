@@ -2270,7 +2270,11 @@ void cellParametersExist(juce::AudioProcessor& processor)
         findParameter(processor, juce::String("cart2_") + id);
     }
     check(getParam(processor, "cell_active") == 0, "SONIC CELL should start powered off");
-    check(getParam(processor, "cell_evolve") == 0, "SONIC CELL should start with no generations");
+    // Not zero. Evolve is the only ingredient the Evolve mode has that the Motion mode does not, and the
+    // generation chain is gated on this being above zero: at zero, selecting Evolve gave output bit-identical
+    // to Motion's. A mode's own depth control cannot default to off.
+    // See docs/superpowers/specs/2026-12-08-sonic-cell-modes.md.
+    check(getParam(processor, "cell_evolve") > 0, "SONIC CELL's Evolve mode would do nothing at its default");
     check(getParam(processor, "cell_bass") > .5f, "SONIC CELL should start with its bass protected");
     check(getParam(processor, "cell_freeze") == 0, "SONIC CELL should start learning");
 }
