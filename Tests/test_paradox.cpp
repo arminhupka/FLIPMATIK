@@ -15,6 +15,7 @@
 #include <cmath>
 #include <complex>
 #include <iostream>
+#include <memory>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -50,6 +51,38 @@ double rmsOf(const Signal& x, size_t from, size_t count)
     for (size_t i = from; i < from + count && i < x.size(); ++i)
         total += static_cast<double>(x[i]) * x[i];
     return std::sqrt(total / static_cast<double>(count));
+}
+
+juce::RangedAudioParameter& findParameter(juce::AudioProcessor& processor, const juce::String& id)
+{
+    for (auto* parameter : processor.getParameters())
+        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(parameter); ranged != nullptr && ranged->paramID == id)
+            return *ranged;
+    throw std::runtime_error("Missing parameter: " + id.toStdString());
+}
+
+void setParam(juce::AudioProcessor& processor, const juce::String& id, float value)
+{
+    auto& parameter = findParameter(processor, id);
+    parameter.setValueNotifyingHost(parameter.convertTo0to1(value));
+}
+
+// Pushes a mono-in-both-channels signal through the whole plugin in 240 sample blocks, left channel back.
+Signal runPlugin(juce::AudioProcessor& processor, const Signal& x)
+{
+    constexpr int block = 240;
+    processor.prepareToPlay(rate, block);
+    juce::AudioBuffer<float> audio(2, block);
+    juce::MidiBuffer midi;
+    Signal y(x.size(), 0.0f);
+    for (size_t start = 0; start + block <= x.size(); start += block)
+    {
+        for (int c = 0; c < 2; ++c)
+            std::copy_n(x.begin() + static_cast<long>(start), block, audio.getWritePointer(c));
+        processor.processBlock(audio, midi);
+        std::copy_n(audio.getReadPointer(0), block, y.begin() + static_cast<long>(start));
+    }
+    return y;
 }
 
 // One percussive hit: a band-limited noise burst with a fast decay. `low` and `high` set where its energy sits,
@@ -531,6 +564,78 @@ void itSurvivesEverything()
             }
 }
 
+// ---- the Wet dot must carry the card and not its input ----------------------------------------------------
+//
+// The rack splits a card's wet from its dry with an identity that assumes the card's only depth control is the
+// knob called Mix:
+//
+//     wetOnly = (frame - aligned) + aligned * cardMix
+//
+// Paradox has a second one inside it. Recast fades the resynthesis back towards the input on its own, so the
+// card's real depth is Mix times Recast, and telling the arithmetic only about Mix made the split wrong in
+// exactly that proportion -- at Recast 0 the Wet dot handed back the untouched input at full level, which is
+// the opposite of what that dot means. cardMix() now reports the whole depth.
+//
+// Measured with four swung hits a bar of a single 2500 Hz tone, well above anything the resynthesis puts out,
+// so any of the input left in the wet is easy to find.
+void theWetDotCarriesNoDryAtAnyRecast()
+{
+    constexpr double rate = 48000, seconds = 8.0, carrier = 2500.0;
+    Signal x(static_cast<size_t>(rate * seconds), 0.0f);
+    constexpr double at[4] = { 0, .33, .5, .83 };
+    for (double start = 0; start < seconds; start += 2.0)
+        for (const auto off : at)
+        {
+            const auto begin = static_cast<size_t>((start + off * 2.0) * rate);
+            for (size_t i = 0; i < static_cast<size_t>(rate * .12) && begin + i < x.size(); ++i)
+            {
+                const auto t = static_cast<double>(i) / rate;
+                x[begin + i] += static_cast<float>(.55 * std::exp(-28.0 * t)
+                                                   * std::sin(6.283185307179586 * carrier * t));
+            }
+        }
+
+    auto render = [&](float recast, float dryDot, float wetDot)
+    {
+        std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        setParam(*processor, "paradox_active", 1);
+        setParam(*processor, "paradox_mix", 100);
+        setParam(*processor, "paradox_recast", recast);
+        setParam(*processor, "paradox_dry_dot", dryDot);
+        setParam(*processor, "paradox_wet_dot", wetDot);
+        return runPlugin(*processor, x);
+    };
+
+    // The second half of the run, long after the first phrase has been learned.
+    const auto from = static_cast<size_t>(rate * 4.0), count = static_cast<size_t>(rate * 3.9);
+    const auto dryCarrier = magnitudeAt(x, from, count, carrier);
+    const auto dryLevel = rmsOf(x, from, count);
+    check(dryCarrier > 1.0 && dryLevel > .01, "The probe signal is not what this test thinks it is");
+
+    for (const float recast : { 100.f, 75.f, 50.f, 25.f, 0.f })
+    {
+        const auto wetOnly = render(recast, 0, 100);
+        const auto leak = magnitudeAt(wetOnly, from, count, carrier);
+        const auto level = rmsOf(wetOnly, from, count);
+        std::cout << "  paradox wet-only at Recast " << recast << ": " << carrier << " Hz " << leak
+                  << " (input has " << dryCarrier << "), level " << level << "\n";
+        check(leak < dryCarrier * .1,
+              "The Paradox Wet dot handed back its input at Recast " + std::to_string(recast) + ": "
+                  + std::to_string(leak) + " at " + std::to_string(carrier) + " Hz against the input's "
+                  + std::to_string(dryCarrier));
+        // And the card's own sound scales with its depth, which is what makes the dot mean anything: a quarter
+        // of the Recast is a quarter of the wet, and none of it is silence rather than the dry.
+        check(level < rmsOf(render(100, 0, 100), from, count) * (recast * .01f + .15f) + .002,
+              "The Paradox Wet dot does not scale with Recast at " + std::to_string(recast) + ": "
+                  + std::to_string(level));
+    }
+
+    // That both dots untouched leaves a card alone is a claim about every card at once, and
+    // dotsAtTheirDefaultsChangeNothing() in test_spectral.cpp already makes it the way it has to be made --
+    // against the spread of two runs of one setting, because the rack's analogue motion is a random walk and
+    // two runs of anything already differ. It is deliberately not repeated here.
+}
+
 void theCardsParametersExist()
 {
     const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
@@ -629,6 +734,7 @@ int main(int argc, char** argv)
         theWaveHasNoDcAndNoAliases();
         aHeldFingerprintRoundTrips();
         itSurvivesEverything();
+        theWetDotCarriesNoDryAtAnyRecast();
         theCardsParametersExist();
         if (argc >= 2)
             exportTheAuditionSet(juce::File(argv[1]));

@@ -2238,10 +2238,20 @@ private:
         return values[layer][parameter]->load(std::memory_order_relaxed);
     }
     // A card with no Mix of its own has no internal dry path, which is a Mix of 100 %.
+    // How much of the card's output is the card and not its input. The two dots split a card's wet from its dry
+    // by this number, so it has to be the card's WHOLE depth, not just the knob called Mix.
+    //
+    // Paradox has a second depth control inside it, Recast, which fades its resynthesis back towards the input
+    // on its own. Reporting only Mix made the split wrong in exactly that proportion: at Recast 0 the Wet dot
+    // handed back the untouched input, measured, because the arithmetic had been told the card was fully wet
+    // when it was fully dry. A card with a depth control of its own has to declare it here or its dots lie.
     float cardMix(size_t module, int layer) const
     {
         const auto parameter = mixParameters[module];
-        return parameter == parameterCount ? 1.0f : juce::jlimit(0.0f, 1.0f, percent(parameter, layer));
+        auto mix = parameter == parameterCount ? 1.0f : juce::jlimit(0.0f, 1.0f, percent(parameter, layer));
+        if (module == paradoxModule)
+            mix *= juce::jlimit(0.0f, 1.0f, percent(paradoxRecast, layer));
+        return mix;
     }
     float percent(Parameter parameter, int layer = 0) const { return value(parameter, layer) * 0.01f; }
     int option(Parameter parameter, int layer = 0) const
