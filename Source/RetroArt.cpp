@@ -34,14 +34,22 @@ struct Theme
 };
 
 // Panel colours follow the original hand-painted finishes.
-constexpr std::array<juce::uint32, 23> faceColours {
+constexpr std::array<juce::uint32, 25> faceColours {
     0xffc8b38c, 0xff8a3a2c, 0xff9c7040, 0xff44515b, 0xffc2581c, 0xff4e3444, 0xff5a613d, 0xff3c5a5f, 0xff2d2b52,
     0xff2b2e33, 0xff1f4a3b, 0xff2b2a5c, 0xff5b2e1c, 0xffd8c8a2, 0xff1f3d4a, 0xff4b1d3f, 0xff1b1b1f, 0xff4a2f1e, 0xff26361a,
-    0xff53121f, 0xff14161c, 0xffa81c14, 0xff7fae9f };
-constexpr std::array<juce::uint32, 23> inspectorColours {
+    0xff53121f, 0xff14161c, 0xffa81c14, 0xff7fae9f,
+    0xffb9c43a, 0xff5b2a6e };
+constexpr std::array<juce::uint32, 25> inspectorColours {
     0xff4c443f, 0xff4d393a, 0xff4a3c31, 0xff384044, 0xff4f3e30, 0xff403742, 0xff3e4238, 0xff2f4044, 0xff2c2a42,
     0xff2a2d31, 0xff233a32, 0xff29284a, 0xff3e2a22, 0xff4a4237, 0xff22343c, 0xff3a2233, 0xff2a2224, 0xff33221a, 0xff1d2a14,
-    0xff3a2026, 0xff1f2230, 0xff472220, 0xff3c4f48 };
+    0xff3a2026, 0xff1f2230, 0xff472220, 0xff3c4f48,
+    0xff3f4420, 0xff3a2642 };
+// Paradox's acid oscilloscope yellow over its own ink, and Moodring's plum and the glow it turns to.
+const Colour paradoxAcid { 0xffe4f05c };
+const Colour paradoxInk { 0xff23280f };
+const Colour moodPlum { 0xff3c1550 };
+const Colour moodGlow { 0xffeab6ff };
+
 // The VHS sleeve's rainbow, red through blue.
 constexpr std::array<juce::uint32, 5> vhsRainbow { 0xffe8362f, 0xfff28c1c, 0xfff5cf1d, 0xff3fb24c, 0xff2c7fd6 };
 const Colour stretchAmber { 0xffffb347 };
@@ -98,7 +106,7 @@ bool hasHeader(size_t effect)
 {
     return effect == 0 || effect == 4 || effect == 5 || effect == 7 || effect == 8 || effect == 9 || effect == 10 || effect == 11
         || effect == 12 || effect == 13 || effect == 14 || effect == 15 || effect == 16 || effect == 18
-        || effect == 19 || effect == 20 || effect == 21 || effect == 22;
+        || effect == 19 || effect == 20 || effect == 21 || effect == 22 || effect == 23 || effect == 24;
 }
 
 // Card layouts are written for controls between y = 44 and 226. Cards without a header stretch that range
@@ -806,6 +814,70 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
             mirrored.applyTransform(juce::AffineTransform::verticalFlip(0).translated(0, a.getCentreY() * 2.f));
             g.setColour(clutchCyan.withAlpha(.5f));
             g.strokePath(mirrored, juce::PathStrokeType(h * .018f, juce::PathStrokeType::curved));
+            break;
+        }
+        case 23: // Paradox: a bar of hits on the left, the same bar read as a waveform on the right.
+        {
+            verticalFill(g, a, Colour(0xff2b3312), Colour(0xff0d1004));
+            g.fillRect(a);
+            constexpr std::array hits { .06f, .17f, .31f, .5f, .58f, .74f };
+            for (const auto at : hits)
+            {
+                const auto x = a.getX() + a.getWidth() * (.07f + at * .36f);
+                g.setColour(paradoxAcid.withAlpha(.85f));
+                g.fillRect(AreaF(x, a.getY() + a.getHeight() * .18f, 1.6f, a.getHeight() * .64f));
+            }
+            // The same contour, traversed once per cycle instead of once per bar: three cycles of it.
+            juce::Path wave;
+            const auto from = a.getX() + a.getWidth() * .5f, span = a.getWidth() * .44f;
+            for (int i = 0; i <= 64; ++i)
+            {
+                const auto u = static_cast<float>(i) / 64.f;
+                // One period of the hit pattern above, summed as the few harmonics it comes to.
+                const auto turn = u * 3.f * 6.2831853f;
+                const auto y = a.getCentreY()
+                             - (std::sin(turn) * .5f + std::sin(turn * 2.f) * .3f + std::sin(turn * 3.f) * .2f)
+                                   * a.getHeight() * .3f;
+                if (i == 0)
+                    wave.startNewSubPath(from, y);
+                else
+                    wave.lineTo(from + span * u, y);
+            }
+            g.setColour(paradoxAcid);
+            g.strokePath(wave, juce::PathStrokeType(1.6f, juce::PathStrokeType::curved));
+            // The arrow between the two halves: this becomes that.
+            g.setColour(paradoxAcid.withAlpha(.5f));
+            g.fillRect(AreaF(a.getCentreX() - a.getWidth() * .04f, a.getCentreY() - .6f, a.getWidth() * .06f, 1.2f));
+            break;
+        }
+        case 24: // Moodring: a triad with its third stepped down, the other two exactly where they were.
+        {
+            verticalFill(g, a, Colour(0xff35114a), Colour(0xff10040f));
+            g.fillRect(a);
+            const auto radius = juce::jmin(a.getWidth(), a.getHeight()) * .09f;
+            const auto column = a.getX() + a.getWidth() * .34f;
+            // Root, third and fifth, bottom to top, on a stave of faint lines.
+            for (int line = 0; line < 5; ++line)
+            {
+                const auto y = a.getY() + a.getHeight() * (.2f + .15f * static_cast<float>(line));
+                g.setColour(moodGlow.withAlpha(.14f));
+                g.drawLine(a.getX() + a.getWidth() * .12f, y, a.getRight() - a.getWidth() * .12f, y, .8f);
+            }
+            constexpr std::array places { .74f, .5f, .32f };
+            for (size_t note = 0; note < places.size(); ++note)
+            {
+                const auto y = a.getY() + a.getHeight() * places[note];
+                g.setColour(moodGlow.withAlpha(note == 1 ? .3f : .9f));
+                g.fillEllipse(column - radius, y - radius, radius * 2.f, radius * 2.f);
+            }
+            // The third, moved: a second head one step down, lit, with the step drawn between them.
+            const auto was = a.getY() + a.getHeight() * .5f;
+            const auto now = was + a.getHeight() * .075f;
+            const auto to = column + a.getWidth() * .3f;
+            g.setColour(moodGlow.withAlpha(.55f));
+            g.drawLine(column + radius * 1.4f, was, to - radius * 1.4f, now, 1.1f);
+            g.setColour(moodGlow);
+            g.fillEllipse(to - radius, now - radius, radius * 2.f, radius * 2.f);
             break;
         }
         case 22: // Riptide: one wavefront broken into bands that have slid apart, some of them running backwards.
@@ -1879,6 +1951,77 @@ void gripRow(juce::Graphics& g, AreaF band, juce::Random& random)
     }
 }
 
+// An acid rule, the Paradox card's divider under its header.
+void paradoxRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.5f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    g.setGradientFill(ColourGradient(paradoxInk, x0, y, paradoxAcid, x1, y, false));
+    g.drawLine(x0, y, x1, y, 1.8f);
+}
+
+// The Paradox card's ornament: the exchange itself, read left to right. Impulses at the left -- a bar's worth of
+// hits -- close up and fill out until by the right they are the cycles of a waveform. `random` moves the hits,
+// so no two cards in a rack show the same bar.
+void paradoxRow(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto count = juce::jmax(14, static_cast<int>(band.getWidth() / 7.f));
+    const auto slot = band.getWidth() / static_cast<float>(count);
+    juce::Path wave;
+    for (int i = 0; i < count; ++i)
+    {
+        const auto along = static_cast<float>(i) / static_cast<float>(count - 1);
+        const auto x = band.getX() + slot * (static_cast<float>(i) + .5f);
+        // The left half is a rhythm: tall thin strikes with gaps between them.
+        if (along < .55f)
+        {
+            const auto hit = random.nextFloat() < .42f;
+            const auto height = band.getHeight() * (hit ? .9f : .18f);
+            g.setColour(paradoxInk.withAlpha(hit ? .8f : .35f));
+            g.fillRect(AreaF(x - .9f, band.getBottom() - height, 1.8f, height));
+        }
+        // The right half is that same rhythm read as one cycle, over and over.
+        const auto turns = 1.5f + along * 6.f;
+        const auto y = band.getCentreY() - std::sin(along * turns * 6.2831853f) * band.getHeight() * .38f
+                                              * juce::jmax(0.f, (along - .35f) / .65f);
+        if (along < .35f)
+            wave.startNewSubPath(x, band.getCentreY());
+        else
+            wave.lineTo(x, y);
+    }
+    g.setColour(paradoxInk.withAlpha(.75f));
+    g.strokePath(wave, juce::PathStrokeType(1.4f));
+}
+
+// A plum rule that warms to a glow, the Moodring card's divider under its header.
+void moodRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.5f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    g.setGradientFill(ColourGradient(moodPlum, x0, y, moodGlow, x1, y, false));
+    g.drawLine(x0, y, x1, y, 1.8f);
+}
+
+// The Moodring card's ornament: the twelve pitch classes as a row of pegs, with the three the card moves stepped
+// down out of line and lit. Every other peg stays exactly where it is, which is the card's whole argument.
+void moodRow(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    constexpr std::array moved { false, false, false, false, true, false, false, false, false, true, false, true };
+    const auto repeats = juce::jmax(1, static_cast<int>(band.getWidth() / 72.f));
+    const auto slot = band.getWidth() / static_cast<float>(repeats * 12);
+    for (int i = 0; i < repeats * 12; ++i)
+    {
+        const auto cls = static_cast<size_t>(i % 12);
+        const auto step = moved[cls] ? band.getHeight() * .34f : 0.f;
+        const auto jitter = (random.nextFloat() * 2.f - 1.f) * .4f;
+        const auto peg = AreaF(band.getX() + slot * static_cast<float>(i) + jitter,
+                               band.getY() + 1.f + step, juce::jmax(1.4f, slot * .42f),
+                               band.getHeight() - 2.f - step);
+        g.setColour(moved[cls] ? moodGlow.withAlpha(.9f) : moodPlum.withAlpha(.6f));
+        g.fillRect(peg);
+    }
+}
+
 // A deep sea rule, the Riptide card's divider under its header.
 void tideRule(juce::Graphics& g, float x0, float x1, float y)
 {
@@ -2361,6 +2504,32 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
                 g.fillRect(header);
                 cyanRule(g, face.getX(), face.getRight(), split);
                 gripRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f), random);
+                break;
+            }
+            case 23: // Paradox: acid flake under an ink header, an acid rule and a bar turning into a waveform.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff252b0e), Colour(0xff0e1105));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.1f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                paradoxRule(g, face.getX(), face.getRight(), split);
+                paradoxRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f),
+                           random);
+                break;
+            }
+            case 24: // Moodring: plum flake under a near-black header, a glowing rule and the twelve classes.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff250d33), Colour(0xff0c0310));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.1f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                moodRule(g, face.getX(), face.getRight(), split);
+                moodRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f),
+                        random);
                 break;
             }
             case 22: // Riptide: sea-foam flake under a deep header, a sea rule and a row of slid bands.
@@ -2874,7 +3043,11 @@ std::array<CardTile, 4> cardLayout(size_t effect)
         // Sonic Cell: the cell strip and the gain field fill the top, with all four knobs in a row below.
         case 21:
         // Riptide: the band drift fills the top, with all four knobs in a row below it.
-        case 22: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
+        case 22:
+        // Paradox: the three captured envelopes and the spectral scan fill the top, knobs in a row below.
+        case 23:
+        // Moodring: the chroma wheel fills the top, knobs in a row below it.
+        case 24: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
         default: return { small(6, 46, 84, 84), hero(96, 46, 138, 98), small(6, 138, 84, 86), small(118, 144, 100, 82) };
     }
 }
@@ -2882,7 +3055,7 @@ std::array<CardTile, 4> cardLayout(size_t effect)
 Area cardScreen(size_t effect)
 {
     const auto e = safeEffect(effect);
-    return (e >= 8 && e <= 15) || (e >= 19 && e <= 22) ? Area(8, 50, 224, 80) : Area();
+    return (e >= 8 && e <= 15) || (e >= 19 && e <= 24) ? Area(8, 50, 224, 80) : Area();
 }
 
 void electricFrame(juce::Graphics& g, AreaF frame, float reach, float intensity, juce::uint32 seed)
@@ -3278,6 +3451,20 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
                 cyanRule(g, face.getX(), face.getRight(), split);
                 gripRow(g, bottomBand.reduced(14, 1), random);
                 break;
+            case 23: // Paradox: acid flake under an ink header, an acid rule and a bar turning into a waveform.
+                metalFlake(g, body, colour, random, 2600);
+                verticalFill(g, header, Colour(0xff252b0e), Colour(0xff0e1105));
+                g.fillRect(header);
+                paradoxRule(g, face.getX(), face.getRight(), split);
+                paradoxRow(g, bottomBand.reduced(14, 1), random);
+                break;
+            case 24: // Moodring: plum flake under a near-black header, a glowing rule and the twelve classes.
+                metalFlake(g, body, colour, random, 2600);
+                verticalFill(g, header, Colour(0xff250d33), Colour(0xff0c0310));
+                g.fillRect(header);
+                moodRule(g, face.getX(), face.getRight(), split);
+                moodRow(g, bottomBand.reduced(14, 1), random);
+                break;
             case 22: // Riptide: sea-foam flake under a deep header, a sea rule and a row of slid bands.
                 metalFlake(g, body, colour, random, 2600);
                 verticalFill(g, header, Colour(0xff11433d), Colour(0xff06211e));
@@ -3660,6 +3847,28 @@ void knob(juce::Graphics& g, Point c, float diameter, float angle, size_t effect
             matte(g, c, r - 1.5f, Colour(0xff1d070c));
             edgeLight(g, c, r);
             indexLine(g, c, angle, r * .6f, r * .92f, line, clutchCyan);
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            break;
+        }
+        case 23: // Paradox: an acid skirt with an ink index under a polished chrome cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xffd7e26a));
+            matte(g, c, r - 1.5f, Colour(0xff9aa632));
+            edgeLight(g, c, r);
+            indexLine(g, c, angle, r * .6f, r * .92f, line, paradoxInk);
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            break;
+        }
+        case 24: // Moodring: a plum skirt with a glowing index under a polished chrome cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xff8f55ab));
+            matte(g, c, r - 1.5f, Colour(0xff50206a));
+            edgeLight(g, c, r);
+            indexLine(g, c, angle, r * .6f, r * .92f, line, moodGlow);
             capShadow(g, c, r * .52f);
             turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
             break;

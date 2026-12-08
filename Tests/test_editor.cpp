@@ -1883,7 +1883,7 @@ void checkCardScreens(int argc, char** argv, int rackSnapshot, int panelSnapshot
     check(presetName(editor) == "Initialize", "Could not reset the rack before testing the card screens");
 
     for (const auto* card : { "stretch", "vhs", "grain", "spectral", "compressor", "convolution", "resonator",
-                              "vocoder", "pitch", "pigment", "cell", "riptide" })
+                              "vocoder", "pitch", "pigment", "cell", "riptide", "paradox", "moodring" })
     {
         const std::string name = card;
         drag(editor, (name + "_cartridge").c_str(), centre(editor, "add_slot"));

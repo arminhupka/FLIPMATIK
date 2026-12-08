@@ -2260,6 +2260,206 @@ private:
     juce::VBlankAttachment frames { this, [this] { tick(); } };
 };
 
+// The Paradox card's screen: what the card has actually learned, not a decoration.
+//
+// The three captured envelopes are drawn across the top, low lane at the back, each one bent into the cycle it
+// has become -- so a bar with four hits in it reads as four bumps per cycle. Under them is the spectral profile
+// the groove is read from, with a cursor at the place being read right now: when the cursor crosses a tall band
+// the card accents, which is the causality the whole card rests on. Before a phrase has been captured the screen
+// says LEARNING and the card is passing its input through.
+class ParadoxScreen final : public juce::Component
+{
+public:
+    ParadoxScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : active(state.getRawParameterValue(prefix + "active"))
+    {
+        setComponentID(prefix + "screen");
+        setTitle("Captured rhythm and spectral scan of the Paradox card");
+        setInterceptsMouseClicks(false, false);
+    }
+
+    std::function<ParadoxPicture()> source;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        g.setColour(juce::Colours::white.withAlpha(.14f));
+        g.drawRoundedRectangle(area.translated(0, 1), 5, 1);
+        g.setColour(juce::Colour(0xff10140a));
+        g.fillRoundedRectangle(area, 5);
+        g.setGradientFill(juce::ColourGradient(acid.withAlpha(.12f), 0, area.getBottom(),
+                                               juce::Colours::transparentBlack, 0, area.getCentreY(), false));
+        g.fillRoundedRectangle(area, 5);
+        g.setColour(juce::Colours::black.withAlpha(.6f));
+        g.drawRoundedRectangle(area, 5, 1);
+
+        const auto alpha = on ? 1.f : .35f;
+        const auto picture = on && source ? source() : ParadoxPicture {};
+        const auto body = area.reduced(9, 0).withTrimmedTop(17).withTrimmedBottom(6);
+        const auto waves = body.withHeight(body.getHeight() * .56f);
+        const auto bands = body.withTrimmedTop(body.getHeight() * .62f);
+
+        // The three learned cycles, drawn one behind the other so their relative timing can be seen.
+        for (int lane = rack::paradoxLanes - 1; lane >= 0; --lane)
+        {
+            juce::Path trace;
+            for (int i = 0; i < rack::paradoxTrace; ++i)
+            {
+                const auto u = static_cast<float>(i) / (rack::paradoxTrace - 1);
+                const auto level = juce::jlimit(0.f, 1.f, picture.traces[static_cast<size_t>(lane)][static_cast<size_t>(i)]);
+                const auto lift = waves.getHeight() * (.26f + .08f * static_cast<float>(lane));
+                const auto y = waves.getBottom() - waves.getHeight() * .1f * static_cast<float>(lane) - level * lift;
+                if (i == 0)
+                    trace.startNewSubPath(waves.getX(), y);
+                else
+                    trace.lineTo(waves.getX() + waves.getWidth() * u, y);
+            }
+            g.setColour(acid.withAlpha((lane == 0 ? .9f : lane == 1 ? .66f : .45f) * alpha));
+            g.strokePath(trace, juce::PathStrokeType(1.3f, juce::PathStrokeType::curved));
+        }
+
+        // The spectral profile, and the cursor reading across it.
+        const auto slot = bands.getWidth() / static_cast<float>(rack::paradoxBands);
+        for (int b = 0; b < rack::paradoxBands; ++b)
+        {
+            const auto level = juce::jlimit(0.f, 1.f, picture.profile[static_cast<size_t>(b)]);
+            const auto height = juce::jmax(1.f, bands.getHeight() * level);
+            g.setColour(acid.withAlpha(.3f * alpha));
+            g.fillRect(juce::Rectangle<float>(bands.getX() + slot * static_cast<float>(b),
+                                              bands.getBottom() - height, juce::jmax(1.f, slot - .6f), height));
+        }
+        if (on)
+        {
+            const auto x = bands.getX() + bands.getWidth() * juce::jlimit(0.f, 1.f, picture.scan);
+            g.setColour(acid.withAlpha(.85f));
+            g.fillRect(juce::Rectangle<float>(x - .7f, bands.getY(), 1.4f, bands.getHeight()));
+        }
+
+        const auto status = area.reduced(7, 3).removeFromTop(12);
+        g.setFont(readoutFont(10.5f));
+        g.setColour(acid.withAlpha(.8f * alpha));
+        g.drawText(picture.learned ? "RECAST" : "LEARNING", status, juce::Justification::centredLeft);
+        g.setColour(acid.withAlpha(.65f * alpha));
+        if (picture.learned && picture.root > 20.f)
+            g.drawText(juce::String(juce::roundToInt(picture.root)) + " HZ", status, juce::Justification::centredRight);
+        else
+            g.drawText(juce::String(juce::roundToInt(juce::jlimit(0.f, 1.f, picture.phrase) * 100.f)) + " %",
+                       status, juce::Justification::centredRight);
+        retro::crtGlass(g, area, 5);
+    }
+
+private:
+    void tick()
+    {
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        if (on || wasOn)
+            repaint();
+        wasOn = on;
+    }
+
+    const juce::Colour acid { 0xffe4f05c };
+    const std::atomic<float>* active;
+    bool wasOn = true;
+    juce::VBlankAttachment frames { this, [this] { tick(); } };
+};
+
+// The Moodring card's screen: the twelve pitch classes around a ring, clockwise from the key's own root at the
+// top. A class that is sounding lights up; a class the mood moves grows an arm pointing at where it is being
+// sent, so the alteration can be read at a glance -- three arms for a major-to-minor, one for a Lydian. The
+// classes with no arm are the ones the card is leaving alone, which is most of them.
+class MoodringScreen final : public juce::Component
+{
+public:
+    MoodringScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : active(state.getRawParameterValue(prefix + "active"))
+    {
+        setComponentID(prefix + "screen");
+        setTitle("Pitch classes and their alterations on the Moodring card");
+        setInterceptsMouseClicks(false, false);
+    }
+
+    std::function<MoodringPicture()> source;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        g.setColour(juce::Colours::white.withAlpha(.14f));
+        g.drawRoundedRectangle(area.translated(0, 1), 5, 1);
+        g.setColour(juce::Colour(0xff17061f));
+        g.fillRoundedRectangle(area, 5);
+        g.setGradientFill(juce::ColourGradient(glow.withAlpha(.1f), 0, area.getBottom(),
+                                               juce::Colours::transparentBlack, 0, area.getCentreY(), false));
+        g.fillRoundedRectangle(area, 5);
+        g.setColour(juce::Colours::black.withAlpha(.6f));
+        g.drawRoundedRectangle(area, 5, 1);
+
+        const auto alpha = on ? 1.f : .35f;
+        const auto picture = on && source ? source() : MoodringPicture {};
+        const auto body = area.reduced(9, 0).withTrimmedTop(16).withTrimmedBottom(5);
+        const auto centre = body.getCentre();
+        const auto radius = juce::jmin(body.getWidth(), body.getHeight()) * .44f;
+
+        g.setColour(glow.withAlpha(.12f * alpha));
+        g.drawEllipse(centre.x - radius, centre.y - radius, radius * 2.f, radius * 2.f, 1.f);
+
+        static const std::array<const char*, 12> letters { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+        const auto root = juce::jlimit(0, 11, picture.root);
+        for (int degree = 0; degree < rack::moodClasses; ++degree)
+        {
+            // Clockwise from the top, starting at the key's own root, so the shape a mood makes is always the
+            // same shape wherever the music happens to be.
+            const auto cls = static_cast<size_t>((root + degree) % rack::moodClasses);
+            const auto angle = static_cast<float>(degree) / rack::moodClasses * juce::MathConstants<float>::twoPi
+                             - juce::MathConstants<float>::halfPi;
+            const auto at = centre.getPointOnCircumference(radius, angle + juce::MathConstants<float>::halfPi);
+            const auto level = juce::jlimit(0.f, 1.f, picture.chroma[cls]);
+            const auto offset = picture.offset[cls];
+            if (offset != 0.f)
+            {
+                // The arm: from this class to where it is being sent, a semitone being a twelfth of the ring.
+                const auto to = angle + offset / rack::moodClasses * juce::MathConstants<float>::twoPi;
+                const auto landed = centre.getPointOnCircumference(radius, to + juce::MathConstants<float>::halfPi);
+                g.setColour(glow.withAlpha((.35f + .5f * level) * alpha));
+                g.drawLine(juce::Line<float>(at, landed), 1.6f);
+                g.fillEllipse(landed.x - 2.f, landed.y - 2.f, 4.f, 4.f);
+            }
+            const auto size = 2.f + 3.f * level;
+            g.setColour(offset != 0.f ? glow.withAlpha((.5f + .5f * level) * alpha)
+                                      : plum.brighter(.7f).withAlpha((.25f + .6f * level) * alpha));
+            g.fillEllipse(at.x - size, at.y - size, size * 2.f, size * 2.f);
+            if (degree == 0)
+            {
+                g.setFont(readoutFont(9.f));
+                g.setColour(glow.withAlpha(.7f * alpha));
+                g.drawText(letters[cls], juce::Rectangle<float>(18.f, 10.f).withCentre(at.translated(0, -9.f)),
+                           juce::Justification::centred);
+            }
+        }
+
+        const auto status = area.reduced(7, 3).removeFromTop(12);
+        g.setFont(readoutFont(10.5f));
+        g.setColour(glow.withAlpha(.8f * alpha));
+        g.drawText("KEY " + juce::String(letters[static_cast<size_t>(root)]), status, juce::Justification::centredLeft);
+        retro::crtGlass(g, area, 5);
+    }
+
+private:
+    void tick()
+    {
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        if (on || wasOn)
+            repaint();
+        wasOn = on;
+    }
+
+    const juce::Colour plum { 0xff3c1550 }, glow { 0xffeab6ff };
+    const std::atomic<float>* active;
+    bool wasOn = true;
+    juce::VBlankAttachment frames { this, [this] { tick(); } };
+};
+
 // The Riptide card's screen: twenty-four columns, one per band, low on the left. Each column shows where that
 // band's read head has drifted to — at the top it is reading the present, at the bottom the far end of the span —
 // and a band that has just been pulled back flashes. A band running backwards is drawn in surf rather than deep,
@@ -3408,6 +3608,16 @@ public:
             riptideScreen = std::make_unique<RiptideScreen>(state, prefix);
             addAndMakeVisible(*riptideScreen);
         }
+        if (prefix.endsWith("paradox_"))
+        {
+            paradoxScreen = std::make_unique<ParadoxScreen>(state, prefix);
+            addAndMakeVisible(*paradoxScreen);
+        }
+        if (prefix.endsWith("moodring_"))
+        {
+            moodringScreen = std::make_unique<MoodringScreen>(state, prefix);
+            addAndMakeVisible(*moodringScreen);
+        }
         patchKey = std::make_unique<PatchKey>(state, prefix);
         // The card's two levels, on the dock bar beside the patch key. Built unconditionally: every card has them.
         dryDot = std::make_unique<LevelDot>(state, prefix + "dry_dot", false, CartridgeImages::panelText(type));
@@ -3464,7 +3674,8 @@ public:
                 : prefix.endsWith("chorus_") ? "stereo" : prefix.endsWith("tape_") ? "noise_type"
                 : prefix.endsWith("compressor_") ? "grip" : prefix.endsWith("pigment_") ? "rate"
                 : prefix.endsWith("cell_") ? "mode"
-                : prefix.endsWith("riptide_") ? "catch" : nullptr;
+                : prefix.endsWith("riptide_") ? "catch" : prefix.endsWith("paradox_") ? "pitch"
+                : prefix.endsWith("moodring_") ? "mood" : nullptr;
             if (quickParameter != nullptr)
             {
                 const auto id = prefix + quickParameter;
@@ -3596,6 +3807,20 @@ public:
             spectralScreen->source = std::move(source);
     }
 
+    // Supplies the live capture for the screen on a Paradox card.
+    void setParadoxSource(std::function<ParadoxPicture()> source)
+    {
+        if (paradoxScreen)
+            paradoxScreen->source = std::move(source);
+    }
+
+    // Supplies the live chroma for the screen on a Moodring card.
+    void setMoodringSource(std::function<MoodringPicture()> source)
+    {
+        if (moodringScreen)
+            moodringScreen->source = std::move(source);
+    }
+
     // Supplies the live band drift for the screen on a Riptide card.
     void setRiptideSource(std::function<RiptidePicture()> source)
     {
@@ -3697,6 +3922,10 @@ public:
             cellScreen->setBounds(retro::cardScreen(type));
         if (riptideScreen)
             riptideScreen->setBounds(retro::cardScreen(type));
+        if (paradoxScreen)
+            paradoxScreen->setBounds(retro::cardScreen(type));
+        if (moodringScreen)
+            moodringScreen->setBounds(retro::cardScreen(type));
         if (!tapeValues.empty())
             reels.setBounds(retro::tapeWindowBounds(getLocalBounds()).getSmallestIntegerContainer());
     }
@@ -3836,6 +4065,8 @@ private:
     std::unique_ptr<PigmentScreen> pigmentScreen;
     std::unique_ptr<CellScreen> cellScreen;
     std::unique_ptr<RiptideScreen> riptideScreen;
+    std::unique_ptr<ParadoxScreen> paradoxScreen;
+    std::unique_ptr<MoodringScreen> moodringScreen;
     std::unique_ptr<ImpulseScreen> impulseScreen;
     std::unique_ptr<ResonatorScreen> resonatorScreen;
     std::unique_ptr<VocoderScreen> vocoderScreen;
@@ -10613,6 +10844,10 @@ private:
                         slot->drawer->setClutchSource([this, instance] { return model.clutchPicture(instance); });
                     if (juce::String(modules[type].prefix) == "riptide")
                         slot->drawer->setRiptideSource([this, instance] { return model.riptidePicture(instance); });
+                    if (juce::String(modules[type].prefix) == "paradox")
+                        slot->drawer->setParadoxSource([this, instance] { return model.paradoxPicture(instance); });
+                    if (juce::String(modules[type].prefix) == "moodring")
+                        slot->drawer->setMoodringSource([this, instance] { return model.moodringPicture(instance); });
                     if (juce::String(modules[type].prefix) == "cell")
                         slot->drawer->setCellSource([this, instance] { return model.cellPicture(instance); });
                     if (juce::String(modules[type].prefix) == "pigment")

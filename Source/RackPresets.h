@@ -84,7 +84,7 @@ struct CartridgeIds
     const char* active;
 };
 
-inline constexpr std::array<CartridgeIds, 23> cartridgeIds {{
+inline constexpr std::array<CartridgeIds, 25> cartridgeIds {{
     { "tape", "tape_active" }, { "tremolo", "tremolo_active" }, { "saturation", "saturation_active" },
     { "resampler", "resampler_active" }, { "chorus", "chorus_active" }, { "delay", "delay_active" },
     { "reverse", "reverse_active" }, { "reverb", "reverb_active" }, { "stretch", "stretch_active" },
@@ -93,7 +93,8 @@ inline constexpr std::array<CartridgeIds, 23> cartridgeIds {{
     { "pitch", "pitch_active" }, { "distortion", "distortion_active" },
     { "tonewheel", "tonewheel_active" }, { "slurry", "slurry_active" },
     { "compressor", "compressor_active" }, { "pigment", "pigment_active" },
-    { "cell", "cell_active" }, { "riptide", "riptide_active" } }};
+    { "cell", "cell_active" }, { "riptide", "riptide_active" },
+    { "paradox", "paradox_active" }, { "moodring", "moodring_active" } }};
 
 inline std::string cartridgeOf(const char* id)
 {
@@ -137,9 +138,9 @@ inline float impulseIndex(const char* name)
 
 // Settings for the cartridges no factory preset uses, so Generate can reach every effect in the rack. They are not
 // listed in the preset menu.
-inline const std::array<Preset, 26>& generatorExtras()
+inline const std::array<Preset, 30>& generatorExtras()
 {
-    static const std::array<Preset, 26> extras {{
+    static const std::array<Preset, 30> extras {{
         { "Stretch Swell", 2, {{ "stretch_active", 1 }, { "stretch_engine", 0 }, { "stretch_length", 2 },
             { "stretch_shape", 3 }, { "stretch_ratio", 3, 1 }, { "stretch_start", 0 }, { "stretch_land", 70, 15 },
             { "stretch_mix", 55, 10 }} },
@@ -211,7 +212,26 @@ inline const std::array<Preset, 26>& generatorExtras()
             { "riptide_mix", 70, 12 }} },
         { "Riptide Backwash", 4, {{ "riptide_active", 1 }, { "riptide_spread", 80, 10 }, { "riptide_tilt", 60, 20 },
             { "riptide_reverse", 45, 15 }, { "riptide_span", 100, 15 }, { "riptide_catch", 15 },
-            { "riptide_grip", 70, 15 }, { "riptide_mix", 55, 12 }} }
+            { "riptide_grip", 70, 15 }, { "riptide_mix", 55, 12 }} },
+        // Paradox. Hat Engine from the pitch document: a swung bar becomes the waveform of a bass at C2, with
+        // Carry holding the envelope through the gaps so the spectral groove can articulate between the hits.
+        { "Paradox Hat Engine", 1, {{ "paradox_active", 1 }, { "paradox_recast", 100 }, { "paradox_fold", 85, 10 },
+            { "paradox_pulse", 60, 15 }, { "paradox_weave", 40, 15 }, { "paradox_pitch", 0 },
+            { "paradox_root", 0 }, { "paradox_capture", 2 }, { "paradox_envelope", 1 },
+            { "paradox_mix", 100 }} },
+        // Inside Out: everything resynthesized, held, for resampling.
+        { "Paradox Inside Out", 3, {{ "paradox_active", 1 }, { "paradox_recast", 100 }, { "paradox_fold", 100 },
+            { "paradox_pulse", 90, 10 }, { "paradox_weave", 85, 10 }, { "paradox_pitch", 0 },
+            { "paradox_root", -12 }, { "paradox_capture", 3 }, { "paradox_envelope", 1 },
+            { "paradox_mix", 100 }} },
+        // Moodring. The whole point of the card in one preset: a major loop comes back minor.
+        { "Moodring Minor Key", 2, {{ "moodring_active", 1 }, { "moodring_flip", 100 }, { "moodring_mood", 0 },
+            { "moodring_key", 0 }, { "moodring_grip", 50, 10 }, { "moodring_body", 100 },
+            { "moodring_sift", 50 }, { "moodring_mix", 100 }} },
+        // Only the moved notes, with the drums and the room left behind: the eerie pad inside a loop.
+        { "Moodring Ghost Chord", 4, {{ "moodring_active", 1 }, { "moodring_flip", 100 }, { "moodring_mood", 6 },
+            { "moodring_key", 0 }, { "moodring_grip", 35, 10 }, { "moodring_body", 25, 15 },
+            { "moodring_sift", 100 }, { "moodring_mix", 100 }} }
     }};
     return extras;
 }

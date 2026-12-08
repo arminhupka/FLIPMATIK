@@ -54,7 +54,13 @@ inline constexpr std::array<const char*, modTargetCount> modulationKnobs {
     // Pigment's Follow, last in ModTarget and so last here.
     "pigment_track",
     // Prism's working band, last in ModTarget and so last here.
-    "spectral_low", "spectral_high" };
+    "spectral_low", "spectral_high",
+    // Paradox and Moodring, last in ModTarget and so last here. Their dots come after their knobs, together,
+    // because rack::dryDotTarget counts a late card's pair on from paradox_dry_dot.
+    "paradox_recast", "paradox_fold", "paradox_pulse", "paradox_weave", "paradox_mix", "paradox_root",
+    "paradox_tilt", "paradox_trim",
+    "moodring_flip", "moodring_grip", "moodring_body", "moodring_sift", "moodring_mix",
+    "paradox_dry_dot", "paradox_wet_dot", "moodring_dry_dot", "moodring_wet_dot" };
 
 
 // modulationKnobs is sized by modTargetCount, so a target appended to ModTarget without a name appended here

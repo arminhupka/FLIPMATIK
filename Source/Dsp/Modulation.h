@@ -77,19 +77,34 @@ enum ModTarget
     pigmentTrackTarget,
     // Prism's working band. Last, for the same reason.
     spectralLowTarget, spectralHighTarget,
+    // Paradox and Moodring. Appended like everything else; their knobs first, then their four dots together,
+    // because dryDotTarget() below finds a late card's pair by counting on from paradoxDryDotTarget.
+    paradoxRecastTarget, paradoxFoldTarget, paradoxPulseTarget, paradoxWeaveTarget, paradoxMixTarget,
+    paradoxRootTarget, paradoxTiltTarget, paradoxTrimTarget,
+    moodringFlipTarget, moodringGripTarget, moodringBodyTarget, moodringSiftTarget, moodringMixTarget,
+    paradoxDryDotTarget, paradoxWetDotTarget, moodringDryDotTarget, moodringWetDotTarget,
     modTargetCount
 };
 // A card's two dots, by module index. The pairs sit together at the end of ModTarget in Module order.
+// The twenty-three cards that existed when the dots were added hold one contiguous run of pairs. A card added
+// since then cannot join that run -- inserting a target anywhere but the end re-points every cable already
+// drawn -- so its pair is appended at the end instead and found by counting on from the first of them.
+inline constexpr size_t dottedInRun = 23;
 inline constexpr ModTarget dryDotTarget(size_t module)
 {
-    return static_cast<ModTarget>(static_cast<int>(tapeDryDotTarget) + 2 * static_cast<int>(module));
+    if (module < dottedInRun)
+        return static_cast<ModTarget>(static_cast<int>(tapeDryDotTarget) + 2 * static_cast<int>(module));
+    return static_cast<ModTarget>(static_cast<int>(paradoxDryDotTarget)
+                                  + 2 * static_cast<int>(module - dottedInRun));
 }
 inline constexpr ModTarget wetDotTarget(size_t module)
 {
-    return static_cast<ModTarget>(static_cast<int>(tapeDryDotTarget) + 2 * static_cast<int>(module) + 1);
+    return static_cast<ModTarget>(static_cast<int>(dryDotTarget(module)) + 1);
 }
 static_assert(static_cast<int>(riptideWetDotTarget) - static_cast<int>(tapeDryDotTarget) == 45,
               "The Dry and Wet dot targets must stay one contiguous pair per module, in Module order.");
+static_assert(static_cast<int>(moodringWetDotTarget) - static_cast<int>(paradoxDryDotTarget) == 3,
+              "The dot pairs of the cards added after the run must stay contiguous and in Module order.");
 
 using ModOffsets = std::array<float, modTargetCount>;
 // A cable drives one copy of an effect (the first, second, ... cartridge of its type in the rack), so offsets are kept per copy.
@@ -493,11 +508,14 @@ private:
                  "Riptide Spread", "Riptide Tilt", "Riptide Reverse", "Riptide Span", "Riptide Grip",
                  "Riptide Mix" };
         // The two dots on every card, Dry then Wet in Module order, named from the cards themselves so a card
-        // that is ever renamed cannot leave a stale name behind in this list.
-        for (const auto& effect : effectNames)
+        // that is ever renamed cannot leave a stale name behind in this list. Only the cards whose dots form the
+        // contiguous target run: a card added since then has its pair appended at the end of this list, with its
+        // targets appended at the end of the enum, so neither run can be extended without re-pointing cables a
+        // user has already patched.
+        for (size_t module = 0; module < dottedInRun; ++module)
         {
-            names.add(juce::String(effect.name) + " Dry");
-            names.add(juce::String(effect.name) + " Wet");
+            names.add(juce::String(effectNames[module].name) + " Dry");
+            names.add(juce::String(effectNames[module].name) + " Wet");
         }
         names.add("Pigment Excite");
         names.add("Pigment Texture");
@@ -505,6 +523,15 @@ private:
         names.add("Pigment Follow");
         names.add("Prism Low");
         names.add("Prism High");
+        for (const auto* knob : { "Recast", "Fold", "Pulse", "Weave", "Mix", "Root", "Tilt", "Trim" })
+            names.add(juce::String("Paradox ") + knob);
+        for (const auto* knob : { "Flip", "Grip", "Body", "Sift", "Mix" })
+            names.add(juce::String("Moodring ") + knob);
+        // The two late cards' dots, in the same order their targets are declared in.
+        names.add("Paradox Dry");
+        names.add("Paradox Wet");
+        names.add("Moodring Dry");
+        names.add("Moodring Wet");
         // One name per target, or a cable lands on the wrong knob. The editor's own test walks every target and
         // checks each name against the parameter it is meant to drive; this catches the count on the spot.
         jassert(names.size() == static_cast<int>(modTargetCount));

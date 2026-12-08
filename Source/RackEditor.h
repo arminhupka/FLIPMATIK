@@ -13,6 +13,8 @@
 #include "Pigment.h"
 #include "SonicCell.h"
 #include "Riptide.h"
+#include "Paradox.h"
+#include "Moodring.h"
 
 #include "licensing/LicenseManager.h"
 
@@ -21,7 +23,7 @@
 
 namespace rack
 {
-inline constexpr size_t editorModuleCount = 23;
+inline constexpr size_t editorModuleCount = 25;
 // The patch buses that run alongside the rack's main signal path; see
 // docs/superpowers/specs/2026-12-07-patch-bus-routing-design.md.
 inline constexpr int busCount = 2;
@@ -88,6 +90,12 @@ public:
 
     // Where each band's read head has drifted to on a Riptide card, for its screen.
     virtual RiptidePicture riptidePicture(int instance) const = 0;
+
+    // The three captured envelopes and the spectral profile on a Paradox card, for its screen.
+    virtual ParadoxPicture paradoxPicture(int instance) const = 0;
+
+    // Which pitch classes are sounding on a Moodring card and where each is being sent, for its screen.
+    virtual MoodringPicture moodringPicture(int instance) const = 0;
 
     // The photograph Pigment has been given, reduced to the numbers that drive the sound. One picture is shared by
     // every copy of the card, and it is the DNA rather than the file that the session saves.

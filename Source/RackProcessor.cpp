@@ -24,6 +24,8 @@
 #include "Clutch.h"
 #include "SonicCell.h"
 #include "Riptide.h"
+#include "Paradox.h"
+#include "Moodring.h"
 #include "EffectNames.h"
 #include "Slurry.h"
 #include "TapeTransport.h"
@@ -121,6 +123,15 @@ enum Parameter
     pigmentTrack,
     // The band Prism works in. Appended after it, like everything else.
     spectralLow, spectralHigh,
+    // Paradox. Appended after everything, so no parameter index a host has already learned moves. Its two dots
+    // are in this block with it rather than in the contiguous run the first twenty-three cards' dots form, for
+    // the same reason: that run cannot be extended without shifting everything registered after it.
+    paradoxActive, paradoxRecast, paradoxFold, paradoxPulse, paradoxWeave, paradoxMix, paradoxPitch, paradoxRoot,
+    paradoxCapture, paradoxEnvelope, paradoxScan, paradoxHold, paradoxTilt, paradoxTrim, paradoxTap, paradoxFeed,
+    paradoxDryDot, paradoxWetDot,
+    // Moodring, appended after Paradox for the same reason.
+    moodringActive, moodringFlip, moodringGrip, moodringBody, moodringSift, moodringMix, moodringMood,
+    moodringKey, moodringVoices, moodringTap, moodringFeed, moodringDryDot, moodringWetDot,
     parameterCount
 };
 
@@ -203,7 +214,13 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "cell_transport",
     "bus_a_pan", "bus_b_pan",
     "pigment_track",
-    "spectral_low", "spectral_high"
+    "spectral_low", "spectral_high",
+    "paradox_active", "paradox_recast", "paradox_fold", "paradox_pulse", "paradox_weave", "paradox_mix",
+    "paradox_pitch", "paradox_root", "paradox_capture", "paradox_envelope", "paradox_scan", "paradox_hold",
+    "paradox_tilt", "paradox_trim", "paradox_tap", "paradox_feed", "paradox_dry_dot", "paradox_wet_dot",
+    "moodring_active", "moodring_flip", "moodring_grip", "moodring_body", "moodring_sift", "moodring_mix",
+    "moodring_mood", "moodring_key", "moodring_voices", "moodring_tap", "moodring_feed", "moodring_dry_dot",
+    "moodring_wet_dot"
 };
 
 enum Module
@@ -211,7 +228,7 @@ enum Module
     tapeModule, tremoloModule, saturationModule, resamplerModule, chorusModule, delayModule,
     reverseModule, reverbModule, stretchModule, vhsModule, grainModule, spectralModule, convolutionModule, resonatorModule,
     vocoderModule, pitchModule, destructorModule, tonewheelModule, slurryModule, compressorModule, pigmentModule,
-    cellModule, riptideModule, moduleCount
+    cellModule, riptideModule, paradoxModule, moodringModule, moduleCount
 };
 using ChainOrder = std::array<Module, moduleCount>;
 // The chain as it runs. A custom rack holds at most cartridgeSlots cards, but a preset's fixed rack runs every effect
@@ -222,7 +239,7 @@ constexpr std::array cartridgePrefixes { "tape_", "tremolo_", "saturation_", "re
                                          "delay_", "reverse_", "reverb_", "stretch_", "vhs_", "grain_", "spectral_",
                                          "convolution_", "resonator_", "vocoder_", "pitch_", "distortion_",
                                          "tonewheel_", "slurry_", "compressor_", "pigment_", "cell_",
-                                         "riptide_" };
+                                         "riptide_", "paradox_", "moodring_" };
 // The modules that existed when the patch buses were added. Their Tap and Feed were registered in one loop; a
 // module appended after them registers its own pair in its own block, so no earlier parameter ever moves.
 constexpr size_t patchedModules = compressorModule + 1;
@@ -231,12 +248,12 @@ constexpr std::array<Parameter, moduleCount> tapParameters {
     tapeTap, tremoloTap, saturationTap, resamplerTap, chorusTap, delayTap,
     reverseTap, reverbTap, stretchTap, vhsTap, grainTap, spectralTap,
     convolutionTap, resonatorTap, vocoderTap, pitchTap, distortionTap, tonewheelTap,
-    slurryTap, compressorTap, pigmentTap, cellTap, riptideTap };
+    slurryTap, compressorTap, pigmentTap, cellTap, riptideTap, paradoxTap, moodringTap };
 constexpr std::array<Parameter, moduleCount> feedParameters {
     tapeFeed, tremoloFeed, saturationFeed, resamplerFeed, chorusFeed, delayFeed,
     reverseFeed, reverbFeed, stretchFeed, vhsFeed, grainFeed, spectralFeed,
     convolutionFeed, resonatorFeed, vocoderFeed, pitchFeed, distortionFeed, tonewheelFeed,
-    slurryFeed, compressorFeed, pigmentFeed, cellFeed, riptideFeed };
+    slurryFeed, compressorFeed, pigmentFeed, cellFeed, riptideFeed, paradoxFeed, moodringFeed };
 
 // The dry and wet level of each module, in Module order, so the chain can read them by index.
 constexpr std::array<Parameter, moduleCount> dryParameters {
@@ -245,14 +262,14 @@ constexpr std::array<Parameter, moduleCount> dryParameters {
     stretchDryDot, vhsDryDot, grainDryDot, spectralDryDot,
     convolutionDryDot, resonatorDryDot, vocoderDryDot, pitchDryDot,
     distortionDryDot, tonewheelDryDot, slurryDryDot, compressorDryDot,
-    pigmentDryDot, cellDryDot, riptideDryDot };
+    pigmentDryDot, cellDryDot, riptideDryDot, paradoxDryDot, moodringDryDot };
 constexpr std::array<Parameter, moduleCount> wetParameters {
     tapeWetDot, tremoloWetDot, saturationWetDot, resamplerWetDot,
     chorusWetDot, delayWetDot, reverseWetDot, reverbWetDot,
     stretchWetDot, vhsWetDot, grainWetDot, spectralWetDot,
     convolutionWetDot, resonatorWetDot, vocoderWetDot, pitchWetDot,
     distortionWetDot, tonewheelWetDot, slurryWetDot, compressorWetDot,
-    pigmentWetDot, cellWetDot, riptideWetDot };
+    pigmentWetDot, cellWetDot, riptideWetDot, paradoxWetDot, moodringWetDot };
 
 // Each card's own Mix, in Module order, so the rack can recover what the card actually added rather than
 // guessing at it. `parameterCount` means the card has no Mix of its own: its output IS its effect, with no
@@ -263,14 +280,14 @@ constexpr std::array<Parameter, moduleCount> mixParameters {
     stretchMix, vhsMix, grainMix, spectralMix,
     convolutionMix, resonatorMix, vocoderMix, pitchMix,
     distortionMix, parameterCount, slurryMix, compressorMix,
-    pigmentMix, cellMix, riptideMix };
+    pigmentMix, cellMix, riptideMix, paradoxMix, moodringMix };
 
 constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationActive, resamplerActive,
                                         chorusActive, delayActive, reverseActive, reverbActive, stretchActive,
                                         vhsActive, grainActive, spectralActive, convolutionActive,
                                         resonatorActive, vocoderActive, pitchActive, distortionActive,
                                         tonewheelActive, slurryActive, compressorActive, pigmentActive,
-                                        cellActive, riptideActive };
+                                        cellActive, riptideActive, paradoxActive, moodringActive };
 // Sessions saved before version 11 packed a custom rack of up to 12 cards into one 64-bit word: 5 bits per slot
 // (instance + 2; 0 ends the list, 1 is an empty slot), with the top bit marking the rack as custom.
 constexpr uint64_t legacyCustomRack = uint64_t{1} << 63;
@@ -420,6 +437,8 @@ struct EffectBank
     rack::Pigment pigmentEffect;
     rack::SonicCell cellEffect;
     rack::Riptide riptideEffect;
+    rack::Paradox paradoxEffect;
+    rack::Moodring moodringEffect;
     rack::AnalogMotion analogMotion;
     std::array<juce::SmoothedValue<float>, moduleCount> moduleWet;
     // A cartridge just put into the rack swells in from silence while its card drops out of the dock, instead of
@@ -864,7 +883,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     // levels on either side of that decision, so a modulator can duck the untreated sound while the treated one
     // holds, or pump only the treated one, which Mix alone cannot do from one knob.
     // See docs/superpowers/specs/2026-12-07-dry-wet-dots-design.md.
-    for (size_t i = 0; i < moduleCount; ++i)
+    // Only the cards that existed when the dots were added. A card added since then registers its own pair in
+    // its own block at the end, like every other late arrival, because extending this loop would shift every
+    // parameter registered after it and re-point whatever a host has already automated.
+    for (size_t i = 0; i < rack::dottedInRun; ++i)
     {
         const juce::String effect(rack::effectNames[i].name);
         const auto dryName = effect + " Dry", wetName = effect + " Wet";
@@ -893,6 +915,44 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(pigmentTrack, "Pigment Follow", "%", 0, 100, .1f, 100);
     // Prism's working band. Wide open by default, which is the card as it was: a session saved before these
     // existed has them at their own defaults and is untouched.
+    // Paradox. See Source/Dsp/Paradox.h, and the pitch it was built from: a bar's rhythm becomes the waveform
+    // of a new instrument and the same bar's tone becomes the groove that articulates it. Recast at 0 is the
+    // card's input exactly, which is also where it sits until it has learned a phrase.
+    toggle(paradoxActive, "Paradox Active", false);
+    number(paradoxRecast, "Paradox Recast", "%", 0, 100, .1f, 100);
+    number(paradoxFold, "Paradox Fold", "%", 0, 100, .1f, 70);
+    number(paradoxPulse, "Paradox Pulse", "%", 0, 100, .1f, 50);
+    number(paradoxWeave, "Paradox Weave", "%", 0, 100, .1f, 35);
+    number(paradoxMix, "Paradox Mix", "%", 0, 100, .1f, 100);
+    choice(paradoxPitch, "Paradox Pitch", rack::Paradox::pitchNames(), 0);
+    number(paradoxRoot, "Paradox Root", "st", -24, 24, 1, 0);
+    choice(paradoxCapture, "Paradox Capture", rack::Paradox::captureNames(), 2);
+    choice(paradoxEnvelope, "Paradox Envelope", rack::Paradox::envelopeNames(), 0);
+    choice(paradoxScan, "Paradox Scan", rack::Paradox::scanNames(), 0);
+    toggle(paradoxHold, "Paradox Hold", false);
+    number(paradoxTilt, "Paradox Tilt", "%", -100, 100, .1f, 0);
+    number(paradoxTrim, "Paradox Trim", "%", 0, 200, .1f, 100);
+    choice(paradoxTap, "Paradox Tap", { "Off", "A", "B" }, 0);
+    choice(paradoxFeed, "Paradox Feed", { "Main", "A", "B" }, 0);
+    number(paradoxDryDot, "Paradox Dry", "%", 0, 100, .1f, 100);
+    number(paradoxWetDot, "Paradox Wet", "%", 0, 100, .1f, 100);
+
+    // Moodring. See Source/Dsp/Moodring.h. Flip at 0 is the card's input exactly; Key Auto reads the root from
+    // the material itself. Mood is what the card is for: the chord changes quality and nothing else moves.
+    toggle(moodringActive, "Moodring Active", false);
+    number(moodringFlip, "Moodring Flip", "%", 0, 100, .1f, 100);
+    number(moodringGrip, "Moodring Grip", "%", 0, 100, .1f, 50);
+    number(moodringBody, "Moodring Body", "%", 0, 100, .1f, 100);
+    number(moodringSift, "Moodring Sift", "%", 0, 100, .1f, 50);
+    number(moodringMix, "Moodring Mix", "%", 0, 100, .1f, 100);
+    choice(moodringMood, "Moodring Mood", rack::Moodring::moodNames(), 0);
+    choice(moodringKey, "Moodring Key", rack::Moodring::keyNames(), 0);
+    number(moodringVoices, "Moodring Voices", "", 1, rack::moodVoices, 1, 6);
+    choice(moodringTap, "Moodring Tap", { "Off", "A", "B" }, 0);
+    choice(moodringFeed, "Moodring Feed", { "Main", "A", "B" }, 0);
+    number(moodringDryDot, "Moodring Dry", "%", 0, 100, .1f, 100);
+    number(moodringWetDot, "Moodring Wet", "%", 0, 100, .1f, 100);
+
     number(spectralLow, "Prism Low", "Hz", 20, 2000, 1, 20, 300);
     number(spectralHigh, "Prism High", "Hz", 500, 20000, 1, 20000, 2000);
     // A bus carries the wet of every card that taps it, so where it lands in the stereo field is a mix decision
@@ -984,6 +1044,8 @@ public:
             bank.pigmentEffect.prepare(sampleRate, pigmentControls(routed, layer));
             bank.cellEffect.prepare(sampleRate, cellControls(routed, layer));
             bank.riptideEffect.prepare(sampleRate, riptideControls(routed, layer));
+            bank.paradoxEffect.prepare(sampleRate, paradoxControls(routed, layer));
+            bank.moodringEffect.prepare(sampleRate, moodringControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 rack::initialise(bank.moduleWet[i], sampleRate, value(enabledParameters[i], layer), powerSeconds);
@@ -995,13 +1057,14 @@ public:
                 bank.alignedDry[i].prepare(0);
             }
         }
-        // Only the four cards that answer late need a line, and each one only as long as it is late by.
+        // Only the cards that answer late need a line, and each one only as long as it is late by.
         for (auto& bank : banks)
         {
             bank.alignedDry[spectralModule].prepare(banks[0].spectralEffect.latencySamples());
             bank.alignedDry[convolutionModule].prepare(banks[0].convolutionEffect.latencySamples());
             bank.alignedDry[pitchModule].prepare(banks[0].pitchEffect.latencySamples());
             bank.alignedDry[cellModule].prepare(banks[0].cellEffect.latencySamples());
+            bank.alignedDry[moodringModule].prepare(banks[0].moodringEffect.latencySamples());
         }
         rack::initialise(mix, sampleRate, percent(globalMix));
         for (size_t b = 0; b < rack::busCount; ++b)
@@ -1020,7 +1083,8 @@ public:
         // The dry path of Global Mix waits as long as the Spectral and Convolution cards in the chain do. Their latency is fixed,
         // so it is known here; a card present when playback starts is accounted for at once.
         const auto latency = banks[0].spectralEffect.latencySamples() + banks[0].convolutionEffect.latencySamples()
-                           + banks[0].pitchEffect.latencySamples() + banks[0].cellEffect.latencySamples();
+                           + banks[0].pitchEffect.latencySamples() + banks[0].cellEffect.latencySamples()
+                           + banks[0].moodringEffect.latencySamples();
         size_t ringSize = 1;
         while (ringSize < static_cast<size_t>(4 * latency + 8))
             ringSize <<= 1;
@@ -1125,6 +1189,8 @@ public:
             bank.pigmentEffect.beginBlock(pigmentControls(routed, layer), pigmentExchange, playHead);
             bank.cellEffect.beginBlock(cellControls(routed, layer), playHead);
             bank.riptideEffect.beginBlock(riptideControls(routed, layer), playHead);
+            bank.paradoxEffect.beginBlock(paradoxControls(routed, layer), playHead);
+            bank.moodringEffect.beginBlock(moodringControls(routed, layer), playHead);
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 bank.moduleWet[i].setTargetValue(value(enabledParameters[i], layer));
@@ -1335,7 +1401,7 @@ public:
     void getStateInformation(juce::MemoryBlock& output) override
     {
         auto updated = state.copyState();
-        updated.setProperty("stateVersion", 23, nullptr);
+        updated.setProperty("stateVersion", 24, nullptr);
         if (const auto [order, custom] = layout.load(); custom)
             updated.setProperty("cartridges", cartridgeList(order), nullptr);
         updated.setProperty("shapeCurve", shapeCurve(0).toText(), nullptr);
@@ -1414,7 +1480,7 @@ private:
         {
             const auto restored = juce::ValueTree::fromXml(*xml);
             const auto version = static_cast<int>(restored.getProperty("stateVersion", 1));
-            if (version < 1 || version > 23)
+            if (version < 1 || version > 24)
                 return false;
 
             rackGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -1471,13 +1537,14 @@ private:
                     order = parseCartridges(restored.getProperty("cartridges").toString());
                 // Racks saved before the Pitch cartridge numbered second copies from 15, before Destructor from 16,
                 // before Tonewheel and Slurry from 17, before Clutch from 19, before Pigment from 20 and before
-                // SONIC CELL from 21 and before Riptide from 22; they now start at moduleCount.
-                if (version <= 18)
+                // SONIC CELL from 21, before Riptide from 22, and before Paradox and Moodring from 23; they now
+                // start at moduleCount.
+                if (version <= 23)
                 {
                     const auto previous = version == 11 ? pitchModule : version == 12 ? destructorModule
                                         : version == 13 ? tonewheelModule : version <= 15 ? compressorModule
                                         : version == 16 ? pigmentModule : version == 17 ? cellModule
-                                        : riptideModule;
+                                        : version == 18 ? riptideModule : paradoxModule;
                     for (auto& item : order)
                         if (item >= previous)
                             item += moduleCount - previous;
@@ -1636,7 +1703,24 @@ private:
     int updateLatentPresence(bool immediately = false)
     {
         return updateSpectralPresence(immediately) + updateConvolutionPresence(immediately)
-             + updatePitchPresence(immediately) + updateCellPresence(immediately);
+             + updatePitchPresence(immediately) + updateCellPresence(immediately)
+             + updateMoodringPresence(immediately);
+    }
+
+    int updateMoodringPresence(bool immediately = false)
+    {
+        const auto custom = layout.isCustom();
+        auto count = 0;
+        for (int layer = 0; layer < rack::cartridgeCopies; ++layer)
+        {
+            const auto instance = layer * moduleCount + moodringModule;
+            const auto inOrder = std::find(activeOrder.begin(), activeOrder.end(), instance) != activeOrder.end();
+            const auto present = inOrder && (custom || value(moodringActive, layer) > .5f
+                                             || banks[layer].moduleWet[moodringModule].getCurrentValue() > .001f);
+            banks[layer].moodringEffect.setPresent(present, immediately);
+            count += present ? 1 : 0;
+        }
+        return count * banks[0].moodringEffect.latencySamples();
     }
 
     int updateCellPresence(bool immediately = false)
@@ -1864,6 +1948,16 @@ private:
         return banks[instance / moduleCount].riptideEffect.picture();
     }
 
+    rack::ParadoxPicture paradoxPicture(int instance) const override
+    {
+        return banks[instance / moduleCount].paradoxEffect.picture();
+    }
+
+    rack::MoodringPicture moodringPicture(int instance) const override
+    {
+        return banks[instance / moduleCount].moodringEffect.picture();
+    }
+
     rack::SonicCellPicture cellPicture(int instance) const override
     {
         return banks[instance / moduleCount].cellEffect.picture();
@@ -2069,6 +2163,8 @@ private:
                 case pigmentModule: bank.pigmentEffect.process(frame, channelCount, wet); break;
                 case cellModule: bank.cellEffect.process(frame, channelCount, wet); break;
                 case riptideModule: bank.riptideEffect.process(frame, channelCount, wet); break;
+                case paradoxModule: bank.paradoxEffect.process(frame, channelCount, wet); break;
+                case moodringModule: bank.moodringEffect.process(frame, channelCount, wet); break;
                 case moduleCount: jassertfalse; break;
             }
             // The card's dry and its wet, told apart properly.
@@ -2192,6 +2288,8 @@ private:
         bank.pigmentEffect.setTargets(pigmentControls(routed, layer));
         bank.cellEffect.setTargets(cellControls(routed, layer));
         bank.riptideEffect.setTargets(riptideControls(routed, layer));
+        bank.paradoxEffect.setTargets(paradoxControls(routed, layer));
+        bank.moodringEffect.setTargets(moodringControls(routed, layer));
     }
     float globalPitchAmount() const { return value(globalPitch) + .01f * value(globalDetune); }
 
@@ -2204,7 +2302,12 @@ private:
 
     ChainOrder readOrder() const
     {
+        // Every slot starts holding its own card, so a card added to the rack runs in its own place even if the
+        // explicit lines below are not extended for it. Zero-initialising instead left the new slots holding a
+        // second and third copy of Tape, which put Tape in the chain three times and in the rack three times.
         ChainOrder result {};
+        for (size_t slot = 0; slot < result.size(); ++slot)
+            result[slot] = static_cast<Module>(slot);
         const auto& initial = legacyOrders[static_cast<size_t>(juce::jlimit(0, 5, option(effectOrder)))];
         std::copy(initial.begin(), initial.end(), result.begin());
         const auto insert = [&result](Module module, int size, int position)
@@ -2235,6 +2338,8 @@ private:
         result[pigmentModule] = pigmentModule;
         result[cellModule] = cellModule;
         result[riptideModule] = riptideModule;
+        result[paradoxModule] = paradoxModule;
+        result[moodringModule] = moodringModule;
         return result;
     }
 
@@ -2459,6 +2564,39 @@ private:
         c.ghostDivision = juce::jlimit(0, 25, option(compressorGhostDivision, layer));
         c.drive = route(percent(compressorDrive, layer), m, rack::compressorDriveTarget, 0, 1);
         c.mix = route(percent(compressorMix, layer), m, rack::compressorMixTarget, 0, 1);
+        return c;
+    }
+
+    rack::ParadoxControls paradoxControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::ParadoxControls c;
+        c.recast = route(percent(paradoxRecast, layer), m, rack::paradoxRecastTarget, 0, 1);
+        c.fold = route(percent(paradoxFold, layer), m, rack::paradoxFoldTarget, 0, 1);
+        c.pulse = route(percent(paradoxPulse, layer), m, rack::paradoxPulseTarget, 0, 1);
+        c.weave = route(percent(paradoxWeave, layer), m, rack::paradoxWeaveTarget, 0, 1);
+        c.mix = route(percent(paradoxMix, layer), m, rack::paradoxMixTarget, 0, 1);
+        c.pitchMode = juce::jlimit(0, rack::Paradox::pitchNames().size() - 1, option(paradoxPitch, layer));
+        c.rootSemitones = route(value(paradoxRoot, layer), m, rack::paradoxRootTarget, -24, 24);
+        c.capture = juce::jlimit(0, rack::Paradox::captureNames().size() - 1, option(paradoxCapture, layer));
+        c.envelopeMode = juce::jlimit(0, rack::Paradox::envelopeNames().size() - 1, option(paradoxEnvelope, layer));
+        c.scan = juce::jlimit(0, rack::Paradox::scanNames().size() - 1, option(paradoxScan, layer));
+        c.hold = value(paradoxHold, layer) > .5f;
+        c.tilt = route(value(paradoxTilt, layer) * .01f, m, rack::paradoxTiltTarget, -1, 1);
+        c.trim = route(percent(paradoxTrim, layer) * 2.0f, m, rack::paradoxTrimTarget, 0, 2);
+        return c;
+    }
+
+    rack::MoodringControls moodringControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::MoodringControls c;
+        c.flip = route(percent(moodringFlip, layer), m, rack::moodringFlipTarget, 0, 1);
+        c.grip = route(percent(moodringGrip, layer), m, rack::moodringGripTarget, 0, 1);
+        c.body = route(percent(moodringBody, layer), m, rack::moodringBodyTarget, 0, 1);
+        c.sift = route(percent(moodringSift, layer), m, rack::moodringSiftTarget, 0, 1);
+        c.mix = route(percent(moodringMix, layer), m, rack::moodringMixTarget, 0, 1);
+        c.mood = juce::jlimit(0, rack::Moodring::moodNames().size() - 1, option(moodringMood, layer));
+        c.key = juce::jlimit(0, rack::Moodring::keyNames().size() - 1, option(moodringKey, layer));
+        c.voices = juce::jlimit(1, rack::moodVoices, static_cast<int>(std::lround(value(moodringVoices, layer))));
         return c;
     }
 

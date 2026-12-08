@@ -460,7 +460,7 @@ void v7SessionLoads()
     processor->getStateInformation(saved);
     auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
     check(xml != nullptr, "The saved state should be XML");
-    check(xml->getIntAttribute("stateVersion") == 23, "New sessions should be saved as state version 23");
+    check(xml->getIntAttribute("stateVersion") == 24, "New sessions should be saved as state version 24");
 
     // A version 7 rack: tape, grain, then a second copy of tape (numbered from 11 then, from 20 now).
     constexpr uint64_t customRack = uint64_t { 1 } << 63;
@@ -475,10 +475,10 @@ void v7SessionLoads()
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     check(restored != nullptr, "The restored state should be XML");
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,10,23", "A version 7 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,10,25", "A version 7 rack lost its cartridge numbering: " + order.toStdString());
 }
 
-// Version 11 racks (saved before the Pitch cartridge) numbered second copies from 15; they now start at 23.
+// Version 11 racks (saved before the Pitch cartridge) numbered second copies from 15; they now start at 25.
 void v11SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -494,10 +494,10 @@ void v11SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,11,23,34", "A version 11 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,11,25,36", "A version 11 rack lost its cartridge numbering: " + order.toStdString());
 }
 
-// Version 12 racks (saved before the Destructor cartridge) numbered second copies from 16; they now start at 23.
+// Version 12 racks (saved before the Destructor cartridge) numbered second copies from 16; they now start at 25.
 void v12SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -513,10 +513,10 @@ void v12SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,15,23,34", "A version 12 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,15,25,36", "A version 12 rack lost its cartridge numbering: " + order.toStdString());
 }
 
-// Version 13 racks (saved before the Tonewheel and Slurry cartridges) numbered second copies from 17; they now start at 23.
+// Version 13 racks (saved before the Tonewheel and Slurry cartridges) numbered second copies from 17; they now start at 25.
 void v13SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -532,7 +532,7 @@ void v13SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,16,23,34", "A version 13 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,16,25,36", "A version 13 rack lost its cartridge numbering: " + order.toStdString());
 }
 
 
@@ -2779,7 +2779,7 @@ void clutchParametersExist(juce::AudioProcessor& processor)
               std::string("The Clutch's ") + id + " does not default to neutral");
 }
 
-// Version 14 and 15 racks (saved before the Clutch cartridge) numbered second copies from 19; they now start at 23.
+// Version 14 and 15 racks (saved before the Clutch cartridge) numbered second copies from 19; they now start at 25.
 void v15SessionLoads()
 {
     for (const auto version : { 14, 15 })
@@ -2798,12 +2798,12 @@ void v15SessionLoads()
         processor->getStateInformation(again);
         const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
         const auto order = restored->getStringAttribute("cartridges");
-        check(order == "0,18,23,41", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
+        check(order == "0,18,25,43", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
                                          + order.toStdString());
     }
 }
 
-// Version 16 racks (saved before the Pigment cartridge) numbered second copies from 20; they now start at 23.
+// Version 16 racks (saved before the Pigment cartridge) numbered second copies from 20; they now start at 25.
 void v16SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -2820,10 +2820,10 @@ void v16SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,19,23,42", "A version 16 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,19,25,44", "A version 16 rack lost its cartridge numbering: " + order.toStdString());
 }
 
-// Version 17 racks (saved before SONIC CELL) numbered second copies from 21; they now start at 23.
+// Version 17 racks (saved before SONIC CELL) numbered second copies from 21; they now start at 25.
 void v17SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -2840,10 +2840,10 @@ void v17SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,20,23,43", "A version 17 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,20,25,45", "A version 17 rack lost its cartridge numbering: " + order.toStdString());
 }
 
-// Version 18 racks (saved before Riptide) numbered second copies from 22; they now start at 23.
+// Version 18 racks (saved before Riptide) numbered second copies from 22; they now start at 25.
 void v18SessionLoads()
 {
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -2860,11 +2860,37 @@ void v18SessionLoads()
     processor->getStateInformation(again);
     const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
     const auto order = restored->getStringAttribute("cartridges");
-    check(order == "0,21,23,44", "A version 18 rack lost its cartridge numbering: " + order.toStdString());
+    check(order == "0,21,25,46", "A version 18 rack lost its cartridge numbering: " + order.toStdString());
+}
+
+// Versions 19 to 23 (saved before Paradox and Moodring) numbered second copies from 23; they now start at 25. All
+// five versions share one migration because no card was inserted between them -- only Paradox and Moodring were
+// appended, and an appended card moves nothing already numbered.
+void v23SessionLoads()
+{
+    for (const auto version : { 19, 20, 21, 22, 23 })
+    {
+        std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        juce::MemoryBlock saved;
+        processor->getStateInformation(saved);
+        auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
+        xml->setAttribute("stateVersion", version);
+        // Tape, Riptide (22), the second copy of Tape (23 then) and the second copy of Riptide (45 then).
+        xml->setAttribute("cartridges", "0,22,23,45");
+        juce::MemoryBlock old;
+        juce::AudioProcessor::copyXmlToBinary(*xml, old);
+        processor->setStateInformation(old.getData(), static_cast<int>(old.getSize()));
+        juce::MemoryBlock again;
+        processor->getStateInformation(again);
+        const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
+        const auto order = restored->getStringAttribute("cartridges");
+        check(order == "0,22,25,47", "A version " + std::to_string(version)
+                                         + " rack lost its cartridge numbering: " + order.toStdString());
+    }
 }
 
 // Version 8 and 9 racks (saved before the Convolution card, and before Resonator and Vocoder) numbered second copies
-// from 12 and 13; they now start at 23.
+// from 12 and 13; they now start at 25.
 void v8SessionLoads()
 {
     for (const auto [version, copy] : { std::pair { 8, 12u }, std::pair { 9, 13u } })
@@ -2884,7 +2910,7 @@ void v8SessionLoads()
         processor->getStateInformation(again);
         const auto restored = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
         const auto order = restored->getStringAttribute("cartridges");
-        check(order == "0,11,23", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
+        check(order == "0,11,25", "A version " + std::to_string(version) + " rack lost its cartridge numbering: "
                                       + order.toStdString());
     }
 }
@@ -3186,6 +3212,7 @@ int main(int argc, char** argv)
         v16SessionLoads();
         v17SessionLoads();
         v18SessionLoads();
+        v23SessionLoads();
         thirtyCardRack();
         shapeCurveSaved();
         factoryPresetsLoad();

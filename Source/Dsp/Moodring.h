@@ -191,7 +191,11 @@ public:
         const auto bodying = body.getNextValue();
         const auto sifting = sift.getNextValue();
         const auto blend = mix.getNextValue() * juce::jlimit(0.0f, 1.0f, wet);
-        presentValue.getNextValue();
+        // While the card is out of the signal path it must add no latency at all, exactly as Prism and Postcard
+        // do: the host is told the card's latency only while it is present, so a card that kept delaying after
+        // being taken out would push the whole rack a window late against a compensation that had gone.
+        const auto presence = presentValue.getNextValue();
+        const std::array<float, 2> live { samples[0], samples[1] };
 
         for (int c = 0; c < count; ++c)
             channels[static_cast<size_t>(c)].ring[static_cast<size_t>(written & ringMask)] = samples[static_cast<size_t>(c)];
@@ -221,8 +225,9 @@ public:
                 processed = channel.out[slot];
                 channel.out[slot] = 0.0f;
             }
-            const auto result = delayed + (processed - delayed) * blend;
-            samples[cs] = std::isfinite(result) ? result : delayed;
+            auto result = delayed + (processed - delayed) * blend;
+            result = std::lerp(live[cs], result, presence);
+            samples[cs] = std::isfinite(result) ? result : live[cs];
         }
 
         if (--publishIn <= 0)
