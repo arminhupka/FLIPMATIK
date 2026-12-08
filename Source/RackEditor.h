@@ -15,6 +15,8 @@
 #include "Riptide.h"
 #include "Paradox.h"
 #include "Moodring.h"
+#include "TimeDebt.h"
+#include "Ricochet.h"
 
 #include "licensing/LicenseManager.h"
 
@@ -23,7 +25,7 @@
 
 namespace rack
 {
-inline constexpr size_t editorModuleCount = 25;
+inline constexpr size_t editorModuleCount = 27;
 // The patch buses that run alongside the rack's main signal path; see
 // docs/superpowers/specs/2026-12-07-patch-bus-routing-design.md.
 inline constexpr int busCount = 2;
@@ -96,6 +98,10 @@ public:
 
     // Which pitch classes are sounding on a Moodring card and where each is being sent, for its screen.
     virtual MoodringPicture moodringPicture(int instance) const = 0;
+    // TIME DEBT's real schedule: the source-position curve, the debt under it, and where playback has reached.
+    virtual TimeDebtPicture timeDebtPicture(int instance) const = 0;
+    // RICOCHET's particles, where they are on the line and which stored event each one is playing.
+    virtual RicochetPicture ricochetPicture(int instance) const = 0;
 
     // The photograph Pigment has been given, reduced to the numbers that drive the sound. One picture is shared by
     // every copy of the card, and it is the DNA rather than the file that the session saves.

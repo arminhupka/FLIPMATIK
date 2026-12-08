@@ -34,20 +34,27 @@ struct Theme
 };
 
 // Panel colours follow the original hand-painted finishes.
-constexpr std::array<juce::uint32, 25> faceColours {
+constexpr std::array<juce::uint32, 27> faceColours {
     0xffc8b38c, 0xff8a3a2c, 0xff9c7040, 0xff44515b, 0xffc2581c, 0xff4e3444, 0xff5a613d, 0xff3c5a5f, 0xff2d2b52,
     0xff2b2e33, 0xff1f4a3b, 0xff2b2a5c, 0xff5b2e1c, 0xffd8c8a2, 0xff1f3d4a, 0xff4b1d3f, 0xff1b1b1f, 0xff4a2f1e, 0xff26361a,
     0xff53121f, 0xff14161c, 0xffa81c14, 0xff7fae9f,
-    0xffb9c43a, 0xff5b2a6e };
-constexpr std::array<juce::uint32, 25> inspectorColours {
+    0xffb9c43a, 0xff5b2a6e,
+    0xff1a2742, 0xff2f7f99 };
+constexpr std::array<juce::uint32, 27> inspectorColours {
     0xff4c443f, 0xff4d393a, 0xff4a3c31, 0xff384044, 0xff4f3e30, 0xff403742, 0xff3e4238, 0xff2f4044, 0xff2c2a42,
     0xff2a2d31, 0xff233a32, 0xff29284a, 0xff3e2a22, 0xff4a4237, 0xff22343c, 0xff3a2233, 0xff2a2224, 0xff33221a, 0xff1d2a14,
     0xff3a2026, 0xff1f2230, 0xff472220, 0xff3c4f48,
-    0xff3f4420, 0xff3a2642 };
+    0xff3f4420, 0xff3a2642,
+    0xff252a3a, 0xff28434c };
 // Paradox's acid oscilloscope yellow over its own ink, and Moodring's plum and the glow it turns to.
 const Colour paradoxAcid { 0xffe4f05c };
 const Colour paradoxInk { 0xff23280f };
 const Colour moodPlum { 0xff3c1550 };
+// TIME DEBT's ledger brass over its midnight ink, and RICOCHET's spark over its own deep teal.
+const Colour debtBrass { 0xffe3a63a };
+const Colour debtInk { 0xff0d1322 };
+const Colour ricochetSpark { 0xffff8a3c };
+const Colour ricochetDeep { 0xff0b2a32 };
 const Colour moodGlow { 0xffeab6ff };
 
 // The VHS sleeve's rainbow, red through blue.
@@ -106,8 +113,13 @@ bool hasHeader(size_t effect)
 {
     return effect == 0 || effect == 4 || effect == 5 || effect == 7 || effect == 8 || effect == 9 || effect == 10 || effect == 11
         || effect == 12 || effect == 13 || effect == 14 || effect == 15 || effect == 16 || effect == 18
-        || effect == 19 || effect == 20 || effect == 21 || effect == 22 || effect == 23 || effect == 24;
+        || effect == 19 || effect == 20 || effect == 21 || effect == 22 || effect == 23 || effect == 24
+        || effect == 25 || effect == 26;
 }
+// Every card whose face art draws a header band belongs in the list above, and a card left out of it is not a
+// cosmetic matter: cardLayout stretches a headerless card's controls up from y = 44 to y = 16, which walks them
+// straight through the screen area cardScreen reserves. TIME DEBT and RICOCHET both draw a header, and both
+// were missing here; the editor suite's overlap check is what caught it.
 
 // Card layouts are written for controls between y = 44 and 226. Cards without a header stretch that range
 // up to y = 16, so their controls and ornaments grow into the space.
@@ -848,6 +860,84 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
             // The arrow between the two halves: this becomes that.
             g.setColour(paradoxAcid.withAlpha(.5f));
             g.fillRect(AreaF(a.getCentreX() - a.getWidth() * .04f, a.getCentreY() - .6f, a.getWidth() * .06f, 1.2f));
+            break;
+        }
+        case 25: // TIME DEBT: a bar held open, the rest of it crowded to catch up, landing on the same boundary.
+        {
+            verticalFill(g, a, Colour(0xff1b2a47), Colour(0xff070b14));
+            g.fillRect(a);
+            const auto left = a.getX() + a.getWidth() * .12f;
+            const auto right = a.getRight() - a.getWidth() * .12f;
+            const auto base = a.getY() + a.getHeight() * .72f;
+            // The boundary the phrase has to land on. It is drawn first because everything else answers to it.
+            g.setColour(debtBrass.withAlpha(.85f));
+            g.drawLine(right, a.getY() + a.getHeight() * .12f, right, a.getBottom() - a.getHeight() * .1f, 1.8f);
+            g.setColour(debtBrass.withAlpha(.3f));
+            g.drawLine(left, base, right, base, 1.f);
+            // Even beats above the line: where the material would have fallen untouched.
+            for (int i = 0; i <= 8; ++i)
+            {
+                const auto x = left + (right - left) * static_cast<float>(i) / 8.f;
+                g.setColour(debtBrass.withAlpha(.22f));
+                g.fillRect(AreaF(x - .6f, a.getY() + a.getHeight() * .14f, 1.2f, a.getHeight() * .1f));
+            }
+            // The same eight beats as the card actually plays them: stretched out, then crowded up.
+            juce::Path owed;
+            owed.startNewSubPath(left, base);
+            for (int i = 0; i <= 8; ++i)
+            {
+                const auto t = static_cast<float>(i) / 8.f;
+                // The schedule: slower than real time to .55, then fast enough to arrive exactly at 1.
+                const auto played = t < .55f ? t * .52f : .286f + (t - .55f) * 1.587f;
+                const auto x = left + (right - left) * juce::jmin(1.f, played);
+                const auto debt = juce::jmax(0.f, t - juce::jmin(1.f, played));
+                g.setColour(debtBrass.withAlpha(.55f + .45f * juce::jmin(1.f, debt * 3.f)));
+                g.fillRect(AreaF(x - .9f, base - a.getHeight() * .3f, 1.8f, a.getHeight() * .3f));
+                owed.lineTo(x, base + a.getHeight() * .18f * juce::jmin(1.f, debt * 3.f));
+            }
+            owed.lineTo(right, base);
+            owed.closeSubPath();
+            // The debt itself, the area between what was promised and what has been played.
+            g.setColour(debtBrass.withAlpha(.18f));
+            g.fillPath(owed);
+            g.setColour(debtBrass.withAlpha(.7f));
+            g.strokePath(owed, juce::PathStrokeType(1.2f));
+            break;
+        }
+        case 26: // RICOCHET: two trails that meet once and leave with each other's behaviour.
+        {
+            verticalFill(g, a, Colour(0xff103f4a), Colour(0xff05171c));
+            g.fillRect(a);
+            const auto meet = Point(a.getCentreX(), a.getCentreY());
+            const auto reach = a.getWidth() * .38f;
+            const auto rise = a.getHeight() * .26f;
+            // Incoming: one running fast and flat, the other slow and steep.
+            for (int side = 0; side < 2; ++side)
+            {
+                const auto sign = side == 0 ? -1.f : 1.f;
+                juce::Path in;
+                in.startNewSubPath(meet.x - reach, meet.y + sign * rise);
+                in.lineTo(meet.x, meet.y);
+                g.setColour(ricochetSpark.withAlpha(.45f));
+                g.strokePath(in, juce::PathStrokeType(side == 0 ? 2.2f : 1.2f));
+                // Leaving the other way with the other one's step: the exchange, not a reflection.
+                juce::Path out;
+                out.startNewSubPath(meet.x, meet.y);
+                const auto steps = 7;
+                for (int i = 1; i <= steps; ++i)
+                {
+                    const auto t = static_cast<float>(i) / static_cast<float>(steps);
+                    out.lineTo(meet.x + reach * t, meet.y - sign * rise * t
+                                                 * (side == 0 ? 1.f : .45f));
+                }
+                g.setColour(ricochetSpark.withAlpha(.9f));
+                g.strokePath(out, juce::PathStrokeType(side == 0 ? 1.2f : 2.2f));
+            }
+            // The collision.
+            g.setColour(ricochetSpark);
+            g.fillEllipse(meet.x - 3.4f, meet.y - 3.4f, 6.8f, 6.8f);
+            g.setColour(ricochetSpark.withAlpha(.22f));
+            g.fillEllipse(meet.x - 9.f, meet.y - 9.f, 18.f, 18.f);
             break;
         }
         case 24: // Moodring: a triad with its third stepped down, the other two exactly where they were.
@@ -2022,6 +2112,72 @@ void moodRow(juce::Graphics& g, AreaF band, juce::Random& random)
     }
 }
 
+// A brass rule that darkens as the debt deepens, TIME DEBT's divider under its header.
+void debtRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.55f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    g.setGradientFill(ColourGradient(debtBrass, x0, y, debtInk, x1, y, false));
+    g.drawLine(x0, y, x1, y, 1.8f);
+}
+
+// TIME DEBT's ornament: a row of columns that lean back while the time is being borrowed and crowd together
+// while it is repaid, with the last few upright -- the settling tail the card always reserves before it lands.
+void debtRow(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto count = juce::jmax(14, static_cast<int>(band.getWidth() / 8.f));
+    const auto slot = band.getWidth() / static_cast<float>(count);
+    for (int i = 0; i < count; ++i)
+    {
+        const auto t = static_cast<float>(i) / static_cast<float>(count - 1);
+        // Borrowed up to .55, repaid to .85, then level: the shape of every plan the card solves.
+        const auto owed = t < .55f ? t / .55f : t < .85f ? 1.f - (t - .55f) / .3f : 0.f;
+        const auto jitter = (random.nextFloat() * 2.f - 1.f) * .5f;
+        const auto height = band.getHeight() * (.3f + .7f * owed);
+        const auto column = AreaF(band.getX() + slot * static_cast<float>(i) + jitter,
+                                  band.getBottom() - height, juce::jmax(1.2f, slot * .5f), height);
+        g.setColour(debtBrass.withAlpha(.25f + .6f * owed));
+        g.fillRect(column);
+    }
+    // The boundary it lands on, always exactly where it started.
+    g.setColour(debtBrass.withAlpha(.8f));
+    g.fillRect(AreaF(band.getRight() - 1.4f, band.getY(), 1.4f, band.getHeight()));
+}
+
+// A spark rule over deep teal, RICOCHET's divider under its header.
+void ricochetRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.45f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    g.setGradientFill(ColourGradient(ricochetDeep, x0, y, ricochetSpark, x1, y, false));
+    g.drawLine(x0, y, x1, y, 1.8f);
+}
+
+// RICOCHET's ornament: particles on a line with the few that have just met lit and thrown off it. `random`
+// places them, so no two cards in a rack show the same collision.
+void ricochetRow(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto line = band.getCentreY();
+    g.setColour(ricochetDeep.withAlpha(.8f));
+    g.drawLine(band.getX(), line, band.getRight(), line, 1.f);
+    const auto count = juce::jmax(6, static_cast<int>(band.getWidth() / 26.f));
+    for (int i = 0; i < count; ++i)
+    {
+        const auto hit = random.nextFloat() < .3f;
+        const auto x = band.getX() + band.getWidth() * (static_cast<float>(i) + .5f) / static_cast<float>(count)
+                     + (random.nextFloat() * 2.f - 1.f) * 3.f;
+        const auto lift = hit ? (random.nextBool() ? -1.f : 1.f) * band.getHeight() * .32f : 0.f;
+        const auto radius = hit ? 2.6f : 1.7f;
+        g.setColour(hit ? ricochetSpark.withAlpha(.95f) : ricochetDeep.withAlpha(.55f));
+        g.fillEllipse(x - radius, line + lift - radius, radius * 2, radius * 2);
+        if (hit)
+        {
+            g.setColour(ricochetSpark.withAlpha(.35f));
+            g.drawLine(x, line, x, line + lift, 1.f);
+        }
+    }
+}
+
 // A deep sea rule, the Riptide card's divider under its header.
 void tideRule(juce::Graphics& g, float x0, float x1, float y)
 {
@@ -2517,6 +2673,32 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
                 paradoxRule(g, face.getX(), face.getRight(), split);
                 paradoxRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f),
                            random);
+                break;
+            }
+            case 25: // TIME DEBT: midnight flake under an ink header, a brass rule and the borrowed columns.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff152138), Colour(0xff05080f));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.1f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                debtRule(g, face.getX(), face.getRight(), split);
+                debtRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f),
+                        random);
+                break;
+            }
+            case 26: // RICOCHET: steel-cyan flake under a deep header, a spark rule and the particle line.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff0d343e), Colour(0xff04161b));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.12f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                ricochetRule(g, face.getX(), face.getRight(), split);
+                ricochetRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f),
+                            random);
                 break;
             }
             case 24: // Moodring: plum flake under a near-black header, a glowing rule and the twelve classes.
@@ -3082,7 +3264,11 @@ std::array<CardTile, 4> cardLayout(size_t effect)
         // Paradox: the three captured envelopes and the spectral scan fill the top, knobs in a row below.
         case 23:
         // Moodring: the chroma wheel fills the top, knobs in a row below it.
-        case 24: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
+        case 24:
+        // TIME DEBT: the real schedule and the debt under it fill the top, knobs in a row below.
+        case 25:
+        // RICOCHET: the particle line and the stored bank fill the top, knobs in a row below.
+        case 26: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
         default: return { small(6, 46, 84, 84), hero(96, 46, 138, 98), small(6, 138, 84, 86), small(118, 144, 100, 82) };
     }
 }
@@ -3090,7 +3276,7 @@ std::array<CardTile, 4> cardLayout(size_t effect)
 Area cardScreen(size_t effect)
 {
     const auto e = safeEffect(effect);
-    return (e >= 8 && e <= 15) || (e >= 19 && e <= 24) ? Area(8, 50, 224, 80) : Area();
+    return (e >= 8 && e <= 15) || (e >= 19 && e <= 26) ? Area(8, 50, 224, 80) : Area();
 }
 
 void electricFrame(juce::Graphics& g, AreaF frame, float reach, float intensity, juce::uint32 seed)
@@ -3247,7 +3433,7 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
     static constexpr std::array<float, faceColours.size()> corners { 10.f, 16.f, 14.f, 7.f, 26.f, 12.f, 8.f, 18.f,
                                                                      13.f, 9.f, 15.f, 11.f, 17.f, 12.f, 14.f, 11.f,
                                                                      8.f, 13.f, 11.f, 12.f, 9.f, 15.f, 17.f,
-                                                                     13.f, 16.f };
+                                                                     13.f, 16.f, 12.f, 14.f };
     static_assert(corners.back() > 0.f, "every effect needs a corner radius; the last entry is still unset");
     const auto e = safeEffect(effect);
     const auto whole = area.toFloat().reduced(1);
@@ -3497,6 +3683,20 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
                 g.fillRect(header);
                 paradoxRule(g, face.getX(), face.getRight(), split);
                 paradoxRow(g, bottomBand.reduced(14, 1), random);
+                break;
+            case 25: // TIME DEBT: midnight flake under an ink header, a brass rule and the borrowed columns.
+                metalFlake(g, body, colour, random, 2600);
+                verticalFill(g, header, Colour(0xff152138), Colour(0xff05080f));
+                g.fillRect(header);
+                debtRule(g, face.getX(), face.getRight(), split);
+                debtRow(g, bottomBand.reduced(14, 1), random);
+                break;
+            case 26: // RICOCHET: steel-cyan flake under a deep header, a spark rule and the particle line.
+                metalFlake(g, body, colour, random, 2600);
+                verticalFill(g, header, Colour(0xff0d343e), Colour(0xff04161b));
+                g.fillRect(header);
+                ricochetRule(g, face.getX(), face.getRight(), split);
+                ricochetRow(g, bottomBand.reduced(14, 1), random);
                 break;
             case 24: // Moodring: plum flake under a near-black header, a glowing rule and the twelve classes.
                 metalFlake(g, body, colour, random, 2600);
@@ -3898,6 +4098,28 @@ void knob(juce::Graphics& g, Point c, float diameter, float angle, size_t effect
             matte(g, c, r - 1.5f, Colour(0xff9aa632));
             edgeLight(g, c, r);
             indexLine(g, c, angle, r * .6f, r * .92f, line, paradoxInk);
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            break;
+        }
+        case 25: // TIME DEBT: a midnight skirt with a brass index under a polished chrome cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xff4a5f88));
+            matte(g, c, r - 1.5f, Colour(0xff1d2c4c));
+            edgeLight(g, c, r);
+            indexLine(g, c, angle, r * .6f, r * .92f, line, debtBrass);
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            break;
+        }
+        case 26: // RICOCHET: a steel-cyan skirt with a spark index under a polished chrome cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xff64c0d6));
+            matte(g, c, r - 1.5f, Colour(0xff236878));
+            edgeLight(g, c, r);
+            indexLine(g, c, angle, r * .6f, r * .92f, line, ricochetSpark);
             capShadow(g, c, r * .52f);
             turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
             break;

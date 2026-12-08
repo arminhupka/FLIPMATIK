@@ -5,10 +5,12 @@ add_executable(FLIPMATIKVoicesTest test_voices.cpp)
 add_executable(FLIPMATIKPigmentTest test_pigment.cpp)
 add_executable(FLIPMATIKParadoxTest test_paradox.cpp)
 add_executable(FLIPMATIKMoodringTest test_moodring.cpp)
+add_executable(FLIPMATIKTimeDebtTest test_timedebt.cpp)
+add_executable(FLIPMATIKRicochetTest test_ricochet.cpp)
 
 foreach(test_target IN ITEMS FLIPMATIKTransportTest FLIPMATIKEditorTest FLIPMATIKSpectralTest
                              FLIPMATIKVoicesTest FLIPMATIKPigmentTest
-                             FLIPMATIKParadoxTest FLIPMATIKMoodringTest)
+                             FLIPMATIKParadoxTest FLIPMATIKMoodringTest FLIPMATIKTimeDebtTest FLIPMATIKRicochetTest)
     target_compile_features(${test_target} PRIVATE cxx_std_20)
     target_include_directories(${test_target} PRIVATE
         "${PROJECT_SOURCE_DIR}/Source"
@@ -23,6 +25,8 @@ add_test(NAME FLIPMATIK.Voices COMMAND FLIPMATIKVoicesTest)
 add_test(NAME FLIPMATIK.Pigment COMMAND FLIPMATIKPigmentTest)
 add_test(NAME FLIPMATIK.Paradox COMMAND FLIPMATIKParadoxTest "${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME FLIPMATIK.Moodring COMMAND FLIPMATIKMoodringTest "${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME FLIPMATIK.TimeDebt COMMAND FLIPMATIKTimeDebtTest)
+add_test(NAME FLIPMATIK.Ricochet COMMAND FLIPMATIKRicochetTest)
 add_test(NAME FLIPMATIK.Spectral COMMAND FLIPMATIKSpectralTest
     "${PROJECT_SOURCE_DIR}/Resources/Presets/004 BASIC FX/REVERSE/-OCTAVE 1-2.vstpreset")
 add_test(NAME FLIPMATIK.Editor COMMAND FLIPMATIKEditorTest

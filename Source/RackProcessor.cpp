@@ -26,6 +26,8 @@
 #include "Riptide.h"
 #include "Paradox.h"
 #include "Moodring.h"
+#include "TimeDebt.h"
+#include "Ricochet.h"
 #include "EffectNames.h"
 #include "Slurry.h"
 #include "TapeTransport.h"
@@ -132,6 +134,14 @@ enum Parameter
     // Moodring, appended after Paradox for the same reason.
     moodringActive, moodringFlip, moodringGrip, moodringBody, moodringSift, moodringMix, moodringMood,
     moodringKey, moodringVoices, moodringTap, moodringFeed, moodringDryDot, moodringWetDot,
+    // TIME DEBT, appended after Moodring for the same reason.
+    timeDebtActive, timeDebtBorrow, timeDebtPressure, timeDebtRepay, timeDebtLanding, timeDebtMix,
+    timeDebtMode, timeDebtCapture, timeDebtRecipe, timeDebtPolicy, timeDebtSeed, timeDebtLock, timeDebtTexture,
+    timeDebtTap, timeDebtFeed, timeDebtDryDot, timeDebtWetDot,
+    // RICOCHET, appended after TIME DEBT for the same reason.
+    ricochetActive, ricochetPopulation, ricochetSpeed, ricochetCollision, ricochetInstability, ricochetMix,
+    ricochetMode, ricochetInterval, ricochetLifetime, ricochetSeed, ricochetLock, ricochetFreeze,
+    ricochetTap, ricochetFeed, ricochetDryDot, ricochetWetDot,
     parameterCount
 };
 
@@ -220,7 +230,13 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "paradox_tilt", "paradox_trim", "paradox_tap", "paradox_feed", "paradox_dry_dot", "paradox_wet_dot",
     "moodring_active", "moodring_flip", "moodring_grip", "moodring_body", "moodring_sift", "moodring_mix",
     "moodring_mood", "moodring_key", "moodring_voices", "moodring_tap", "moodring_feed", "moodring_dry_dot",
-    "moodring_wet_dot"
+    "moodring_wet_dot",
+    "timedebt_active", "timedebt_borrow", "timedebt_pressure", "timedebt_repay", "timedebt_landing",
+    "timedebt_mix", "timedebt_mode", "timedebt_capture", "timedebt_recipe", "timedebt_policy", "timedebt_seed",
+    "timedebt_lock", "timedebt_texture", "timedebt_tap", "timedebt_feed", "timedebt_dry_dot", "timedebt_wet_dot",
+    "ricochet_active", "ricochet_population", "ricochet_speed", "ricochet_collision", "ricochet_instability",
+    "ricochet_mix", "ricochet_mode", "ricochet_interval", "ricochet_lifetime", "ricochet_seed", "ricochet_lock",
+    "ricochet_freeze", "ricochet_tap", "ricochet_feed", "ricochet_dry_dot", "ricochet_wet_dot"
 };
 
 enum Module
@@ -228,7 +244,7 @@ enum Module
     tapeModule, tremoloModule, saturationModule, resamplerModule, chorusModule, delayModule,
     reverseModule, reverbModule, stretchModule, vhsModule, grainModule, spectralModule, convolutionModule, resonatorModule,
     vocoderModule, pitchModule, destructorModule, tonewheelModule, slurryModule, compressorModule, pigmentModule,
-    cellModule, riptideModule, paradoxModule, moodringModule, moduleCount
+    cellModule, riptideModule, paradoxModule, moodringModule, timeDebtModule, ricochetModule, moduleCount
 };
 using ChainOrder = std::array<Module, moduleCount>;
 // The chain as it runs. A custom rack holds at most cartridgeSlots cards, but a preset's fixed rack runs every effect
@@ -239,7 +255,7 @@ constexpr std::array cartridgePrefixes { "tape_", "tremolo_", "saturation_", "re
                                          "delay_", "reverse_", "reverb_", "stretch_", "vhs_", "grain_", "spectral_",
                                          "convolution_", "resonator_", "vocoder_", "pitch_", "distortion_",
                                          "tonewheel_", "slurry_", "compressor_", "pigment_", "cell_",
-                                         "riptide_", "paradox_", "moodring_" };
+                                         "riptide_", "paradox_", "moodring_", "timedebt_", "ricochet_" };
 // The modules that existed when the patch buses were added. Their Tap and Feed were registered in one loop; a
 // module appended after them registers its own pair in its own block, so no earlier parameter ever moves.
 constexpr size_t patchedModules = compressorModule + 1;
@@ -248,12 +264,14 @@ constexpr std::array<Parameter, moduleCount> tapParameters {
     tapeTap, tremoloTap, saturationTap, resamplerTap, chorusTap, delayTap,
     reverseTap, reverbTap, stretchTap, vhsTap, grainTap, spectralTap,
     convolutionTap, resonatorTap, vocoderTap, pitchTap, distortionTap, tonewheelTap,
-    slurryTap, compressorTap, pigmentTap, cellTap, riptideTap, paradoxTap, moodringTap };
+    slurryTap, compressorTap, pigmentTap, cellTap, riptideTap, paradoxTap, moodringTap,
+    timeDebtTap, ricochetTap };
 constexpr std::array<Parameter, moduleCount> feedParameters {
     tapeFeed, tremoloFeed, saturationFeed, resamplerFeed, chorusFeed, delayFeed,
     reverseFeed, reverbFeed, stretchFeed, vhsFeed, grainFeed, spectralFeed,
     convolutionFeed, resonatorFeed, vocoderFeed, pitchFeed, distortionFeed, tonewheelFeed,
-    slurryFeed, compressorFeed, pigmentFeed, cellFeed, riptideFeed, paradoxFeed, moodringFeed };
+    slurryFeed, compressorFeed, pigmentFeed, cellFeed, riptideFeed, paradoxFeed, moodringFeed,
+    timeDebtFeed, ricochetFeed };
 
 // The dry and wet level of each module, in Module order, so the chain can read them by index.
 constexpr std::array<Parameter, moduleCount> dryParameters {
@@ -262,14 +280,16 @@ constexpr std::array<Parameter, moduleCount> dryParameters {
     stretchDryDot, vhsDryDot, grainDryDot, spectralDryDot,
     convolutionDryDot, resonatorDryDot, vocoderDryDot, pitchDryDot,
     distortionDryDot, tonewheelDryDot, slurryDryDot, compressorDryDot,
-    pigmentDryDot, cellDryDot, riptideDryDot, paradoxDryDot, moodringDryDot };
+    pigmentDryDot, cellDryDot, riptideDryDot, paradoxDryDot, moodringDryDot,
+    timeDebtDryDot, ricochetDryDot };
 constexpr std::array<Parameter, moduleCount> wetParameters {
     tapeWetDot, tremoloWetDot, saturationWetDot, resamplerWetDot,
     chorusWetDot, delayWetDot, reverseWetDot, reverbWetDot,
     stretchWetDot, vhsWetDot, grainWetDot, spectralWetDot,
     convolutionWetDot, resonatorWetDot, vocoderWetDot, pitchWetDot,
     distortionWetDot, tonewheelWetDot, slurryWetDot, compressorWetDot,
-    pigmentWetDot, cellWetDot, riptideWetDot, paradoxWetDot, moodringWetDot };
+    pigmentWetDot, cellWetDot, riptideWetDot, paradoxWetDot, moodringWetDot,
+    timeDebtWetDot, ricochetWetDot };
 
 // Each card's own Mix, in Module order, so the rack can recover what the card actually added rather than
 // guessing at it. `parameterCount` means the card has no Mix of its own: its output IS its effect, with no
@@ -280,14 +300,16 @@ constexpr std::array<Parameter, moduleCount> mixParameters {
     stretchMix, vhsMix, grainMix, spectralMix,
     convolutionMix, resonatorMix, vocoderMix, pitchMix,
     distortionMix, parameterCount, slurryMix, compressorMix,
-    pigmentMix, cellMix, riptideMix, paradoxMix, moodringMix };
+    pigmentMix, cellMix, riptideMix, paradoxMix, moodringMix,
+    timeDebtMix, ricochetMix };
 
 constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationActive, resamplerActive,
                                         chorusActive, delayActive, reverseActive, reverbActive, stretchActive,
                                         vhsActive, grainActive, spectralActive, convolutionActive,
                                         resonatorActive, vocoderActive, pitchActive, distortionActive,
                                         tonewheelActive, slurryActive, compressorActive, pigmentActive,
-                                        cellActive, riptideActive, paradoxActive, moodringActive };
+                                        cellActive, riptideActive, paradoxActive, moodringActive,
+                                        timeDebtActive, ricochetActive };
 // Sessions saved before version 11 packed a custom rack of up to 12 cards into one 64-bit word: 5 bits per slot
 // (instance + 2; 0 ends the list, 1 is an empty slot), with the top bit marking the rack as custom.
 constexpr uint64_t legacyCustomRack = uint64_t{1} << 63;
@@ -439,6 +461,8 @@ struct EffectBank
     rack::Riptide riptideEffect;
     rack::Paradox paradoxEffect;
     rack::Moodring moodringEffect;
+    rack::TimeDebt timeDebtEffect;
+    rack::Ricochet ricochetEffect;
     rack::AnalogMotion analogMotion;
     std::array<juce::SmoothedValue<float>, moduleCount> moduleWet;
     // A cartridge just put into the rack swells in from silence while its card drops out of the dock, instead of
@@ -969,6 +993,45 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(moodringDryDot, "Moodring Dry Level", "%", 0, 100, .1f, 100);
     number(moodringWetDot, "Moodring Wet Level", "%", 0, 100, .1f, 100);
 
+    // TIME DEBT. See Source/Dsp/TimeDebt.h. Borrow at 0 is a straight replay of the phrase; every setting above
+    // it lands on the same boundary, because the plan is solved so the borrowing and the repayment cancel.
+    toggle(timeDebtActive, "Time Debt Active", false);
+    number(timeDebtBorrow, "Time Debt Borrow", "%", 0, 100, .1f, 50);
+    number(timeDebtPressure, "Time Debt Pressure", "%", 0, 100, .1f, 50);
+    number(timeDebtRepay, "Time Debt Repay", "%", 0, 100, .1f, 50);
+    number(timeDebtLanding, "Time Debt Landing", "%", 0, 100, .1f, 35);
+    number(timeDebtMix, "Time Debt Mix", "%", 0, 100, .1f, 100);
+    choice(timeDebtMode, "Time Debt Mode", rack::TimeDebt::modeNames(), 0);
+    choice(timeDebtCapture, "Time Debt Capture", rack::TimeDebt::captureNames(), 2);
+    choice(timeDebtRecipe, "Time Debt Recipe", rack::TimeDebt::recipeNames(), 0);
+    choice(timeDebtPolicy, "Time Debt Policy", rack::TimeDebt::policyNames(), 0);
+    number(timeDebtSeed, "Time Debt Seed", "", 1, 64, 1, 1);
+    toggle(timeDebtLock, "Time Debt Lock", false);
+    number(timeDebtTexture, "Time Debt Texture", "%", 0, 100, .1f, 50);
+    choice(timeDebtTap, "Time Debt Tap", { "Off", "A", "B" }, 0);
+    choice(timeDebtFeed, "Time Debt Feed", { "Main", "A", "B" }, 0);
+    number(timeDebtDryDot, "Time Debt Dry Level", "%", 0, 100, .1f, 100);
+    number(timeDebtWetDot, "Time Debt Wet Level", "%", 0, 100, .1f, 100);
+
+    // RICOCHET. See Source/Dsp/Ricochet.h. Collision at 0 leaves the particles running their own recordings
+    // untouched, which is the baseline every other setting is heard against.
+    toggle(ricochetActive, "Ricochet Active", false);
+    number(ricochetPopulation, "Ricochet Population", "%", 0, 100, .1f, 50);
+    number(ricochetSpeed, "Ricochet Speed", "%", 0, 100, .1f, 50);
+    number(ricochetCollision, "Ricochet Collision", "%", 0, 100, .1f, 60);
+    number(ricochetInstability, "Ricochet Instability", "%", 0, 100, .1f, 30);
+    number(ricochetMix, "Ricochet Mix", "%", 0, 100, .1f, 100);
+    choice(ricochetMode, "Ricochet Mode", rack::Ricochet::modeNames(), 0);
+    choice(ricochetInterval, "Ricochet Interval", rack::Ricochet::intervalNames(), 0);
+    number(ricochetLifetime, "Ricochet Lifetime", "%", 0, 100, .1f, 50);
+    number(ricochetSeed, "Ricochet Seed", "", 1, 64, 1, 1);
+    toggle(ricochetLock, "Ricochet Lock", false);
+    toggle(ricochetFreeze, "Ricochet Freeze", false);
+    choice(ricochetTap, "Ricochet Tap", { "Off", "A", "B" }, 0);
+    choice(ricochetFeed, "Ricochet Feed", { "Main", "A", "B" }, 0);
+    number(ricochetDryDot, "Ricochet Dry Level", "%", 0, 100, .1f, 100);
+    number(ricochetWetDot, "Ricochet Wet Level", "%", 0, 100, .1f, 100);
+
     number(spectralLow, "Prism Low", "Hz", 20, 2000, 1, 20, 300);
     number(spectralHigh, "Prism High", "Hz", 500, 20000, 1, 20000, 2000);
     // A bus carries the wet of every card that taps it, so where it lands in the stereo field is a mix decision
@@ -1062,6 +1125,8 @@ public:
             bank.riptideEffect.prepare(sampleRate, riptideControls(routed, layer));
             bank.paradoxEffect.prepare(sampleRate, paradoxControls(routed, layer));
             bank.moodringEffect.prepare(sampleRate, moodringControls(routed, layer));
+            bank.timeDebtEffect.prepare(sampleRate, timeDebtControls(routed, layer));
+            bank.ricochetEffect.prepare(sampleRate, ricochetControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 rack::initialise(bank.moduleWet[i], sampleRate, value(enabledParameters[i], layer), powerSeconds);
@@ -1213,6 +1278,8 @@ public:
             bank.riptideEffect.beginBlock(riptideControls(routed, layer), playHead);
             bank.paradoxEffect.beginBlock(paradoxControls(routed, layer), playHead);
             bank.moodringEffect.beginBlock(moodringControls(routed, layer), playHead);
+            bank.timeDebtEffect.beginBlock(timeDebtControls(routed, layer), playHead);
+            bank.ricochetEffect.beginBlock(ricochetControls(routed, layer), playHead);
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 bank.moduleWet[i].setTargetValue(value(enabledParameters[i], layer));
@@ -1423,7 +1490,7 @@ public:
     void getStateInformation(juce::MemoryBlock& output) override
     {
         auto updated = state.copyState();
-        updated.setProperty("stateVersion", 24, nullptr);
+        updated.setProperty("stateVersion", 25, nullptr);
         if (const auto [order, custom] = layout.load(); custom)
             updated.setProperty("cartridges", cartridgeList(order), nullptr);
         updated.setProperty("shapeCurve", shapeCurve(0).toText(), nullptr);
@@ -1502,7 +1569,10 @@ private:
         {
             const auto restored = juce::ValueTree::fromXml(*xml);
             const auto version = static_cast<int>(restored.getProperty("stateVersion", 1));
-            if (version < 1 || version > 24)
+            // The newest version this build knows how to read. It MUST rise with the version written in
+            // getStateInformation: left behind, it rejects every session the running build has just saved --
+            // restoreState returns false, nothing is restored, and the user's rack opens empty.
+            if (version < 1 || version > 25)
                 return false;
 
             rackGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -1559,14 +1629,15 @@ private:
                     order = parseCartridges(restored.getProperty("cartridges").toString());
                 // Racks saved before the Pitch cartridge numbered second copies from 15, before Destructor from 16,
                 // before Tonewheel and Slurry from 17, before Clutch from 19, before Pigment from 20 and before
-                // SONIC CELL from 21, before Riptide from 22, and before Paradox and Moodring from 23; they now
-                // start at moduleCount.
-                if (version <= 23)
+                // SONIC CELL from 21, before Riptide from 22, before Paradox and Moodring from 23, and before
+                // TIME DEBT and RICOCHET from 25; they now start at moduleCount.
+                if (version <= 24)
                 {
                     const auto previous = version == 11 ? pitchModule : version == 12 ? destructorModule
                                         : version == 13 ? tonewheelModule : version <= 15 ? compressorModule
                                         : version == 16 ? pigmentModule : version == 17 ? cellModule
-                                        : version == 18 ? riptideModule : paradoxModule;
+                                        : version == 18 ? riptideModule : version <= 23 ? paradoxModule
+                                        : timeDebtModule;
                     for (auto& item : order)
                         if (item >= previous)
                             item += moduleCount - previous;
@@ -1726,7 +1797,24 @@ private:
     {
         return updateSpectralPresence(immediately) + updateConvolutionPresence(immediately)
              + updatePitchPresence(immediately) + updateCellPresence(immediately)
-             + updateMoodringPresence(immediately);
+             + updateMoodringPresence(immediately) + updateRicochetPresence(immediately);
+    }
+
+    // RICOCHET adds no latency, so this contributes nothing to the sum. It is here because the card has to be
+    // told when it has left the chain: its particles keep running on stored audio, and a card nobody can hear
+    // should not go on spending its collision budget.
+    int updateRicochetPresence(bool immediately = false)
+    {
+        const auto custom = layout.isCustom();
+        for (int layer = 0; layer < rack::cartridgeCopies; ++layer)
+        {
+            const auto instance = layer * moduleCount + ricochetModule;
+            const auto inOrder = std::find(activeOrder.begin(), activeOrder.end(), instance) != activeOrder.end();
+            const auto present = inOrder && (custom || value(ricochetActive, layer) > .5f
+                                             || banks[layer].moduleWet[ricochetModule].getCurrentValue() > .001f);
+            banks[layer].ricochetEffect.setPresent(present, immediately);
+        }
+        return 0;
     }
 
     int updateMoodringPresence(bool immediately = false)
@@ -1980,6 +2068,16 @@ private:
         return banks[instance / moduleCount].moodringEffect.picture();
     }
 
+    rack::TimeDebtPicture timeDebtPicture(int instance) const override
+    {
+        return banks[instance / moduleCount].timeDebtEffect.picture();
+    }
+
+    rack::RicochetPicture ricochetPicture(int instance) const override
+    {
+        return banks[instance / moduleCount].ricochetEffect.picture();
+    }
+
     rack::SonicCellPicture cellPicture(int instance) const override
     {
         return banks[instance / moduleCount].cellEffect.picture();
@@ -2187,6 +2285,8 @@ private:
                 case riptideModule: bank.riptideEffect.process(frame, channelCount, wet); break;
                 case paradoxModule: bank.paradoxEffect.process(frame, channelCount, wet); break;
                 case moodringModule: bank.moodringEffect.process(frame, channelCount, wet); break;
+                case timeDebtModule: bank.timeDebtEffect.process(frame, channelCount, wet); break;
+                case ricochetModule: bank.ricochetEffect.process(frame, channelCount, wet); break;
                 case moduleCount: jassertfalse; break;
             }
             // The card's dry and its wet, told apart properly.
@@ -2322,6 +2422,8 @@ private:
         bank.riptideEffect.setTargets(riptideControls(routed, layer));
         bank.paradoxEffect.setTargets(paradoxControls(routed, layer));
         bank.moodringEffect.setTargets(moodringControls(routed, layer));
+        bank.timeDebtEffect.setTargets(timeDebtControls(routed, layer));
+        bank.ricochetEffect.setTargets(ricochetControls(routed, layer));
     }
     float globalPitchAmount() const { return value(globalPitch) + .01f * value(globalDetune); }
 
@@ -2372,6 +2474,8 @@ private:
         result[riptideModule] = riptideModule;
         result[paradoxModule] = paradoxModule;
         result[moodringModule] = moodringModule;
+        result[timeDebtModule] = timeDebtModule;
+        result[ricochetModule] = ricochetModule;
         return result;
     }
 
@@ -2631,6 +2735,41 @@ private:
         c.mood = juce::jlimit(0, rack::Moodring::moodNames().size() - 1, option(moodringMood, layer));
         c.key = juce::jlimit(0, rack::Moodring::keyNames().size() - 1, option(moodringKey, layer));
         c.voices = juce::jlimit(1, rack::moodVoices, static_cast<int>(std::lround(value(moodringVoices, layer))));
+        return c;
+    }
+
+    rack::TimeDebtControls timeDebtControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::TimeDebtControls c;
+        c.borrow = route(percent(timeDebtBorrow, layer), m, rack::timeDebtBorrowTarget, 0, 1);
+        c.pressure = route(percent(timeDebtPressure, layer), m, rack::timeDebtPressureTarget, 0, 1);
+        c.repay = route(percent(timeDebtRepay, layer), m, rack::timeDebtRepayTarget, 0, 1);
+        c.landing = route(percent(timeDebtLanding, layer), m, rack::timeDebtLandingTarget, 0, 1);
+        c.texture = route(percent(timeDebtTexture, layer), m, rack::timeDebtTextureTarget, 0, 1);
+        c.mix = route(percent(timeDebtMix, layer), m, rack::timeDebtMixTarget, 0, 1);
+        c.mode = juce::jlimit(0, rack::TimeDebt::modeNames().size() - 1, option(timeDebtMode, layer));
+        c.capture = juce::jlimit(0, rack::TimeDebt::captureNames().size() - 1, option(timeDebtCapture, layer));
+        c.recipe = juce::jlimit(0, rack::TimeDebt::recipeNames().size() - 1, option(timeDebtRecipe, layer));
+        c.policy = juce::jlimit(0, rack::TimeDebt::policyNames().size() - 1, option(timeDebtPolicy, layer));
+        c.seed = juce::jlimit(1, 64, static_cast<int>(std::lround(value(timeDebtSeed, layer))));
+        c.lock = value(timeDebtLock, layer) > .5f;
+        return c;
+    }
+
+    rack::RicochetControls ricochetControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::RicochetControls c;
+        c.population = route(percent(ricochetPopulation, layer), m, rack::ricochetPopulationTarget, 0, 1);
+        c.speed = route(percent(ricochetSpeed, layer), m, rack::ricochetSpeedTarget, 0, 1);
+        c.collision = route(percent(ricochetCollision, layer), m, rack::ricochetCollisionTarget, 0, 1);
+        c.instability = route(percent(ricochetInstability, layer), m, rack::ricochetInstabilityTarget, 0, 1);
+        c.lifetime = route(percent(ricochetLifetime, layer), m, rack::ricochetLifetimeTarget, 0, 1);
+        c.mix = route(percent(ricochetMix, layer), m, rack::ricochetMixTarget, 0, 1);
+        c.mode = juce::jlimit(0, rack::Ricochet::modeNames().size() - 1, option(ricochetMode, layer));
+        c.interval = juce::jlimit(0, rack::Ricochet::intervalNames().size() - 1, option(ricochetInterval, layer));
+        c.seed = juce::jlimit(1, 64, static_cast<int>(std::lround(value(ricochetSeed, layer))));
+        c.lockRecipe = value(ricochetLock, layer) > .5f;
+        c.freezeBank = value(ricochetFreeze, layer) > .5f;
         return c;
     }
 

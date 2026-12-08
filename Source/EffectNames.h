@@ -14,7 +14,7 @@ struct EffectName
     const char* about; // a sentence or two for the tooltip on the cartridge's shelf
 };
 
-inline constexpr std::array<EffectName, 25> effectNames {{
+inline constexpr std::array<EffectName, 27> effectNames {{
     { "Warbler", "tape", "Tape wow and flutter: slow pitch drift and fast wobble, with dropouts, noise and aged colour." },
     { "Shiver", "tremolo", "Tremolo: pulses the volume in time with the tempo or at a free rate, with its own shape and stereo mode." },
     { "Ember", "saturation", "Saturation: warms and thickens the sound, from soft tape-like curves to a gritty pedal-style drive." },
@@ -39,6 +39,8 @@ inline constexpr std::array<EffectName, 25> effectNames {{
     { "Sonic Cell", "cell", "Learns the sounds it has already heard and rebuilds the next one out of them: the timbre of one note and the movement of another, transplanted onto whatever is playing now." },
     { "Riptide", "riptide", "Twenty-four bands, each running at its own speed through its own buffer, some of them backwards: one hit comes apart along the spectrum and snaps back at each band's next transient." },
     { "Paradox", "paradox", "Swaps the jobs of a sound's dimensions: a bar's rhythm becomes the waveform of a new instrument, and the same bar's tone becomes the groove that plays it. Move a hit and the timbre changes; change the tone and the groove does." },
-    { "Moodring", "moodring", "Changes the chord without changing anything else. The third of a major loop walks down a semitone and the loop is minor, while the tempo, the groove and the drums stay exactly where they were." }
+    { "Moodring", "moodring", "Changes the chord without changing anything else. The third of a major loop walks down a semitone and the loop is minor, while the tempo, the groove and the drums stay exactly where they were." },
+    { "Time Debt", "timedebt", "Holds one moment of a bar too long, then makes the rest of it rush to catch up, and lands exactly on the boundary it started from. Pitch and texture follow how far behind the schedule it has fallen, so the buildup and the catch-up are one gesture." },
+    { "Ricochet", "ricochet", "Keeps the events it has heard and launches them as particles that collide. When two of them meet they swap how fast each runs through its own recording, how its pitch moves and the shape of its loudness, so a hit comes back as a sustain and a sustain comes back articulated." }
 }};
 }

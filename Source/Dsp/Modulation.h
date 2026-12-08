@@ -83,6 +83,14 @@ enum ModTarget
     paradoxRootTarget, paradoxTiltTarget, paradoxTrimTarget,
     moodringFlipTarget, moodringGripTarget, moodringBodyTarget, moodringSiftTarget, moodringMixTarget,
     paradoxDryDotTarget, paradoxWetDotTarget, moodringDryDotTarget, moodringWetDotTarget,
+    // TIME DEBT and RICOCHET. Their dot pairs come FIRST, continuing the late-card run that dryDotTarget()
+    // counts along, and their knobs after. Appending the knobs first would put them where modules 25 and 26
+    // expect to find their dots.
+    timeDebtDryDotTarget, timeDebtWetDotTarget, ricochetDryDotTarget, ricochetWetDotTarget,
+    timeDebtBorrowTarget, timeDebtPressureTarget, timeDebtRepayTarget, timeDebtLandingTarget,
+    timeDebtTextureTarget, timeDebtMixTarget,
+    ricochetPopulationTarget, ricochetSpeedTarget, ricochetCollisionTarget, ricochetInstabilityTarget,
+    ricochetLifetimeTarget, ricochetMixTarget,
     modTargetCount
 };
 // A card's two dots, by module index. The pairs sit together at the end of ModTarget in Module order.
@@ -103,8 +111,16 @@ inline constexpr ModTarget wetDotTarget(size_t module)
 }
 static_assert(static_cast<int>(riptideWetDotTarget) - static_cast<int>(tapeDryDotTarget) == 45,
               "The Dry and Wet dot targets must stay one contiguous pair per module, in Module order.");
-static_assert(static_cast<int>(moodringWetDotTarget) - static_cast<int>(paradoxDryDotTarget) == 3,
+static_assert(static_cast<int>(ricochetWetDotTarget) - static_cast<int>(paradoxDryDotTarget) == 7,
               "The dot pairs of the cards added after the run must stay contiguous and in Module order.");
+// What the assert above is really protecting: every late card's pair has to be where the counting lands. A new
+// card's knob targets appended before its dot pair would still satisfy the span, but would send these dots to
+// the wrong parameter, so each one is named here.
+static_assert(dryDotTarget(22) == riptideDryDotTarget && wetDotTarget(22) == riptideWetDotTarget);
+static_assert(dryDotTarget(23) == paradoxDryDotTarget && wetDotTarget(23) == paradoxWetDotTarget);
+static_assert(dryDotTarget(24) == moodringDryDotTarget && wetDotTarget(24) == moodringWetDotTarget);
+static_assert(dryDotTarget(25) == timeDebtDryDotTarget && wetDotTarget(25) == timeDebtWetDotTarget);
+static_assert(dryDotTarget(26) == ricochetDryDotTarget && wetDotTarget(26) == ricochetWetDotTarget);
 
 using ModOffsets = std::array<float, modTargetCount>;
 // A cable drives one copy of an effect (the first, second, ... cartridge of its type in the rack), so offsets are kept per copy.
@@ -532,6 +548,14 @@ private:
         names.add("Paradox Wet Level");
         names.add("Moodring Dry Level");
         names.add("Moodring Wet Level");
+        names.add("Time Debt Dry Level");
+        names.add("Time Debt Wet Level");
+        names.add("Ricochet Dry Level");
+        names.add("Ricochet Wet Level");
+        for (const auto* knob : { "Borrow", "Pressure", "Repay", "Landing", "Texture", "Mix" })
+            names.add(juce::String("Time Debt ") + knob);
+        for (const auto* knob : { "Population", "Speed", "Collision", "Instability", "Lifetime", "Mix" })
+            names.add(juce::String("Ricochet ") + knob);
         // One name per target, or a cable lands on the wrong knob. The editor's own test walks every target and
         // checks each name against the parameter it is meant to drive; this catches the count on the spot.
         jassert(names.size() == static_cast<int>(modTargetCount));

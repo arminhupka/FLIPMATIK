@@ -60,7 +60,14 @@ inline constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "paradox_recast", "paradox_fold", "paradox_pulse", "paradox_weave", "paradox_mix", "paradox_root",
     "paradox_tilt", "paradox_trim",
     "moodring_flip", "moodring_grip", "moodring_body", "moodring_sift", "moodring_mix",
-    "paradox_dry_dot", "paradox_wet_dot", "moodring_dry_dot", "moodring_wet_dot" };
+    "paradox_dry_dot", "paradox_wet_dot", "moodring_dry_dot", "moodring_wet_dot",
+    // TIME DEBT and RICOCHET. Their DOTS come first, because rack::dryDotTarget counts a late card's pair on
+    // from paradox_dry_dot and the run has to stay contiguous in Module order; their knobs follow.
+    "timedebt_dry_dot", "timedebt_wet_dot", "ricochet_dry_dot", "ricochet_wet_dot",
+    "timedebt_borrow", "timedebt_pressure", "timedebt_repay", "timedebt_landing", "timedebt_texture",
+    "timedebt_mix",
+    "ricochet_population", "ricochet_speed", "ricochet_collision", "ricochet_instability", "ricochet_lifetime",
+    "ricochet_mix" };
 
 
 // modulationKnobs is sized by modTargetCount, so a target appended to ModTarget without a name appended here

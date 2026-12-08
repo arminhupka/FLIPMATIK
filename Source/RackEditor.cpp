@@ -1004,6 +1004,10 @@ public:
             // the panel -- Flip, Grip, Body, Sift, Voices, both dots -- barely a shade off its own background.
             // Riptide's sea foam and Paradox's acid are both pale, so those two keep the dark ink.
             case 24: // Moodring
+            // TIME DEBT's midnight blue and RICOCHET's steel cyan are both dark enough to swallow the dark ink,
+            // the same reason Moodring is on this list.
+            case 25: // TIME DEBT
+            case 26: // RICOCHET
                 return cream;
             default:
                 return metalInk;
@@ -1636,7 +1640,9 @@ constexpr std::array<FeatureKnobs, editorModuleCount> featured {{
     // ids, and a null id attaches nothing: both cards came up with a face and no knobs on it, and the only way
     // to reach either card was to open its panel. The static_assert below is what stops the next one.
     {{ "recast", "fold", "pulse", "mix" }},
-    {{ "flip", "grip", "body", "mix" }}
+    {{ "flip", "grip", "body", "mix" }},
+    {{ "borrow", "pressure", "repay", "mix" }},
+    {{ "population", "speed", "collision", "mix" }}
 }};
 static_assert(featured.back().knobs[0] != nullptr, "every card needs its four face knobs named");
 
@@ -2465,6 +2471,229 @@ private:
     }
 
     const juce::Colour plum { 0xff3c1550 }, glow { 0xffeab6ff };
+    const std::atomic<float>* active;
+    bool wasOn = true;
+    juce::VBlankAttachment frames { this, [this] { tick(); } };
+};
+
+// TIME DEBT's screen: the card's real schedule, not a decorative curve. The rising line is the source position
+// the playhead is reading, against the phrase's own time; a straight diagonal is a plain replay. The filled area
+// under it is the debt -- how far behind the material has fallen -- and it always closes before the right edge,
+// because the solver reserves a settling tail so the phrase lands on its boundary exactly. The two marks are
+// where the repayment begins and where the settling starts.
+class TimeDebtScreen final : public juce::Component
+{
+public:
+    TimeDebtScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : active(state.getRawParameterValue(prefix + "active"))
+    {
+        setComponentID(prefix + "screen");
+        setTitle("The borrowing schedule of the Time Debt card");
+        setInterceptsMouseClicks(false, false);
+    }
+
+    std::function<TimeDebtPicture()> source;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        g.setColour(juce::Colours::white.withAlpha(.14f));
+        g.drawRoundedRectangle(area.translated(0, 1), 5, 1);
+        g.setColour(juce::Colour(0xff060a14));
+        g.fillRoundedRectangle(area, 5);
+        g.setGradientFill(juce::ColourGradient(brass.withAlpha(.08f), 0, area.getBottom(),
+                                               juce::Colours::transparentBlack, 0, area.getCentreY(), false));
+        g.fillRoundedRectangle(area, 5);
+        g.setColour(juce::Colours::black.withAlpha(.6f));
+        g.drawRoundedRectangle(area, 5, 1);
+
+        const auto alpha = on ? 1.f : .35f;
+        const auto picture = on && source ? source() : TimeDebtPicture {};
+        const auto body = area.reduced(9, 0).withTrimmedTop(15).withTrimmedBottom(5);
+        const auto at = [body](float t, float v)
+        {
+            return juce::Point<float>(body.getX() + body.getWidth() * juce::jlimit(0.f, 1.f, t),
+                                      body.getBottom() - body.getHeight() * juce::jlimit(0.f, 1.f, v));
+        };
+
+        // The plain replay, for the schedule to be read against.
+        g.setColour(brass.withAlpha(.18f * alpha));
+        g.drawLine(juce::Line<float>(at(0, 0), at(1, 1)), 1.f);
+
+        // The two region marks.
+        for (const auto mark : { picture.repayFrom, picture.settleFrom })
+            if (mark > 0.f && mark < 1.f)
+            {
+                g.setColour(brass.withAlpha(.25f * alpha));
+                g.drawLine(at(mark, 0).x, body.getY(), at(mark, 0).x, body.getBottom(), 1.f);
+            }
+
+        // The debt, filled under the schedule. Scaled by the plan's own peak so a small borrowing is still
+        // legible; the number beside it is what says how deep it actually is.
+        const auto reach = juce::jmax(.02f, picture.peakDebt);
+        juce::Path owed;
+        juce::Path schedule;
+        owed.startNewSubPath(at(0, 0));
+        schedule.startNewSubPath(at(0, picture.source[0]));
+        for (size_t i = 0; i < picture.source.size(); ++i)
+        {
+            const auto t = static_cast<float>(i) / static_cast<float>(picture.source.size() - 1);
+            schedule.lineTo(at(t, picture.source[i]));
+            owed.lineTo(at(t, juce::jlimit(0.f, 1.f, picture.debt[i] / reach) * .5f));
+        }
+        owed.lineTo(at(1, 0));
+        owed.closeSubPath();
+        g.setColour(brass.withAlpha(.16f * alpha));
+        g.fillPath(owed);
+        g.setColour(brass.withAlpha(.85f * alpha));
+        g.strokePath(schedule, juce::PathStrokeType(1.5f));
+
+        // Where the playhead has reached, and the rate it is running at there.
+        if (picture.learned)
+        {
+            const auto x = at(picture.position, 0).x;
+            g.setColour(brass.withAlpha(.5f * alpha));
+            g.drawLine(x, body.getY(), x, body.getBottom(), 1.f);
+            const auto head = at(picture.position, picture.source[
+                static_cast<size_t>(juce::jlimit(0, static_cast<int>(picture.source.size()) - 1,
+                                                 juce::roundToInt(picture.position
+                                                     * static_cast<float>(picture.source.size() - 1))))]);
+            g.setColour(brass.withAlpha(alpha));
+            g.fillEllipse(head.x - 2.4f, head.y - 2.4f, 4.8f, 4.8f);
+        }
+
+        const auto status = area.reduced(7, 3).removeFromTop(12);
+        g.setFont(readoutFont(10.5f));
+        g.setColour(brass.withAlpha(.8f * alpha));
+        g.drawText(picture.locked ? "LOCKED" : picture.learned ? "DEBT " + juce::String(juce::roundToInt(
+                       picture.peakDebt * 100.f)) + "%" : "LISTENING",
+                   status, juce::Justification::centredLeft);
+        if (picture.learned)
+        {
+            g.setColour(brass.withAlpha(.6f * alpha));
+            g.drawText(juce::String(picture.rate, 2) + "x  " + juce::String(juce::roundToInt(picture.cents)) + "c",
+                       status, juce::Justification::centredRight);
+        }
+        retro::crtGlass(g, area, 5);
+    }
+
+private:
+    void tick()
+    {
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        if (on || wasOn)
+            repaint();
+        wasOn = on;
+    }
+
+    const juce::Colour brass { 0xffe3a63a };
+    const std::atomic<float>* active;
+    bool wasOn = true;
+    juce::VBlankAttachment frames { this, [this] { tick(); } };
+};
+
+// RICOCHET's screen: the line the particles run on, with each live voice on it at its own position, drawn wide
+// in the direction it is travelling and bright by how loud it is. The strip along the bottom is the bank of
+// stored events, one cell each, lit by how loud that event was; the two cells of the last collision flash. The
+// bar on the right is how much of the per-tick collision budget is in use, which is what Population and Speed
+// are really setting.
+class RicochetScreen final : public juce::Component
+{
+public:
+    RicochetScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : active(state.getRawParameterValue(prefix + "active"))
+    {
+        setComponentID(prefix + "screen");
+        setTitle("Particles and stored events of the Ricochet card");
+        setInterceptsMouseClicks(false, false);
+    }
+
+    std::function<RicochetPicture()> source;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        g.setColour(juce::Colours::white.withAlpha(.14f));
+        g.drawRoundedRectangle(area.translated(0, 1), 5, 1);
+        g.setColour(juce::Colour(0xff04161b));
+        g.fillRoundedRectangle(area, 5);
+        g.setGradientFill(juce::ColourGradient(spark.withAlpha(.09f), 0, area.getBottom(),
+                                               juce::Colours::transparentBlack, 0, area.getCentreY(), false));
+        g.fillRoundedRectangle(area, 5);
+        g.setColour(juce::Colours::black.withAlpha(.6f));
+        g.drawRoundedRectangle(area, 5, 1);
+
+        const auto alpha = on ? 1.f : .35f;
+        const auto picture = on && source ? source() : RicochetPicture {};
+        auto body = area.reduced(9, 0).withTrimmedTop(15).withTrimmedBottom(4);
+        const auto budget = body.removeFromRight(5.f);
+        const auto bank = body.removeFromBottom(7.f);
+        const auto line = body.getCentreY();
+
+        g.setColour(deep.brighter(.4f).withAlpha(.5f * alpha));
+        g.drawLine(body.getX(), line, body.getRight(), line, 1.f);
+
+        // The stored bank. A cell with nothing in it is left dark, so the card filling up is visible.
+        const auto cell = bank.getWidth() / static_cast<float>(picture.stored.size());
+        for (size_t i = 0; i < picture.stored.size(); ++i)
+        {
+            const auto held = juce::jlimit(0.f, 1.f, picture.stored[i]);
+            const auto hit = static_cast<int>(i) == picture.lastPair[0] || static_cast<int>(i) == picture.lastPair[1];
+            const auto box = juce::Rectangle<float>(bank.getX() + cell * static_cast<float>(i) + .6f, bank.getY(),
+                                                    juce::jmax(1.2f, cell - 1.2f), bank.getHeight());
+            g.setColour(held <= .001f ? deep.brighter(.2f).withAlpha(.25f * alpha)
+                        : hit ? spark.withAlpha(.95f * alpha)
+                              : spark.withAlpha((.25f + .5f * held) * alpha));
+            g.fillRect(box);
+        }
+
+        // The live voices. Width follows the direction of travel, so a reversed voice reads at a glance.
+        for (size_t v = 0; v < picture.position.size(); ++v)
+        {
+            if (picture.source[v] < 0)
+                continue;
+            const auto level = juce::jlimit(0.f, 1.f, picture.level[v]);
+            const auto x = body.getX() + body.getWidth() * juce::jlimit(0.f, 1.f, picture.position[v]);
+            const auto velocity = juce::jlimit(-2.f, 2.f, picture.velocity[v]);
+            const auto trail = velocity * body.getWidth() * .035f;
+            g.setColour(spark.withAlpha((.2f + .3f * level) * alpha));
+            g.drawLine(x, line, x + trail, line, 1.2f);
+            const auto radius = 1.8f + 2.6f * level;
+            g.setColour(spark.withAlpha((.5f + .5f * level) * alpha));
+            g.fillEllipse(x - radius, line - radius, radius * 2.f, radius * 2.f);
+        }
+
+        // The collision budget in use.
+        g.setColour(deep.brighter(.3f).withAlpha(.3f * alpha));
+        g.drawRect(budget, 1.f);
+        const auto filled = budget.reduced(1.f).withTrimmedTop(
+            budget.reduced(1.f).getHeight() * (1.f - juce::jlimit(0.f, 1.f, picture.saturation)));
+        g.setColour(spark.withAlpha(.7f * alpha));
+        g.fillRect(filled);
+
+        const auto status = area.reduced(7, 3).removeFromTop(12);
+        g.setFont(readoutFont(10.5f));
+        g.setColour(spark.withAlpha(.8f * alpha));
+        g.drawText(picture.frozen ? "FROZEN" : juce::String(picture.learned) + " HELD",
+                   status, juce::Justification::centredLeft);
+        g.setColour(spark.withAlpha(.6f * alpha));
+        g.drawText(juce::String(picture.active) + "V  " + juce::String(picture.collisions) + "X",
+                   status, juce::Justification::centredRight);
+        retro::crtGlass(g, area, 5);
+    }
+
+private:
+    void tick()
+    {
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        if (on || wasOn)
+            repaint();
+        wasOn = on;
+    }
+
+    const juce::Colour deep { 0xff0b2a32 }, spark { 0xffff8a3c };
     const std::atomic<float>* active;
     bool wasOn = true;
     juce::VBlankAttachment frames { this, [this] { tick(); } };
@@ -3632,6 +3861,16 @@ public:
             moodringScreen = std::make_unique<MoodringScreen>(state, prefix);
             addAndMakeVisible(*moodringScreen);
         }
+        if (prefix.endsWith("timedebt_"))
+        {
+            timeDebtScreen = std::make_unique<TimeDebtScreen>(state, prefix);
+            addAndMakeVisible(*timeDebtScreen);
+        }
+        if (prefix.endsWith("ricochet_"))
+        {
+            ricochetScreen = std::make_unique<RicochetScreen>(state, prefix);
+            addAndMakeVisible(*ricochetScreen);
+        }
         patchKey = std::make_unique<PatchKey>(state, prefix);
         // The card's two levels, on the dock bar beside the patch key. Built unconditionally: every card has them.
         dryDot = std::make_unique<LevelDot>(state, prefix + "dry_dot", false, CartridgeImages::panelText(type));
@@ -3689,7 +3928,8 @@ public:
                 : prefix.endsWith("compressor_") ? "grip" : prefix.endsWith("pigment_") ? "rate"
                 : prefix.endsWith("cell_") ? "mode"
                 : prefix.endsWith("riptide_") ? "catch" : prefix.endsWith("paradox_") ? "pitch"
-                : prefix.endsWith("moodring_") ? "mood" : nullptr;
+                : prefix.endsWith("moodring_") ? "mood" : prefix.endsWith("timedebt_") ? "capture"
+                : prefix.endsWith("ricochet_") ? "interval" : nullptr;
             if (quickParameter != nullptr)
             {
                 const auto id = prefix + quickParameter;
@@ -3828,6 +4068,20 @@ public:
             paradoxScreen->source = std::move(source);
     }
 
+    // Supplies the live schedule for the screen on a TIME DEBT card.
+    void setTimeDebtSource(std::function<TimeDebtPicture()> source)
+    {
+        if (timeDebtScreen)
+            timeDebtScreen->source = std::move(source);
+    }
+
+    // Supplies the live particles for the screen on a RICOCHET card.
+    void setRicochetSource(std::function<RicochetPicture()> source)
+    {
+        if (ricochetScreen)
+            ricochetScreen->source = std::move(source);
+    }
+
     // Supplies the live chroma for the screen on a Moodring card.
     void setMoodringSource(std::function<MoodringPicture()> source)
     {
@@ -3940,6 +4194,10 @@ public:
             paradoxScreen->setBounds(retro::cardScreen(type));
         if (moodringScreen)
             moodringScreen->setBounds(retro::cardScreen(type));
+        if (timeDebtScreen)
+            timeDebtScreen->setBounds(retro::cardScreen(type));
+        if (ricochetScreen)
+            ricochetScreen->setBounds(retro::cardScreen(type));
         if (!tapeValues.empty())
             reels.setBounds(retro::tapeWindowBounds(getLocalBounds()).getSmallestIntegerContainer());
     }
@@ -4081,6 +4339,8 @@ private:
     std::unique_ptr<RiptideScreen> riptideScreen;
     std::unique_ptr<ParadoxScreen> paradoxScreen;
     std::unique_ptr<MoodringScreen> moodringScreen;
+    std::unique_ptr<TimeDebtScreen> timeDebtScreen;
+    std::unique_ptr<RicochetScreen> ricochetScreen;
     std::unique_ptr<ImpulseScreen> impulseScreen;
     std::unique_ptr<ResonatorScreen> resonatorScreen;
     std::unique_ptr<VocoderScreen> vocoderScreen;
@@ -10883,6 +11143,10 @@ private:
                         slot->drawer->setParadoxSource([this, instance] { return model.paradoxPicture(instance); });
                     if (juce::String(modules[type].prefix) == "moodring")
                         slot->drawer->setMoodringSource([this, instance] { return model.moodringPicture(instance); });
+                    if (juce::String(modules[type].prefix) == "timedebt")
+                        slot->drawer->setTimeDebtSource([this, instance] { return model.timeDebtPicture(instance); });
+                    if (juce::String(modules[type].prefix) == "ricochet")
+                        slot->drawer->setRicochetSource([this, instance] { return model.ricochetPicture(instance); });
                     if (juce::String(modules[type].prefix) == "cell")
                         slot->drawer->setCellSource([this, instance] { return model.cellPicture(instance); });
                     if (juce::String(modules[type].prefix) == "pigment")

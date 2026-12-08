@@ -84,7 +84,7 @@ struct CartridgeIds
     const char* active;
 };
 
-inline constexpr std::array<CartridgeIds, 25> cartridgeIds {{
+inline constexpr std::array<CartridgeIds, 27> cartridgeIds {{
     { "tape", "tape_active" }, { "tremolo", "tremolo_active" }, { "saturation", "saturation_active" },
     { "resampler", "resampler_active" }, { "chorus", "chorus_active" }, { "delay", "delay_active" },
     { "reverse", "reverse_active" }, { "reverb", "reverb_active" }, { "stretch", "stretch_active" },
@@ -94,7 +94,8 @@ inline constexpr std::array<CartridgeIds, 25> cartridgeIds {{
     { "tonewheel", "tonewheel_active" }, { "slurry", "slurry_active" },
     { "compressor", "compressor_active" }, { "pigment", "pigment_active" },
     { "cell", "cell_active" }, { "riptide", "riptide_active" },
-    { "paradox", "paradox_active" }, { "moodring", "moodring_active" } }};
+    { "paradox", "paradox_active" }, { "moodring", "moodring_active" },
+    { "timedebt", "timedebt_active" }, { "ricochet", "ricochet_active" } }};
 
 inline std::string cartridgeOf(const char* id)
 {
@@ -138,9 +139,9 @@ inline float impulseIndex(const char* name)
 
 // Settings for the cartridges no factory preset uses, so Generate can reach every effect in the rack. They are not
 // listed in the preset menu.
-inline const std::array<Preset, 30>& generatorExtras()
+inline const std::array<Preset, 39>& generatorExtras()
 {
-    static const std::array<Preset, 30> extras {{
+    static const std::array<Preset, 39> extras {{
         { "Stretch Swell", 2, {{ "stretch_active", 1 }, { "stretch_engine", 0 }, { "stretch_length", 2 },
             { "stretch_shape", 3 }, { "stretch_ratio", 3, 1 }, { "stretch_start", 0 }, { "stretch_land", 70, 15 },
             { "stretch_mix", 55, 10 }} },
@@ -231,7 +232,57 @@ inline const std::array<Preset, 30>& generatorExtras()
         // Only the moved notes, with the drums and the room left behind: the eerie pad inside a loop.
         { "Moodring Ghost Chord", 4, {{ "moodring_active", 1 }, { "moodring_flip", 100 }, { "moodring_mood", 6 },
             { "moodring_key", 0 }, { "moodring_grip", 35, 10 }, { "moodring_body", 25, 15 },
-            { "moodring_sift", 100 }, { "moodring_mix", 100 }} }
+            { "moodring_sift", 100 }, { "moodring_mix", 100 }} },
+        // TIME DEBT and RICOCHET. These nine are the audition starting points named in the two design briefs,
+        // entered as written there. They are NOT tuned settings: nobody has listened to them yet, and the briefs
+        // say so in as many words. They exist so there is something to audition from, and each one should be
+        // revised or dropped once it has been heard on real material.
+        //
+        // Vowel Ransom: a stable vocal body stretched, pitch rising smoothly with the debt, poured back.
+        { "Time Debt Vowel Ransom", 2, {{ "timedebt_active", 1 }, { "timedebt_borrow", 55, 10 },
+            { "timedebt_pressure", 45, 10 }, { "timedebt_repay", 40, 10 }, { "timedebt_landing", 40 },
+            { "timedebt_texture", 35, 10 }, { "timedebt_mode", 0 }, { "timedebt_capture", 2 },
+            { "timedebt_recipe", 0 }, { "timedebt_policy", 0 }, { "timedebt_mix", 100 }} },
+        // Rubber Deadline: a larger debt on a melodic sample, bending down as it builds, rushed back late.
+        { "Time Debt Rubber Deadline", 2, {{ "timedebt_active", 1 }, { "timedebt_borrow", 85, 8 },
+            { "timedebt_pressure", 70, 12 }, { "timedebt_repay", 75, 10 }, { "timedebt_landing", 20 },
+            { "timedebt_texture", 45, 12 }, { "timedebt_mode", 0 }, { "timedebt_capture", 2 },
+            { "timedebt_recipe", 1 }, { "timedebt_policy", 1 }, { "timedebt_mix", 100 }} },
+        // Beat Collector: drums, with the attacks protected and the catch-up taken in steps between them.
+        { "Time Debt Beat Collector", 2, {{ "timedebt_active", 1 }, { "timedebt_borrow", 45, 10 },
+            { "timedebt_pressure", 25, 8 }, { "timedebt_repay", 85, 8 }, { "timedebt_landing", 45 },
+            { "timedebt_texture", 15, 8 }, { "timedebt_mode", 0 }, { "timedebt_capture", 2 },
+            { "timedebt_recipe", 0 }, { "timedebt_policy", 2 }, { "timedebt_mix", 100 }} },
+        // Slow Panic: a mixed loop in Fluid mode, the whole gesture as hard as it goes, barely landing.
+        { "Time Debt Slow Panic", 2, {{ "timedebt_active", 1 }, { "timedebt_borrow", 90, 8 },
+            { "timedebt_pressure", 90, 8 }, { "timedebt_repay", 60, 12 }, { "timedebt_landing", 12 },
+            { "timedebt_texture", 70, 12 }, { "timedebt_mode", 1 }, { "timedebt_capture", 2 },
+            { "timedebt_recipe", 2 }, { "timedebt_policy", 1 }, { "timedebt_mix", 100 }} },
+        // Held Breath: a sustained instrument over two bars, the debt growing gently and landing long.
+        { "Time Debt Held Breath", 1, {{ "timedebt_active", 1 }, { "timedebt_borrow", 30, 8 },
+            { "timedebt_pressure", 30, 8 }, { "timedebt_repay", 25, 10 }, { "timedebt_landing", 65 },
+            { "timedebt_texture", 40, 10 }, { "timedebt_mode", 0 }, { "timedebt_capture", 3 },
+            { "timedebt_recipe", 0 }, { "timedebt_policy", 0 }, { "timedebt_mix", 100 }} },
+        // Glass Fight: plucks and percussion trading articulation hard, over short lives.
+        { "Ricochet Glass Fight", 2, {{ "ricochet_active", 1 }, { "ricochet_population", 70, 10 },
+            { "ricochet_speed", 65, 10 }, { "ricochet_collision", 85, 8 }, { "ricochet_instability", 40, 12 },
+            { "ricochet_lifetime", 25, 10 }, { "ricochet_mode", 0 }, { "ricochet_interval", 3 },
+            { "ricochet_mix", 100 }} },
+        // Vocal Pinball: phrases launched on their own anchors, contours traded, some rebounds reversed.
+        { "Ricochet Vocal Pinball", 2, {{ "ricochet_active", 1 }, { "ricochet_population", 50, 10 },
+            { "ricochet_speed", 45, 10 }, { "ricochet_collision", 75, 10 }, { "ricochet_instability", 55, 12 },
+            { "ricochet_lifetime", 60, 12 }, { "ricochet_mode", 0 }, { "ricochet_interval", 0 },
+            { "ricochet_mix", 100 }} },
+        // Broken Arpeggio: melodic plucks, moderate spread, the collisions allowed octaves and fifths.
+        { "Ricochet Broken Arpeggio", 2, {{ "ricochet_active", 1 }, { "ricochet_population", 65, 10 },
+            { "ricochet_speed", 55, 10 }, { "ricochet_collision", 60, 10 }, { "ricochet_instability", 30, 10 },
+            { "ricochet_lifetime", 50, 12 }, { "ricochet_mode", 0 }, { "ricochet_interval", 2 },
+            { "ricochet_mix", 100 }} },
+        // Low Collision: bass, few voices, long lives, octaves only and a conservative exchange.
+        { "Ricochet Low Collision", 1, {{ "ricochet_active", 1 }, { "ricochet_population", 35, 8 },
+            { "ricochet_speed", 30, 8 }, { "ricochet_collision", 45, 10 }, { "ricochet_instability", 15, 8 },
+            { "ricochet_lifetime", 70, 10 }, { "ricochet_mode", 0 }, { "ricochet_interval", 1 },
+            { "ricochet_mix", 100 }} }
     }};
     return extras;
 }
