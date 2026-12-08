@@ -10,3 +10,6 @@ __pycache__/
 /d
 .DS_Store
 build-lab/
+
+# Audition renders exported by the test suites; audio, not source.
+Auditions/
