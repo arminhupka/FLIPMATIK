@@ -34,18 +34,20 @@ struct Theme
 };
 
 // Panel colours follow the original hand-painted finishes.
-constexpr std::array<juce::uint32, 27> faceColours {
+constexpr std::array<juce::uint32, 29> faceColours {
     0xffc8b38c, 0xff8a3a2c, 0xff9c7040, 0xff44515b, 0xffc2581c, 0xff4e3444, 0xff5a613d, 0xff3c5a5f, 0xff2d2b52,
     0xff2b2e33, 0xff1f4a3b, 0xff2b2a5c, 0xff5b2e1c, 0xffd8c8a2, 0xff1f3d4a, 0xff4b1d3f, 0xff1b1b1f, 0xff4a2f1e, 0xff26361a,
     0xff53121f, 0xff14161c, 0xffa81c14, 0xff7fae9f,
     0xffb9c43a, 0xff5b2a6e,
-    0xff1a2742, 0xff2f7f99 };
-constexpr std::array<juce::uint32, 27> inspectorColours {
+    0xff1a2742, 0xff2f7f99,
+    0xff6a5a7a, 0xff1d6b5a };
+constexpr std::array<juce::uint32, 29> inspectorColours {
     0xff4c443f, 0xff4d393a, 0xff4a3c31, 0xff384044, 0xff4f3e30, 0xff403742, 0xff3e4238, 0xff2f4044, 0xff2c2a42,
     0xff2a2d31, 0xff233a32, 0xff29284a, 0xff3e2a22, 0xff4a4237, 0xff22343c, 0xff3a2233, 0xff2a2224, 0xff33221a, 0xff1d2a14,
     0xff3a2026, 0xff1f2230, 0xff472220, 0xff3c4f48,
     0xff3f4420, 0xff3a2642,
-    0xff252a3a, 0xff28434c };
+    0xff252a3a, 0xff28434c,
+    0xff352e3f, 0xff1e3a34 };
 // Paradox's acid oscilloscope yellow over its own ink, and Moodring's plum and the glow it turns to.
 const Colour paradoxAcid { 0xffe4f05c };
 const Colour paradoxInk { 0xff23280f };
@@ -56,6 +58,12 @@ const Colour debtInk { 0xff0d1322 };
 const Colour ricochetSpark { 0xffff8a3c };
 const Colour ricochetDeep { 0xff0b2a32 };
 const Colour moodGlow { 0xffeab6ff };
+// FALSE MEMORY's pale lilac over its own violet ink, and MOLTING's chitin amber over its shell green. Neither
+// pair is any other card's: nothing else in the rack is a dusty violet and nothing else is this green.
+const Colour memoryLilac { 0xffe6c9f2 };
+const Colour memoryInk { 0xff1b1424 };
+const Colour moltAmber { 0xffe4b94c };
+const Colour moltShell { 0xff07231d };
 
 // The VHS sleeve's rainbow, red through blue.
 constexpr std::array<juce::uint32, 5> vhsRainbow { 0xffe8362f, 0xfff28c1c, 0xfff5cf1d, 0xff3fb24c, 0xff2c7fd6 };
@@ -114,7 +122,7 @@ bool hasHeader(size_t effect)
     return effect == 0 || effect == 4 || effect == 5 || effect == 7 || effect == 8 || effect == 9 || effect == 10 || effect == 11
         || effect == 12 || effect == 13 || effect == 14 || effect == 15 || effect == 16 || effect == 18
         || effect == 19 || effect == 20 || effect == 21 || effect == 22 || effect == 23 || effect == 24
-        || effect == 25 || effect == 26;
+        || effect == 25 || effect == 26 || effect == 27 || effect == 28;
 }
 // Every card whose face art draws a header band belongs in the list above, and a card left out of it is not a
 // cosmetic matter: cardLayout stretches a headerless card's controls up from y = 44 to y = 16, which walks them
@@ -906,38 +914,142 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
         }
         case 26: // RICOCHET: two trails that meet once and leave with each other's behaviour.
         {
-            verticalFill(g, a, Colour(0xff103f4a), Colour(0xff05171c));
+            // The label is small and sits behind an inner shadow, a top reflection and a diagonal glint, so a
+            // picture made of thin low-alpha strokes disappears into it -- which is exactly what the first
+            // version of this did. Everything here is sized from the area rather than in fixed pixels, drawn at
+            // full alpha, and carries real mass: a pale ground, a dark line, solid particles and a flash with a
+            // halo. It has to read at the cartridge's label size, not only on the panel.
+            const auto w = a.getWidth(), h = a.getHeight();
+            const auto unit = juce::jmax(1.2f, juce::jmin(w, h) * .055f);
+            verticalFill(g, a, Colour(0xff4fb3c9), Colour(0xff10505f));
             g.fillRect(a);
-            const auto meet = Point(a.getCentreX(), a.getCentreY());
-            const auto reach = a.getWidth() * .38f;
-            const auto rise = a.getHeight() * .26f;
-            // Incoming: one running fast and flat, the other slow and steep.
+
+            const auto meet = Point(a.getCentreX() + w * .04f, a.getCentreY());
+            const auto reach = w * .42f;
+            const auto rise = h * .3f;
+
+            // The line the particles run on, dark against the pale ground.
+            g.setColour(ricochetDeep);
+            g.drawLine(a.getX() + w * .06f, meet.y, a.getRight() - w * .06f, meet.y, unit * .7f);
+
             for (int side = 0; side < 2; ++side)
             {
                 const auto sign = side == 0 ? -1.f : 1.f;
+                // Incoming, in the dark ink: one running flat and one steep.
                 juce::Path in;
                 in.startNewSubPath(meet.x - reach, meet.y + sign * rise);
                 in.lineTo(meet.x, meet.y);
-                g.setColour(ricochetSpark.withAlpha(.45f));
-                g.strokePath(in, juce::PathStrokeType(side == 0 ? 2.2f : 1.2f));
-                // Leaving the other way with the other one's step: the exchange, not a reflection.
+                g.setColour(ricochetDeep);
+                g.strokePath(in, juce::PathStrokeType(side == 0 ? unit * 1.5f : unit * .8f,
+                                                      juce::PathStrokeType::curved,
+                                                      juce::PathStrokeType::rounded));
+                // Leaving with the other one's step, in the spark: the exchange, not a reflection. The thick
+                // trail goes out thin and the thin one goes out thick, which is the whole rule in one picture.
                 juce::Path out;
                 out.startNewSubPath(meet.x, meet.y);
-                const auto steps = 7;
-                for (int i = 1; i <= steps; ++i)
+                for (int k = 1; k <= 7; ++k)
                 {
-                    const auto t = static_cast<float>(i) / static_cast<float>(steps);
-                    out.lineTo(meet.x + reach * t, meet.y - sign * rise * t
-                                                 * (side == 0 ? 1.f : .45f));
+                    const auto t = static_cast<float>(k) / 7.f;
+                    out.lineTo(meet.x + reach * t, meet.y - sign * rise * t * (side == 0 ? 1.f : .45f));
                 }
-                g.setColour(ricochetSpark.withAlpha(.9f));
-                g.strokePath(out, juce::PathStrokeType(side == 0 ? 1.2f : 2.2f));
+                g.setColour(ricochetSpark);
+                g.strokePath(out, juce::PathStrokeType(side == 0 ? unit * .8f : unit * 1.5f,
+                                                       juce::PathStrokeType::curved,
+                                                       juce::PathStrokeType::rounded));
+                // A solid particle at each end, so the picture has weight away from the centre.
+                const auto before = Point(meet.x - reach, meet.y + sign * rise);
+                const auto after = Point(meet.x + reach, meet.y - sign * rise * (side == 0 ? 1.f : .45f));
+                g.setColour(ricochetDeep);
+                g.fillEllipse(before.x - unit, before.y - unit, unit * 2.f, unit * 2.f);
+                g.setColour(ricochetSpark);
+                g.fillEllipse(after.x - unit * 1.2f, after.y - unit * 1.2f, unit * 2.4f, unit * 2.4f);
             }
-            // The collision.
-            g.setColour(ricochetSpark);
-            g.fillEllipse(meet.x - 3.4f, meet.y - 3.4f, 6.8f, 6.8f);
-            g.setColour(ricochetSpark.withAlpha(.22f));
-            g.fillEllipse(meet.x - 9.f, meet.y - 9.f, 18.f, 18.f);
+
+            // The collision: a halo, a dark ring to hold it off the ground, and a solid flash.
+            g.setColour(ricochetSpark.withAlpha(.45f));
+            g.fillEllipse(meet.x - unit * 3.4f, meet.y - unit * 3.4f, unit * 6.8f, unit * 6.8f);
+            g.setColour(ricochetDeep);
+            g.fillEllipse(meet.x - unit * 2.f, meet.y - unit * 2.f, unit * 4.f, unit * 4.f);
+            g.setColour(Colour(0xfffff0d8));
+            g.fillEllipse(meet.x - unit * 1.3f, meet.y - unit * 1.3f, unit * 2.6f, unit * 2.6f);
+            break;
+        }
+        case 27: // FALSE MEMORY: a remembered phrase -- marks moved off their own ghosts, with one gone.
+        {
+            // Sized from the area and drawn at full alpha for the same reason RICOCHET's is: this picture also
+            // has to read at the cartridge label's size, under an inner shadow and a diagonal glint.
+            const auto w = a.getWidth(), h = a.getHeight();
+            const auto unit = juce::jmax(1.2f, juce::jmin(w, h) * .055f);
+            verticalFill(g, a, Colour(0xff8d7ba3), Colour(0xff2a2038));
+            g.fillRect(a);
+
+            const auto line = a.getCentreY() + h * .16f;
+            g.setColour(memoryInk);
+            g.drawLine(a.getX() + w * .08f, line, a.getRight() - w * .08f, line, unit * .6f);
+
+            // Five places in the phrase. Three are remembered where they were, one has moved and one is gone;
+            // every original place is still marked, which is what makes it a memory of this phrase and not
+            // another one. The pattern is fixed, not random: the label has to look the same on every card.
+            constexpr std::array<float, 5> places { .14f, .32f, .5f, .68f, .86f };
+            constexpr std::array<float, 5> shift { 0.f, .07f, 0.f, -.05f, 0.f };
+            constexpr std::array<float, 5> height { .52f, .78f, .34f, .62f, 0.f };
+            for (size_t i = 0; i < places.size(); ++i)
+            {
+                const auto was = a.getX() + w * (.1f + places[i] * .8f);
+                // The place it came from: a faint upright, always drawn.
+                g.setColour(memoryInk.withAlpha(.55f));
+                g.drawLine(was, line - h * .3f, was, line, unit * .45f);
+                if (height[i] <= 0.f)
+                    continue;   // forgotten: the ghost is all there is
+                const auto now = was + shift[i] * w;
+                const auto top = line - h * .42f * height[i] - h * .08f;
+                if (shift[i] != 0.f)
+                {
+                    g.setColour(memoryLilac.withAlpha(.35f));
+                    g.fillRect(AreaF(was - unit * .6f, top, unit * 1.2f, line - top));
+                }
+                g.setColour(memoryLilac);
+                g.fillRect(AreaF(now - unit * .75f, top, unit * 1.5f, line - top));
+                g.setColour(Colour(0xfffff0d8));
+                g.fillEllipse(now - unit * .9f, top - unit * .9f, unit * 1.8f, unit * 1.8f);
+            }
+            break;
+        }
+        case 28: // MOLTING: one form shed into a larger one, the husk left where it was.
+        {
+            const auto w = a.getWidth(), h = a.getHeight();
+            const auto unit = juce::jmax(1.2f, juce::jmin(w, h) * .055f);
+            verticalFill(g, a, Colour(0xff2f9c84), Colour(0xff06211b));
+            g.fillRect(a);
+
+            const auto line = a.getCentreY() + h * .22f;
+            g.setColour(moltShell);
+            g.drawLine(a.getX() + w * .08f, line, a.getRight() - w * .08f, line, unit * .6f);
+
+            // Three stages of one thing: the first husk, the second, and what came out. Each is further along
+            // the line, taller and narrower than the last, and the one that has been left behind is an outline.
+            for (int stage = 0; stage < 3; ++stage)
+            {
+                const auto u = static_cast<float>(stage) * .5f;
+                const auto x = a.getX() + w * (.22f + .28f * static_cast<float>(stage));
+                const auto tall = h * (.3f + .26f * u) * 1.2f;
+                const auto wide = unit * (3.2f - 1.1f * u);
+                const auto body = AreaF(x - wide * .5f, line - tall, wide, tall);
+                if (stage < 2)
+                {
+                    // Shed: an open outline, split where the new form left through.
+                    g.setColour(moltShell);
+                    g.drawRoundedRectangle(body, wide * .35f, unit * .55f);
+                    g.setColour(Colour(0xff2f9c84));
+                    g.fillRect(AreaF(body.getX() + wide * .2f, body.getY() + tall * .34f, wide * .6f, tall * .24f));
+                    continue;
+                }
+                // The living one, solid, with its own highlight.
+                g.setColour(moltAmber);
+                g.fillRoundedRectangle(body, wide * .35f);
+                g.setColour(Colour(0xfffff0d8));
+                g.fillEllipse(body.getCentreX() - unit * .8f, body.getY() + tall * .12f, unit * 1.6f, unit * 1.6f);
+            }
             break;
         }
         case 24: // Moodring: a triad with its third stepped down, the other two exactly where they were.
@@ -2145,6 +2257,84 @@ void debtRow(juce::Graphics& g, AreaF band, juce::Random& random)
 }
 
 // A spark rule over deep teal, RICOCHET's divider under its header.
+void memoryRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.45f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    g.setGradientFill(ColourGradient(memoryInk, x0, y, memoryLilac, x1, y, false));
+    g.drawLine(x0, y, x1, y, 1.8f);
+}
+// The card's whole idea in one band: a row of events where a few have been displaced, one is missing, and the
+// place each displaced one came from is left as a faint ghost. Nothing here is random noise -- the ghost is
+// what makes the picture about a remembered phrase rather than a shuffled one.
+void memoryRow(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto line = band.getCentreY();
+    g.setColour(memoryInk.withAlpha(.8f));
+    g.drawLine(band.getX(), line, band.getRight(), line, 1.f);
+    const auto count = juce::jmax(6, static_cast<int>(band.getWidth() / 24.f));
+    for (int i = 0; i < count; ++i)
+    {
+        const auto was = band.getX() + band.getWidth() * (static_cast<float>(i) + .5f) / static_cast<float>(count);
+        const auto roll = random.nextFloat();
+        if (roll < .14f)
+        {
+            // Forgotten: only the place it used to be.
+            g.setColour(memoryInk.withAlpha(.35f));
+            g.drawLine(was, line - band.getHeight() * .22f, was, line + band.getHeight() * .22f, 1.f);
+            continue;
+        }
+        const auto moved = roll < .45f;
+        const auto now = was + (moved ? (random.nextFloat() * 2.f - 1.f) * band.getWidth() / static_cast<float>(count) * .45f : 0.f);
+        if (moved)
+        {
+            g.setColour(memoryLilac.withAlpha(.22f));
+            g.fillRect(AreaF(was - 1.f, line - band.getHeight() * .3f, 2.f, band.getHeight() * .6f));
+        }
+        const auto height = band.getHeight() * (moved ? .62f : .44f);
+        g.setColour(moved ? memoryLilac.withAlpha(.95f) : memoryLilac.withAlpha(.6f));
+        g.fillRect(AreaF(now - 1.3f, line - height * .5f, 2.6f, height));
+    }
+}
+void moltRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.45f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    g.setGradientFill(ColourGradient(moltShell, x0, y, moltAmber, x1, y, false));
+    g.drawLine(x0, y, x1, y, 1.8f);
+}
+// Successive moults: the same form repeated across the band, each one further from the first, the discarded
+// husk of each left behind it as an outline. The last one is broken open, which is where the card ends up.
+void moltRow(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto line = band.getCentreY();
+    g.setColour(moltShell.withAlpha(.8f));
+    g.drawLine(band.getX(), line, band.getRight(), line, 1.f);
+    const auto count = juce::jmax(4, static_cast<int>(band.getWidth() / 34.f));
+    for (int i = 0; i < count; ++i)
+    {
+        const auto u = static_cast<float>(i) / static_cast<float>(juce::jmax(1, count - 1));
+        const auto x = band.getX() + band.getWidth() * (static_cast<float>(i) + .5f) / static_cast<float>(count);
+        const auto height = band.getHeight() * (.3f + .5f * u);
+        const auto width = 3.4f - 1.6f * u;
+        const auto last = i == count - 1;
+        // The husk, a little behind and a little smaller.
+        g.setColour(moltShell.withAlpha(.5f));
+        g.drawRoundedRectangle(AreaF(x - 5.f - width * .5f, line - height * .4f, width, height * .8f), width * .4f, 1.f);
+        g.setColour(moltAmber.withAlpha(last ? .95f : .45f + .35f * u));
+        if (last)
+        {
+            // Broken open: two halves with the gap between them.
+            g.fillRect(AreaF(x - width * .5f, line - height * .5f, width, height * .36f));
+            g.fillRect(AreaF(x - width * .5f, line + height * .14f, width, height * .36f));
+            g.setColour(moltAmber.withAlpha(.3f));
+            g.fillEllipse(x - width, line - width, width * 2.f, width * 2.f);
+            continue;
+        }
+        g.fillRoundedRectangle(AreaF(x - width * .5f, line - height * .5f, width, height), width * .4f);
+        juce::ignoreUnused(random);
+    }
+}
 void ricochetRule(juce::Graphics& g, float x0, float x1, float y)
 {
     g.setColour(Colours::black.withAlpha(.45f));
@@ -2347,7 +2537,12 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
     // radius that comes back rounds the plate into an ellipse.
     static constexpr std::array<float, faceColours.size()> corners { 8.f, 14.f, 12.f, 5.f, 24.f, 10.f, 6.f, 16.f,
                                                                      11.f, 7.f, 13.f, 9.f, 15.f, 10.f, 12.f, 9.f,
-                                                                     6.f, 11.f, 9.f, 10.f, 7.f, 13.f, 15.f };
+                                                                     6.f, 11.f, 9.f, 10.f, 7.f, 13.f, 15.f,
+                                                                     11.f, 14.f, 10.f, 12.f, 9.f, 13.f };
+    // This list was four entries short of its own size, so Paradox, Moodring, TIME DEBT and RICOCHET read a
+    // zero out of the tail and drew square plates while every other card's were rounded. It is the same defect
+    // the list in cartridge() carries a static_assert against; this one now has its own.
+    static_assert(corners.back() > 0.f, "every effect needs a plate radius; the last entry is still unset");
     const auto e = safeEffect(effect);
     const auto whole = area.toFloat().reduced(.5f);
     const auto sx = whole.getWidth() / 240.f, sy = whole.getHeight() / 242.f;
@@ -2699,6 +2894,32 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
                 ricochetRule(g, face.getX(), face.getRight(), split);
                 ricochetRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f),
                             random);
+                break;
+            }
+            case 27: // FALSE MEMORY: violet flake under an ink header, a lilac rule and the displaced events.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff241c30), Colour(0xff0d0912));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.11f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                memoryRule(g, face.getX(), face.getRight(), split);
+                memoryRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f),
+                          random);
+                break;
+            }
+            case 28: // MOLTING: chitin flake under a shell header, an amber rule and the successive moults.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff0c342b), Colour(0xff041512));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.12f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                moltRule(g, face.getX(), face.getRight(), split);
+                moltRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f),
+                        random);
                 break;
             }
             case 24: // Moodring: plum flake under a near-black header, a glowing rule and the twelve classes.
@@ -3098,6 +3319,86 @@ void title(juce::Graphics& g, Area area, const juce::String& text, size_t effect
             g.strokePath(wave, juce::PathStrokeType(1.4f));
             break;
         }
+        // Both of these were falling through to the default, which prints a dark teal on cream. On these two
+        // cards' near-black headers that is the same mistake Riptide, Paradox and Moodring were fixed for: the
+        // name was there and could not be read. Each now prints in the pale half of its own pair.
+        case 25: // Brass on the midnight header, followed by columns crowding up to a boundary.
+        {
+            print(Colours::black.withAlpha(.7f), 0, 1.2f);
+            print(debtBrass);
+            for (int i = 0; i < 4; ++i)
+            {
+                // Leaning back, then crowded, then the boundary they all land on.
+                const auto x = ink.getRight() + 5.f + static_cast<float>(i) * 4.4f;
+                const auto owed = i < 2 ? .35f + .3f * static_cast<float>(i) : .95f;
+                g.setColour(debtBrass.withAlpha(i == 3 ? .95f : .45f + .2f * static_cast<float>(i)));
+                g.fillRect(AreaF(x - 1.4f, ink.getBottom() - ink.getHeight() * owed * .7f,
+                                 i == 3 ? 2.2f : 2.8f, ink.getHeight() * owed * .7f));
+            }
+            break;
+        }
+        case 26: // Spark on the deep header, followed by two particles and the flash between them.
+        {
+            print(Colours::black.withAlpha(.7f), 0, 1.2f);
+            print(ricochetSpark);
+            const auto y = ink.getCentreY();
+            const auto from = ink.getRight() + 5.f;
+            g.setColour(ricochetSpark.withAlpha(.4f));
+            g.drawLine(from, y, from + 14.f, y, 1.4f);
+            // Two particles with the collision between them, bright enough to read at a glance.
+            for (const auto at : { from + 1.f, from + 13.f })
+            {
+                g.setColour(ricochetSpark.withAlpha(.95f));
+                g.fillEllipse(at - 2.f, y - 2.f, 4.f, 4.f);
+            }
+            g.setColour(ricochetSpark.withAlpha(.3f));
+            g.fillEllipse(from + 3.f, y - 4.f, 8.f, 8.f);
+            g.setColour(Colour(0xfffff0d8));
+            g.fillEllipse(from + 5.2f, y - 1.8f, 3.6f, 3.6f);
+            break;
+        }
+        case 27: // Lilac on the ink header, followed by three marks, the middle one moved off its own ghost.
+        {
+            print(Colours::black.withAlpha(.7f), 0, 1.2f);
+            print(memoryLilac);
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto x = ink.getRight() + 5.f + static_cast<float>(i) * 5.f;
+                // The middle one has been displaced, and where it used to be is still faintly there. That is
+                // the difference between this card and a shuffler, so it is what the mark shows.
+                const auto moved = i == 1;
+                if (moved)
+                {
+                    g.setColour(memoryLilac.withAlpha(.25f));
+                    g.fillRect(AreaF(x - 1.7f, ink.getY(), 3.4f, ink.getHeight() * .62f));
+                }
+                g.setColour(memoryLilac.withAlpha(moved ? .95f : .55f));
+                g.fillRect(AreaF(x - 1.7f + (moved ? 2.6f : 0.f), ink.getY() + (moved ? ink.getHeight() * .18f : 0.f),
+                                 3.4f, ink.getHeight() * .62f));
+            }
+            break;
+        }
+        case 28: // Amber on the shell header, followed by three husks, the last one broken open.
+        {
+            print(Colours::black.withAlpha(.7f), 0, 1.2f);
+            print(moltAmber);
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto x = ink.getRight() + 5.f + static_cast<float>(i) * 5.2f;
+                const auto height = ink.getHeight() * (.38f + .16f * static_cast<float>(i));
+                const auto y = ink.getCentreY() - height * .5f;
+                g.setColour(moltAmber.withAlpha(.4f + .25f * static_cast<float>(i)));
+                if (i == 2)
+                {
+                    // Shed: two halves with the gap the new form left through.
+                    g.fillRect(AreaF(x - 1.5f, y, 3.f, height * .38f));
+                    g.fillRect(AreaF(x - 1.5f, y + height * .62f, 3.f, height * .38f));
+                    break;
+                }
+                g.fillRect(AreaF(x - 1.5f, y, 3.f, height));
+            }
+            break;
+        }
         case 24: // Glow on the near-black header, followed by a third stepping down a semitone.
         {
             print(Colours::black.withAlpha(.7f), 0, 1.2f);
@@ -3268,7 +3569,11 @@ std::array<CardTile, 4> cardLayout(size_t effect)
         // TIME DEBT: the real schedule and the debt under it fill the top, knobs in a row below.
         case 25:
         // RICOCHET: the particle line and the stored bank fill the top, knobs in a row below.
-        case 26: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
+        case 26:
+        // FALSE MEMORY: the recipe timeline fills the top, knobs in a row below.
+        case 27:
+        // MOLTING: the voice timeline and the stage trace fill the top, knobs in a row below.
+        case 28: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
         default: return { small(6, 46, 84, 84), hero(96, 46, 138, 98), small(6, 138, 84, 86), small(118, 144, 100, 82) };
     }
 }
@@ -3276,7 +3581,7 @@ std::array<CardTile, 4> cardLayout(size_t effect)
 Area cardScreen(size_t effect)
 {
     const auto e = safeEffect(effect);
-    return (e >= 8 && e <= 15) || (e >= 19 && e <= 26) ? Area(8, 50, 224, 80) : Area();
+    return (e >= 8 && e <= 15) || (e >= 19 && e <= 28) ? Area(8, 50, 224, 80) : Area();
 }
 
 void electricFrame(juce::Graphics& g, AreaF frame, float reach, float intensity, juce::uint32 seed)
@@ -3433,7 +3738,8 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
     static constexpr std::array<float, faceColours.size()> corners { 10.f, 16.f, 14.f, 7.f, 26.f, 12.f, 8.f, 18.f,
                                                                      13.f, 9.f, 15.f, 11.f, 17.f, 12.f, 14.f, 11.f,
                                                                      8.f, 13.f, 11.f, 12.f, 9.f, 15.f, 17.f,
-                                                                     13.f, 16.f, 12.f, 14.f };
+                                                                     13.f, 16.f, 12.f, 14.f,
+                                                                     13.f, 15.f };
     static_assert(corners.back() > 0.f, "every effect needs a corner radius; the last entry is still unset");
     const auto e = safeEffect(effect);
     const auto whole = area.toFloat().reduced(1);
@@ -3697,6 +4003,20 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
                 g.fillRect(header);
                 ricochetRule(g, face.getX(), face.getRight(), split);
                 ricochetRow(g, bottomBand.reduced(14, 1), random);
+                break;
+            case 27: // FALSE MEMORY: violet flake under an ink header, a lilac rule and the displaced events.
+                metalFlake(g, body, colour, random, 2600);
+                verticalFill(g, header, Colour(0xff241c30), Colour(0xff0d0912));
+                g.fillRect(header);
+                memoryRule(g, face.getX(), face.getRight(), split);
+                memoryRow(g, bottomBand.reduced(14, 1), random);
+                break;
+            case 28: // MOLTING: chitin flake under a shell header, an amber rule and the successive moults.
+                metalFlake(g, body, colour, random, 2600);
+                verticalFill(g, header, Colour(0xff0c342b), Colour(0xff041512));
+                g.fillRect(header);
+                moltRule(g, face.getX(), face.getRight(), split);
+                moltRow(g, bottomBand.reduced(14, 1), random);
                 break;
             case 24: // Moodring: plum flake under a near-black header, a glowing rule and the twelve classes.
                 metalFlake(g, body, colour, random, 2600);
@@ -4120,6 +4440,28 @@ void knob(juce::Graphics& g, Point c, float diameter, float angle, size_t effect
             matte(g, c, r - 1.5f, Colour(0xff236878));
             edgeLight(g, c, r);
             indexLine(g, c, angle, r * .6f, r * .92f, line, ricochetSpark);
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            break;
+        }
+        case 27: // FALSE MEMORY: a dusty violet skirt with a lilac index under a polished chrome cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xffa294b4));
+            matte(g, c, r - 1.5f, Colour(0xff584a68));
+            edgeLight(g, c, r);
+            indexLine(g, c, angle, r * .6f, r * .92f, line, memoryLilac);
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            break;
+        }
+        case 28: // MOLTING: a chitin green skirt with an amber index under a polished chrome cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xff4fae98));
+            matte(g, c, r - 1.5f, Colour(0xff175a4b));
+            edgeLight(g, c, r);
+            indexLine(g, c, angle, r * .6f, r * .92f, line, moltAmber);
             capShadow(g, c, r * .52f);
             turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
             break;

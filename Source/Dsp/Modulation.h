@@ -91,6 +91,14 @@ enum ModTarget
     timeDebtTextureTarget, timeDebtMixTarget,
     ricochetPopulationTarget, ricochetSpeedTarget, ricochetCollisionTarget, ricochetInstabilityTarget,
     ricochetLifetimeTarget, ricochetMixTarget,
+    // FALSE MEMORY and MOLTING open a THIRD run of dot pairs. The second run ends at ricochetWetDotTarget and
+    // is closed by the knob targets appended after it, so there is nowhere to put these two pairs that keeps
+    // that run contiguous -- and inserting a target anywhere but the end re-points every cable a user has
+    // already drawn. A new run costs one more branch in dryDotTarget() and nothing else, so each pair of cards
+    // added from here starts one.
+    falseMemoryDryDotTarget, falseMemoryWetDotTarget, moltingDryDotTarget, moltingWetDotTarget,
+    falseMemoryForgetTarget, falseMemoryRearrangeTarget, falseMemoryInheritTarget, falseMemoryMixTarget,
+    moltingMutationTarget, moltingStagesTarget, moltingLifetimeTarget, moltingScatterTarget, moltingMixTarget,
     modTargetCount
 };
 // A card's two dots, by module index. The pairs sit together at the end of ModTarget in Module order.
@@ -98,12 +106,18 @@ enum ModTarget
 // since then cannot join that run -- inserting a target anywhere but the end re-points every cable already
 // drawn -- so its pair is appended at the end instead and found by counting on from the first of them.
 inline constexpr size_t dottedInRun = 23;
+// Where the second run of pairs gives way to the third. Modules 0 to 22 count along tapeDryDotTarget, 23 to 26
+// along paradoxDryDotTarget, and 27 and up along falseMemoryDryDotTarget.
+inline constexpr size_t dottedInSecondRun = 27;
 inline constexpr ModTarget dryDotTarget(size_t module)
 {
     if (module < dottedInRun)
         return static_cast<ModTarget>(static_cast<int>(tapeDryDotTarget) + 2 * static_cast<int>(module));
-    return static_cast<ModTarget>(static_cast<int>(paradoxDryDotTarget)
-                                  + 2 * static_cast<int>(module - dottedInRun));
+    if (module < dottedInSecondRun)
+        return static_cast<ModTarget>(static_cast<int>(paradoxDryDotTarget)
+                                      + 2 * static_cast<int>(module - dottedInRun));
+    return static_cast<ModTarget>(static_cast<int>(falseMemoryDryDotTarget)
+                                  + 2 * static_cast<int>(module - dottedInSecondRun));
 }
 inline constexpr ModTarget wetDotTarget(size_t module)
 {
@@ -121,6 +135,11 @@ static_assert(dryDotTarget(23) == paradoxDryDotTarget && wetDotTarget(23) == par
 static_assert(dryDotTarget(24) == moodringDryDotTarget && wetDotTarget(24) == moodringWetDotTarget);
 static_assert(dryDotTarget(25) == timeDebtDryDotTarget && wetDotTarget(25) == timeDebtWetDotTarget);
 static_assert(dryDotTarget(26) == ricochetDryDotTarget && wetDotTarget(26) == ricochetWetDotTarget);
+static_assert(dryDotTarget(27) == falseMemoryDryDotTarget && wetDotTarget(27) == falseMemoryWetDotTarget);
+static_assert(dryDotTarget(28) == moltingDryDotTarget && wetDotTarget(28) == moltingWetDotTarget);
+static_assert(static_cast<int>(moltingWetDotTarget) - static_cast<int>(falseMemoryDryDotTarget) == 3,
+              "The third run of dot pairs is no longer contiguous: a target was appended between them, and the "
+              "two newest cards' dots now land on whatever was inserted.");
 
 using ModOffsets = std::array<float, modTargetCount>;
 // A cable drives one copy of an effect (the first, second, ... cartridge of its type in the rack), so offsets are kept per copy.
@@ -556,6 +575,15 @@ private:
             names.add(juce::String("Time Debt ") + knob);
         for (const auto* knob : { "Population", "Speed", "Collision", "Instability", "Lifetime", "Mix" })
             names.add(juce::String("Ricochet ") + knob);
+        // The third run of dots, then their knobs, in the order the targets are declared in.
+        names.add("False Memory Dry Level");
+        names.add("False Memory Wet Level");
+        names.add("Molting Dry Level");
+        names.add("Molting Wet Level");
+        for (const auto* knob : { "Forget", "Rearrange", "Inherit", "Mix" })
+            names.add(juce::String("False Memory ") + knob);
+        for (const auto* knob : { "Mutation", "Stages", "Lifetime", "Scatter", "Mix" })
+            names.add(juce::String("Molting ") + knob);
         // One name per target, or a cable lands on the wrong knob. The editor's own test walks every target and
         // checks each name against the parameter it is meant to drive; this catches the count on the spot.
         jassert(names.size() == static_cast<int>(modTargetCount));

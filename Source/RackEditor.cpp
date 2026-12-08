@@ -1008,6 +1008,9 @@ public:
             // the same reason Moodring is on this list.
             case 25: // TIME DEBT
             case 26: // RICOCHET
+            // FALSE MEMORY's dusty violet and MOLTING's chitin green, for the same reason.
+            case 27: // FALSE MEMORY
+            case 28: // MOLTING
                 return cream;
             default:
                 return metalInk;
@@ -1642,7 +1645,9 @@ constexpr std::array<FeatureKnobs, editorModuleCount> featured {{
     {{ "recast", "fold", "pulse", "mix" }},
     {{ "flip", "grip", "body", "mix" }},
     {{ "borrow", "pressure", "repay", "mix" }},
-    {{ "population", "speed", "collision", "mix" }}
+    {{ "population", "speed", "collision", "mix" }},
+    {{ "forget", "rearrange", "inherit", "mix" }},
+    {{ "mutation", "stages", "scatter", "mix" }}
 }};
 static_assert(featured.back().knobs[0] != nullptr, "every card needs its four face knobs named");
 
@@ -2598,6 +2603,222 @@ private:
 // stored events, one cell each, lit by how loud that event was; the two cells of the last collision flash. The
 // bar on the right is how much of the per-tick collision budget is in use, which is what Population and Speed
 // are really setting.
+// The recipe FALSE MEMORY is playing, across the phrase: how loud it is, and how much of what is heard at each
+// point came from somewhere else. The reattributed part is drawn over the level rather than beside it, because
+// the card's question is always "how much of this is still the phrase I played".
+class FalseMemoryScreen final : public juce::Component
+{
+public:
+    FalseMemoryScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : active(state.getRawParameterValue(prefix + "active"))
+    {
+        setComponentID(prefix + "screen");
+        setTitle("Recipe timeline and generation of the False Memory card");
+        setInterceptsMouseClicks(false, false);
+    }
+
+    std::function<FalseMemoryPicture()> source;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        g.setColour(juce::Colours::white.withAlpha(.14f));
+        g.drawRoundedRectangle(area.translated(0, 1), 5, 1);
+        g.setColour(juce::Colour(0xff17101f));
+        g.fillRoundedRectangle(area, 5);
+        g.setGradientFill(juce::ColourGradient(lilac.withAlpha(.08f), 0, area.getBottom(),
+                                               juce::Colours::transparentBlack, 0, area.getCentreY(), false));
+        g.fillRoundedRectangle(area, 5);
+        g.setColour(juce::Colours::black.withAlpha(.6f));
+        g.drawRoundedRectangle(area, 5, 1);
+
+        const auto alpha = on ? 1.f : .35f;
+        const auto picture = on && source ? source() : FalseMemoryPicture {};
+        auto body = area.reduced(9, 0).withTrimmedTop(15).withTrimmedBottom(4);
+        const auto generations = body.removeFromBottom(6.f);
+        const auto base = body.getBottom();
+
+        g.setColour(deep.brighter(.4f).withAlpha(.4f * alpha));
+        g.drawLine(body.getX(), base, body.getRight(), base, 1.f);
+
+        // The timeline. Every point gets a column; the part of it that was reattributed is drawn in the bright
+        // half of the pair, the part that is still the phrase as played in the dim half.
+        const auto step = body.getWidth() / static_cast<float>(picture.level.size());
+        for (size_t i = 0; i < picture.level.size(); ++i)
+        {
+            const auto level = juce::jlimit(0.f, 1.f, picture.level[i]);
+            if (level <= .001f)
+                continue;
+            const auto changed = juce::jlimit(0.f, 1.f, picture.changed[i]);
+            const auto height = body.getHeight() * level;
+            const auto x = body.getX() + step * static_cast<float>(i);
+            const auto column = juce::Rectangle<float>(x + .4f, base - height, juce::jmax(1.f, step - .8f), height);
+            g.setColour(deep.brighter(.6f).withAlpha(.55f * alpha));
+            g.fillRect(column);
+            if (changed > .01f)
+            {
+                g.setColour(lilac.withAlpha((.35f + .55f * changed) * alpha));
+                g.fillRect(column.withTrimmedTop(column.getHeight() * (1.f - changed)));
+            }
+        }
+
+        // Where playback has reached.
+        if (picture.learned)
+        {
+            const auto x = body.getX() + body.getWidth() * juce::jlimit(0.f, 1.f, picture.position);
+            g.setColour(lilac.withAlpha(.7f * alpha));
+            g.drawLine(x, body.getY(), x, base, 1.f);
+        }
+
+        // The accepted generations, with the selected one lit. A card that has accepted nothing is all dark.
+        const auto cell = generations.getWidth() / static_cast<float>(memoryGenerations);
+        for (int i = 0; i < memoryGenerations; ++i)
+        {
+            const auto exists = i < picture.accepted;
+            const auto here = i == picture.generation;
+            const auto box = juce::Rectangle<float>(generations.getX() + cell * static_cast<float>(i) + .6f,
+                                                    generations.getY(), juce::jmax(1.2f, cell - 1.2f),
+                                                    generations.getHeight());
+            g.setColour(! exists ? deep.brighter(.2f).withAlpha(.25f * alpha)
+                        : here ? lilac.withAlpha(.95f * alpha) : lilac.withAlpha(.4f * alpha));
+            g.fillRect(box);
+        }
+
+        const auto status = area.reduced(7, 3).removeFromTop(12);
+        g.setFont(readoutFont(10.5f));
+        g.setColour(lilac.withAlpha(.8f * alpha));
+        // One word for the card's state, in the order that matters: locked beats frozen, and a card that has
+        // learned nothing says so rather than showing a generation it does not have.
+        g.drawText(! picture.learned ? "LISTENING" : picture.locked ? "LOCKED" : picture.frozen ? "FROZEN"
+                                                   : "G" + juce::String(picture.generation + 1) + "/" + juce::String(juce::jmax(1, picture.accepted)),
+                   status, juce::Justification::centredLeft);
+        g.setColour(lilac.withAlpha(.6f * alpha));
+        g.drawText(juce::String(picture.events) + "E  " + juce::String(picture.sources) + "S  "
+                       + juce::String(picture.voices) + "V",
+                   status, juce::Justification::centredRight);
+        retro::crtGlass(g, area, 5);
+    }
+
+private:
+    void tick()
+    {
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        if (on || wasOn)
+            repaint();
+        wasOn = on;
+    }
+
+    const juce::Colour deep { 0xff2a2038 }, lilac { 0xffe6c9f2 };
+    const std::atomic<float>* active;
+    bool wasOn = true;
+    juce::VBlankAttachment frames { this, [this] { tick(); } };
+};
+
+// MOLTING's output over the phrase, with how far through its graph the loudest voice is at each point. The
+// stage trace is a separate line rather than a colour on the level, because the two move independently: a
+// voice can be at its quietest in the middle of its loudest stage.
+class MoltingScreen final : public juce::Component
+{
+public:
+    MoltingScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : active(state.getRawParameterValue(prefix + "active"))
+    {
+        setComponentID(prefix + "screen");
+        setTitle("Voice timeline and stage trace of the Molting card");
+        setInterceptsMouseClicks(false, false);
+    }
+
+    std::function<MoltingPicture()> source;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        g.setColour(juce::Colours::white.withAlpha(.14f));
+        g.drawRoundedRectangle(area.translated(0, 1), 5, 1);
+        g.setColour(juce::Colour(0xff06211b));
+        g.fillRoundedRectangle(area, 5);
+        g.setGradientFill(juce::ColourGradient(amber.withAlpha(.08f), 0, area.getBottom(),
+                                               juce::Colours::transparentBlack, 0, area.getCentreY(), false));
+        g.fillRoundedRectangle(area, 5);
+        g.setColour(juce::Colours::black.withAlpha(.6f));
+        g.drawRoundedRectangle(area, 5, 1);
+
+        const auto alpha = on ? 1.f : .35f;
+        const auto picture = on && source ? source() : MoltingPicture {};
+        auto body = area.reduced(9, 0).withTrimmedTop(15).withTrimmedBottom(4);
+        const auto stages = body.removeFromBottom(7.f);
+        const auto base = body.getBottom();
+
+        g.setColour(shell.brighter(.4f).withAlpha(.4f * alpha));
+        g.drawLine(body.getX(), base, body.getRight(), base, 1.f);
+
+        const auto step = body.getWidth() / static_cast<float>(picture.level.size());
+        for (size_t i = 0; i < picture.level.size(); ++i)
+        {
+            const auto level = juce::jlimit(0.f, 1.f, picture.level[i]);
+            if (level <= .001f)
+                continue;
+            const auto height = body.getHeight() * level;
+            const auto x = body.getX() + step * static_cast<float>(i);
+            g.setColour(amber.withAlpha((.3f + .5f * level) * alpha));
+            g.fillRect(juce::Rectangle<float>(x + .4f, base - height, juce::jmax(1.f, step - .8f), height));
+        }
+
+        // How far through its graph the loudest voice is, as a line across the band below. A flat run is one
+        // long stage; the steps are where the card moves on.
+        juce::Path trace;
+        auto started = false;
+        for (size_t i = 0; i < picture.stage.size(); ++i)
+        {
+            if (picture.level[i] <= .001f)
+                continue;
+            const auto x = stages.getX() + stages.getWidth() * (static_cast<float>(i) + .5f)
+                         / static_cast<float>(picture.stage.size());
+            const auto y = stages.getBottom() - stages.getHeight() * juce::jlimit(0.f, 1.f, picture.stage[i]);
+            started ? trace.lineTo(x, y) : trace.startNewSubPath(x, y);
+            started = true;
+        }
+        g.setColour(amber.withAlpha(.75f * alpha));
+        g.strokePath(trace, juce::PathStrokeType(1.2f));
+
+        if (picture.learned)
+        {
+            const auto x = body.getX() + body.getWidth() * juce::jlimit(0.f, 1.f, picture.position);
+            g.setColour(amber.withAlpha(.7f * alpha));
+            g.drawLine(x, body.getY(), x, base, 1.f);
+        }
+
+        const auto status = area.reduced(7, 3).removeFromTop(12);
+        g.setFont(readoutFont(10.5f));
+        g.setColour(amber.withAlpha(.8f * alpha));
+        g.drawText(! picture.learned ? "LISTENING" : picture.locked ? "LOCKED" : picture.frozen ? "FROZEN"
+                                                   : juce::String(picture.stageIndex + 1) + "/"
+                                                         + juce::String(juce::jmax(1, picture.stageCount)),
+                   status, juce::Justification::centredLeft);
+        g.setColour(amber.withAlpha(.6f * alpha));
+        g.drawText(juce::String(picture.events) + "E  " + juce::String(picture.voices) + "V  "
+                       + juce::String(picture.fragments) + "F",
+                   status, juce::Justification::centredRight);
+        retro::crtGlass(g, area, 5);
+    }
+
+private:
+    void tick()
+    {
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        if (on || wasOn)
+            repaint();
+        wasOn = on;
+    }
+
+    const juce::Colour shell { 0xff07231d }, amber { 0xffe4b94c };
+    const std::atomic<float>* active;
+    bool wasOn = true;
+    juce::VBlankAttachment frames { this, [this] { tick(); } };
+};
+
 class RicochetScreen final : public juce::Component
 {
 public:
@@ -3871,6 +4092,16 @@ public:
             ricochetScreen = std::make_unique<RicochetScreen>(state, prefix);
             addAndMakeVisible(*ricochetScreen);
         }
+        if (prefix.endsWith("falsememory_"))
+        {
+            falseMemoryScreen = std::make_unique<FalseMemoryScreen>(state, prefix);
+            addAndMakeVisible(*falseMemoryScreen);
+        }
+        if (prefix.endsWith("molting_"))
+        {
+            moltingScreen = std::make_unique<MoltingScreen>(state, prefix);
+            addAndMakeVisible(*moltingScreen);
+        }
         patchKey = std::make_unique<PatchKey>(state, prefix);
         // The card's two levels, on the dock bar beside the patch key. Built unconditionally: every card has them.
         dryDot = std::make_unique<LevelDot>(state, prefix + "dry_dot", false, CartridgeImages::panelText(type));
@@ -3929,7 +4160,8 @@ public:
                 : prefix.endsWith("cell_") ? "mode"
                 : prefix.endsWith("riptide_") ? "catch" : prefix.endsWith("paradox_") ? "pitch"
                 : prefix.endsWith("moodring_") ? "mood" : prefix.endsWith("timedebt_") ? "capture"
-                : prefix.endsWith("ricochet_") ? "interval" : nullptr;
+                : prefix.endsWith("ricochet_") ? "interval"
+                : prefix.endsWith("falsememory_") ? "capture" : prefix.endsWith("molting_") ? "family" : nullptr;
             if (quickParameter != nullptr)
             {
                 const auto id = prefix + quickParameter;
@@ -4076,6 +4308,18 @@ public:
     }
 
     // Supplies the live particles for the screen on a RICOCHET card.
+    void setFalseMemorySource(std::function<FalseMemoryPicture()> source)
+    {
+        if (falseMemoryScreen)
+            falseMemoryScreen->source = std::move(source);
+    }
+
+    void setMoltingSource(std::function<MoltingPicture()> source)
+    {
+        if (moltingScreen)
+            moltingScreen->source = std::move(source);
+    }
+
     void setRicochetSource(std::function<RicochetPicture()> source)
     {
         if (ricochetScreen)
@@ -4198,6 +4442,10 @@ public:
             timeDebtScreen->setBounds(retro::cardScreen(type));
         if (ricochetScreen)
             ricochetScreen->setBounds(retro::cardScreen(type));
+        if (falseMemoryScreen)
+            falseMemoryScreen->setBounds(retro::cardScreen(type));
+        if (moltingScreen)
+            moltingScreen->setBounds(retro::cardScreen(type));
         if (!tapeValues.empty())
             reels.setBounds(retro::tapeWindowBounds(getLocalBounds()).getSmallestIntegerContainer());
     }
@@ -4341,6 +4589,8 @@ private:
     std::unique_ptr<MoodringScreen> moodringScreen;
     std::unique_ptr<TimeDebtScreen> timeDebtScreen;
     std::unique_ptr<RicochetScreen> ricochetScreen;
+    std::unique_ptr<FalseMemoryScreen> falseMemoryScreen;
+    std::unique_ptr<MoltingScreen> moltingScreen;
     std::unique_ptr<ImpulseScreen> impulseScreen;
     std::unique_ptr<ResonatorScreen> resonatorScreen;
     std::unique_ptr<VocoderScreen> vocoderScreen;
@@ -11147,6 +11397,10 @@ private:
                         slot->drawer->setTimeDebtSource([this, instance] { return model.timeDebtPicture(instance); });
                     if (juce::String(modules[type].prefix) == "ricochet")
                         slot->drawer->setRicochetSource([this, instance] { return model.ricochetPicture(instance); });
+                    if (juce::String(modules[type].prefix) == "falsememory")
+                        slot->drawer->setFalseMemorySource([this, instance] { return model.falseMemoryPicture(instance); });
+                    if (juce::String(modules[type].prefix) == "molting")
+                        slot->drawer->setMoltingSource([this, instance] { return model.moltingPicture(instance); });
                     if (juce::String(modules[type].prefix) == "cell")
                         slot->drawer->setCellSource([this, instance] { return model.cellPicture(instance); });
                     if (juce::String(modules[type].prefix) == "pigment")

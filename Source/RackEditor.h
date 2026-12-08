@@ -17,6 +17,8 @@
 #include "Moodring.h"
 #include "TimeDebt.h"
 #include "Ricochet.h"
+#include "FalseMemory.h"
+#include "Molting.h"
 
 #include "licensing/LicenseManager.h"
 
@@ -25,7 +27,7 @@
 
 namespace rack
 {
-inline constexpr size_t editorModuleCount = 27;
+inline constexpr size_t editorModuleCount = 29;
 // The patch buses that run alongside the rack's main signal path; see
 // docs/superpowers/specs/2026-12-07-patch-bus-routing-design.md.
 inline constexpr int busCount = 2;
@@ -102,6 +104,8 @@ public:
     virtual TimeDebtPicture timeDebtPicture(int instance) const = 0;
     // RICOCHET's particles, where they are on the line and which stored event each one is playing.
     virtual RicochetPicture ricochetPicture(int instance) const = 0;
+    virtual FalseMemoryPicture falseMemoryPicture(int instance) const = 0;
+    virtual MoltingPicture moltingPicture(int instance) const = 0;
 
     // The photograph Pigment has been given, reduced to the numbers that drive the sound. One picture is shared by
     // every copy of the card, and it is the DNA rather than the file that the session saves.

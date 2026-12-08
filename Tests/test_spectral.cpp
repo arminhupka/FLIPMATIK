@@ -476,7 +476,7 @@ void v7SessionLoads()
     processor->getStateInformation(saved);
     auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
     check(xml != nullptr, "The saved state should be XML");
-    check(xml->getIntAttribute("stateVersion") == 25, "New sessions should be saved as state version 25");
+    check(xml->getIntAttribute("stateVersion") == 27, "New sessions should be saved as state version 27");
 
     // A version 7 rack: tape, grain, then a second copy of tape (numbered from 11 then, from 20 now).
     constexpr uint64_t customRack = uint64_t { 1 } << 63;
@@ -892,7 +892,7 @@ void sonicCellDoesSomethingOutOfTheBox()
     // And the card's own report says it is transporting, not merely shaping gains.
     std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
     setParam(*processor, "cell_active", 1);
-    check(getParam(*processor, "cell_mode") >= 2.5f, "A new SONIC CELL does not open in Transport");
+    check(getParam(*processor, "cell_mode") >= .5f, "A new SONIC CELL does not open in Transport");
     check(getParam(*processor, "cell_transport") > 20.0f, "A new SONIC CELL opens with nothing to transport");
 }
 
@@ -918,8 +918,10 @@ void sessionsKeepTheDefaultsTheyWereMixedAgainst()
     check(std::abs(getParam(*processor, "pigment_track")) < .01f,
           "A session saved before Pigment followed the melody came back following it: "
               + std::to_string(getParam(*processor, "pigment_track")));
-    check(std::abs(getParam(*processor, "cell_mode") - 1.0f) < .01f,
-          "A session saved before SONIC CELL had Transport came back in it: "
+    // Before Transport existed the card opened in Motion, and Motion has since been removed; such a session
+    // now opens in Evolve, which is where every pre-Transport mode is mapped.
+    check(std::abs(getParam(*processor, "cell_mode")) < .01f,
+          "A session saved before SONIC CELL had Transport came back in Transport: "
               + std::to_string(getParam(*processor, "cell_mode")));
     check(std::abs(getParam(*processor, "cell_transport")) < .01f,
           "A session saved before SONIC CELL could transport came back transporting: "
@@ -928,14 +930,14 @@ void sessionsKeepTheDefaultsTheyWereMixedAgainst()
     // And a session that DID store them keeps what it stored.
     std::unique_ptr<juce::AudioProcessor> second(createPluginFilter());
     setParam(*second, "pigment_track", 40);
-    setParam(*second, "cell_mode", 2);
+    setParam(*second, "cell_mode", 1);
     setParam(*second, "cell_transport", 80);
     juce::MemoryBlock kept;
     second->getStateInformation(kept);
     std::unique_ptr<juce::AudioProcessor> third(createPluginFilter());
     third->setStateInformation(kept.getData(), static_cast<int>(kept.getSize()));
     check(std::abs(getParam(*third, "pigment_track") - 40.0f) < .5f, "A stored Pigment Follow was overwritten");
-    check(std::abs(getParam(*third, "cell_mode") - 2.0f) < .01f, "A stored SONIC CELL mode was overwritten");
+    check(std::abs(getParam(*third, "cell_mode") - 1.0f) < .01f, "A stored SONIC CELL mode was overwritten");
     check(std::abs(getParam(*third, "cell_transport") - 80.0f) < .5f, "A stored Transport amount was overwritten");
 }
 
@@ -1543,16 +1545,19 @@ void theCellsModesAreDifferentSounds()
     base.seed = 1;
     base.mix = 1;
 
-    std::array<std::array<double, bands>, 3> each {};
-    for (int m = 0; m < 3; ++m)
+    // Two modes now. Recombine and Motion were removed because all four sat close enough together to read as
+    // one; what is left has to be further apart than that, which is what this measures.
+    constexpr int modes = 2;
+    std::array<std::array<double, bands>, modes> each {};
+    for (int m = 0; m < modes; ++m)
     {
         auto controls = base;
         controls.mode = m;
         each[static_cast<size_t>(m)] = profileOf(controls);
     }
-    const char* names[3] = { "Recombine", "Motion", "Evolve" };
-    for (int a = 0; a < 3; ++a)
-        for (int b = a + 1; b < 3; ++b)
+    const char* names[modes] = { "Evolve", "Transport" };
+    for (int a = 0; a < modes; ++a)
+        for (int b = a + 1; b < modes; ++b)
         {
             const auto gap = apart(each[static_cast<size_t>(a)], each[static_cast<size_t>(b)]);
             std::cout << "  cell modes: " << names[a] << " against " << names[b] << " is " << gap
@@ -1570,14 +1575,18 @@ void theCellsModesAreDifferentSounds()
         high.*knob = 1.0f;
         return apart(profileOf(low), profileOf(high));
     };
-    const auto byMotion = swing(static_cast<int>(rack::SonicCellMode::motion), &rack::SonicCellControls::motion);
+    const auto byMotion = swing(static_cast<int>(rack::SonicCellMode::evolve), &rack::SonicCellControls::motion);
     const auto byEvolve = swing(static_cast<int>(rack::SonicCellMode::evolve), &rack::SonicCellControls::evolve);
-    std::cout << "  cell modes: the Motion knob moves Motion " << byMotion << " dB, and Evolve moves Evolve "
-              << byEvolve << " dB\n";
-    check(byMotion > 1.5, "SONIC CELL's Motion knob does nothing in Motion mode: " + std::to_string(byMotion)
+    const auto inTransport = swing(static_cast<int>(rack::SonicCellMode::transport),
+                                   &rack::SonicCellControls::motion);
+    std::cout << "  cell modes: the Motion knob moves Evolve " << byMotion << " dB and Transport "
+              << inTransport << " dB, and Evolve moves Evolve " << byEvolve << " dB\n";
+    check(byMotion > 1.5, "SONIC CELL's Motion knob does nothing in Evolve: " + std::to_string(byMotion)
                               + " dB across its whole range");
     check(byEvolve > 1.5, "SONIC CELL's Evolve knob does nothing in Evolve mode: " + std::to_string(byEvolve)
                               + " dB across its whole range");
+    check(inTransport > 1.5, "SONIC CELL's Motion knob does nothing in Transport: "
+                                 + std::to_string(inTransport) + " dB across its whole range");
 }
 
 // Mutation at zero must be the input again, at the card's own delay, to well under a decibel of a decibel. Nothing
@@ -1666,7 +1675,9 @@ void cellDependsOnWhatItHeard()
     {
         rack::SonicCellControls controls;
         controls.mutation = mutation;
-        controls.mode = static_cast<int>(rack::SonicCellMode::recombine);
+        // What Recombine used to be: Evolve with no trajectory asked for and its own chain not running.
+        controls.mode = static_cast<int>(rack::SonicCellMode::evolve);
+        controls.motion = 0;
         controls.distance = 1;      // the most contrasting donor there is
         controls.punch = 0;         // measure the transplant, not the attack protection
         controls.bassProtect = false;
@@ -1753,7 +1764,7 @@ void cellTransportCost()
         const auto took = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
         return (x.size() / rate) / took; // times realtime
     };
-    const auto gain = run(static_cast<int>(rack::SonicCellMode::motion), 0.0f);
+    const auto gain = run(static_cast<int>(rack::SonicCellMode::evolve), 0.0f);
     const auto moved = run(static_cast<int>(rack::SonicCellMode::transport), 1.0f);
     std::cout << "  transport: gain engine " << gain << "x realtime, transport " << moved << "x realtime\n";
     check(moved > 20.0, "Transport is too expensive to put several of in a rack: only "
@@ -1825,7 +1836,7 @@ void cellTransportPutsEnergyWhereThereWasNone()
         return throughCell(recipient, controls, &cell);
     };
 
-    const auto gain = run(static_cast<int>(rack::SonicCellMode::motion), 0.0f);
+    const auto gain = run(static_cast<int>(rack::SonicCellMode::evolve), 0.0f);
     const auto moved = run(static_cast<int>(rack::SonicCellMode::transport), 1.0f);
     const auto from = recipient.size() / 3;
     const auto count = recipient.size() - from - 1;
@@ -1902,7 +1913,10 @@ void cellTransportZeroIsTheBaseline()
         return throughCell(recipient, controls, &cell);
     };
 
-    const auto baseline = run(static_cast<int>(rack::SonicCellMode::motion), 0.0f);
+    // Evolve with its own knob at zero IS the engine Transport adds the warp to, which is why the Evolve
+    // knob rather than the mode now gates the broadband envelope: the two modes have to meet somewhere for
+    // this relationship to be checkable at all, and Motion -- the mode it used to be anchored to -- is gone.
+    const auto baseline = run(static_cast<int>(rack::SonicCellMode::evolve), 0.0f);
     const auto atZero = run(static_cast<int>(rack::SonicCellMode::transport), 0.0f);
     auto worst = 0.0f, loudest = 0.0f;
     for (size_t i = 0; i < baseline.size(); ++i)
@@ -2001,7 +2015,8 @@ void cellDistanceChoosesADifferentDonor()
         controls.distance = distance;
         controls.punch = 0;
         controls.bassProtect = false;
-        controls.mode = static_cast<int>(rack::SonicCellMode::recombine);
+        controls.mode = static_cast<int>(rack::SonicCellMode::evolve);
+        controls.motion = 0;
         rack::SonicCell cell;
         cell.setPresent(true, true);
         cell.prepare(rate, controls);
@@ -2018,7 +2033,9 @@ void cellDistanceChoosesADifferentDonor()
 }
 
 // Motion is the claim that moves the card past a history-conditioned equaliser, so it must do something the
-// static mode does not, on the same history and the same input.
+// static shape transfer does not, on the same history and the same input. With Recombine and Motion removed
+// the comparison is between the knob's ends rather than between two modes, and the floor it has to beat is the
+// card's own repeatability: the same settings twice.
 void cellMotionIsNotTheStaticShape()
 {
     constexpr double rate = 48000;
@@ -2038,15 +2055,17 @@ void cellMotionIsNotTheStaticShape()
         throughCell(history, controls, &cell);
         return throughCell(recipient, controls, &cell);
     };
-    const auto still = run(static_cast<int>(rack::SonicCellMode::recombine), 1.0f);
-    const auto moving = run(static_cast<int>(rack::SonicCellMode::motion), 1.0f);
-    const auto off = run(static_cast<int>(rack::SonicCellMode::motion), 0.0f);
+    const auto still = run(static_cast<int>(rack::SonicCellMode::evolve), 0.0f);
+    const auto moving = run(static_cast<int>(rack::SonicCellMode::evolve), 1.0f);
+    const auto off = run(static_cast<int>(rack::SonicCellMode::evolve), 0.0f);
     auto against = 0.0, matching = 0.0;
     for (size_t i = recipient.size() / 3; i < still.size(); ++i)
     {
         against += std::abs(static_cast<double>(still[i]) - moving[i]);
         matching += std::abs(static_cast<double>(still[i]) - off[i]);
     }
+    std::cout << "  cell motion: the knob moves the output " << against << " against a run-to-run floor of "
+              << matching << "\n";
     check(against > matching * 4.0 + 1e-6,
           "Motion did nothing the static shape was not already doing: " + std::to_string(against) + " against "
               + std::to_string(matching));
@@ -2357,7 +2376,8 @@ void cellMutationFadesRatherThanSnaps()
 {
     constexpr double rate = 48000;
     rack::SonicCellControls controls;
-    controls.mode = static_cast<int>(rack::SonicCellMode::recombine);
+    controls.mode = static_cast<int>(rack::SonicCellMode::evolve);
+    controls.motion = 0;
     controls.mutation = 1;
     controls.punch = 0;
     controls.bassProtect = false;
@@ -3265,6 +3285,33 @@ void todaysSessionReopens()
     std::cout << "  spectral: a session saved by this build reopens with its knobs where they were\n";
 }
 
+// SONIC CELL's four modes became two. A stored mode is an index into that list, so a session saved at version
+// 25 or earlier has to be moved: index 3 does not even exist any more. Recombine, Motion and Evolve all land on
+// Evolve, Transport stays Transport.
+void theCellModesAreRemapped()
+{
+    for (const auto [stored, wanted] : { std::pair { 0, 0 }, std::pair { 1, 0 }, std::pair { 2, 0 },
+                                         std::pair { 3, 1 } })
+    {
+        std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        juce::MemoryBlock saved;
+        processor->getStateInformation(saved);
+        auto xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
+        xml->setAttribute("stateVersion", 25);
+        for (auto* child : xml->getChildWithTagNameIterator("PARAM"))
+            if (child->getStringAttribute("id") == "cell_mode")
+                child->setAttribute("value", stored);
+        juce::MemoryBlock old;
+        juce::AudioProcessor::copyXmlToBinary(*xml, old);
+        processor->setStateInformation(old.getData(), static_cast<int>(old.getSize()));
+        const auto got = getParam(*processor, "cell_mode");
+        check(std::abs(got - static_cast<float>(wanted)) < .01f,
+              "A SONIC CELL mode of " + std::to_string(stored) + " came back as " + std::to_string(got)
+                  + " instead of " + std::to_string(wanted));
+    }
+    std::cout << "  spectral: the four old SONIC CELL modes map onto the two that are left\n";
+}
+
 // Version 24 racks (saved before TIME DEBT and RICOCHET) numbered second copies from 25.
 void v24SessionLoads()
 {
@@ -3615,6 +3662,7 @@ int main(int argc, char** argv)
         v23SessionLoads();
         v24SessionLoads();
         todaysSessionReopens();
+        theCellModesAreRemapped();
         thirtyCardRack();
         shapeCurveSaved();
         factoryPresetsLoad();

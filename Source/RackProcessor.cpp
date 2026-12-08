@@ -28,6 +28,8 @@
 #include "Moodring.h"
 #include "TimeDebt.h"
 #include "Ricochet.h"
+#include "FalseMemory.h"
+#include "Molting.h"
 #include "EffectNames.h"
 #include "Slurry.h"
 #include "TapeTransport.h"
@@ -142,6 +144,13 @@ enum Parameter
     ricochetActive, ricochetPopulation, ricochetSpeed, ricochetCollision, ricochetInstability, ricochetMix,
     ricochetMode, ricochetInterval, ricochetLifetime, ricochetSeed, ricochetLock, ricochetFreeze,
     ricochetTap, ricochetFeed, ricochetDryDot, ricochetWetDot,
+    falseMemoryActive, falseMemoryForget, falseMemoryRearrange, falseMemoryInherit, falseMemoryMix,
+    falseMemoryCapture, falseMemorySeed, falseMemoryGeneration, falseMemoryGenerate, falseMemoryFresh,
+    falseMemoryLock, falseMemoryFreeze, falseMemoryHoldTiming, falseMemoryHoldPitch, falseMemoryHoldBody,
+    falseMemoryTap, falseMemoryFeed, falseMemoryDryDot, falseMemoryWetDot,
+    moltingActive, moltingMutation, moltingStages, moltingLifetime, moltingScatter, moltingMix,
+    moltingCapture, moltingSeed, moltingRange, moltingFamily, moltingRetrigger, moltingProtect,
+    moltingLock, moltingFreeze, moltingTap, moltingFeed, moltingDryDot, moltingWetDot,
     parameterCount
 };
 
@@ -236,7 +245,16 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "timedebt_lock", "timedebt_texture", "timedebt_tap", "timedebt_feed", "timedebt_dry_dot", "timedebt_wet_dot",
     "ricochet_active", "ricochet_population", "ricochet_speed", "ricochet_collision", "ricochet_instability",
     "ricochet_mix", "ricochet_mode", "ricochet_interval", "ricochet_lifetime", "ricochet_seed", "ricochet_lock",
-    "ricochet_freeze", "ricochet_tap", "ricochet_feed", "ricochet_dry_dot", "ricochet_wet_dot"
+    "ricochet_freeze", "ricochet_tap", "ricochet_feed", "ricochet_dry_dot", "ricochet_wet_dot",
+    "falsememory_active", "falsememory_forget", "falsememory_rearrange", "falsememory_inherit",
+    "falsememory_mix", "falsememory_capture", "falsememory_seed", "falsememory_generation",
+    "falsememory_generate", "falsememory_fresh", "falsememory_lock", "falsememory_freeze",
+    "falsememory_hold_timing", "falsememory_hold_pitch", "falsememory_hold_body", "falsememory_tap",
+    "falsememory_feed", "falsememory_dry_dot", "falsememory_wet_dot",
+    "molting_active", "molting_mutation", "molting_stages", "molting_lifetime", "molting_scatter",
+    "molting_mix", "molting_capture", "molting_seed", "molting_range", "molting_family",
+    "molting_retrigger", "molting_protect", "molting_lock", "molting_freeze", "molting_tap",
+    "molting_feed", "molting_dry_dot", "molting_wet_dot"
 };
 
 enum Module
@@ -244,7 +262,8 @@ enum Module
     tapeModule, tremoloModule, saturationModule, resamplerModule, chorusModule, delayModule,
     reverseModule, reverbModule, stretchModule, vhsModule, grainModule, spectralModule, convolutionModule, resonatorModule,
     vocoderModule, pitchModule, destructorModule, tonewheelModule, slurryModule, compressorModule, pigmentModule,
-    cellModule, riptideModule, paradoxModule, moodringModule, timeDebtModule, ricochetModule, moduleCount
+    cellModule, riptideModule, paradoxModule, moodringModule, timeDebtModule, ricochetModule,
+    falseMemoryModule, moltingModule, moduleCount
 };
 using ChainOrder = std::array<Module, moduleCount>;
 // The chain as it runs. A custom rack holds at most cartridgeSlots cards, but a preset's fixed rack runs every effect
@@ -255,7 +274,8 @@ constexpr std::array cartridgePrefixes { "tape_", "tremolo_", "saturation_", "re
                                          "delay_", "reverse_", "reverb_", "stretch_", "vhs_", "grain_", "spectral_",
                                          "convolution_", "resonator_", "vocoder_", "pitch_", "distortion_",
                                          "tonewheel_", "slurry_", "compressor_", "pigment_", "cell_",
-                                         "riptide_", "paradox_", "moodring_", "timedebt_", "ricochet_" };
+                                         "riptide_", "paradox_", "moodring_", "timedebt_", "ricochet_",
+                                         "falsememory_", "molting_" };
 // The modules that existed when the patch buses were added. Their Tap and Feed were registered in one loop; a
 // module appended after them registers its own pair in its own block, so no earlier parameter ever moves.
 constexpr size_t patchedModules = compressorModule + 1;
@@ -265,13 +285,13 @@ constexpr std::array<Parameter, moduleCount> tapParameters {
     reverseTap, reverbTap, stretchTap, vhsTap, grainTap, spectralTap,
     convolutionTap, resonatorTap, vocoderTap, pitchTap, distortionTap, tonewheelTap,
     slurryTap, compressorTap, pigmentTap, cellTap, riptideTap, paradoxTap, moodringTap,
-    timeDebtTap, ricochetTap };
+    timeDebtTap, ricochetTap, falseMemoryTap, moltingTap };
 constexpr std::array<Parameter, moduleCount> feedParameters {
     tapeFeed, tremoloFeed, saturationFeed, resamplerFeed, chorusFeed, delayFeed,
     reverseFeed, reverbFeed, stretchFeed, vhsFeed, grainFeed, spectralFeed,
     convolutionFeed, resonatorFeed, vocoderFeed, pitchFeed, distortionFeed, tonewheelFeed,
     slurryFeed, compressorFeed, pigmentFeed, cellFeed, riptideFeed, paradoxFeed, moodringFeed,
-    timeDebtFeed, ricochetFeed };
+    timeDebtFeed, ricochetFeed, falseMemoryFeed, moltingFeed };
 
 // The dry and wet level of each module, in Module order, so the chain can read them by index.
 constexpr std::array<Parameter, moduleCount> dryParameters {
@@ -281,7 +301,7 @@ constexpr std::array<Parameter, moduleCount> dryParameters {
     convolutionDryDot, resonatorDryDot, vocoderDryDot, pitchDryDot,
     distortionDryDot, tonewheelDryDot, slurryDryDot, compressorDryDot,
     pigmentDryDot, cellDryDot, riptideDryDot, paradoxDryDot, moodringDryDot,
-    timeDebtDryDot, ricochetDryDot };
+    timeDebtDryDot, ricochetDryDot, falseMemoryDryDot, moltingDryDot };
 constexpr std::array<Parameter, moduleCount> wetParameters {
     tapeWetDot, tremoloWetDot, saturationWetDot, resamplerWetDot,
     chorusWetDot, delayWetDot, reverseWetDot, reverbWetDot,
@@ -289,7 +309,7 @@ constexpr std::array<Parameter, moduleCount> wetParameters {
     convolutionWetDot, resonatorWetDot, vocoderWetDot, pitchWetDot,
     distortionWetDot, tonewheelWetDot, slurryWetDot, compressorWetDot,
     pigmentWetDot, cellWetDot, riptideWetDot, paradoxWetDot, moodringWetDot,
-    timeDebtWetDot, ricochetWetDot };
+    timeDebtWetDot, ricochetWetDot, falseMemoryWetDot, moltingWetDot };
 
 // Each card's own Mix, in Module order, so the rack can recover what the card actually added rather than
 // guessing at it. `parameterCount` means the card has no Mix of its own: its output IS its effect, with no
@@ -301,7 +321,7 @@ constexpr std::array<Parameter, moduleCount> mixParameters {
     convolutionMix, resonatorMix, vocoderMix, pitchMix,
     distortionMix, parameterCount, slurryMix, compressorMix,
     pigmentMix, cellMix, riptideMix, paradoxMix, moodringMix,
-    timeDebtMix, ricochetMix };
+    timeDebtMix, ricochetMix, falseMemoryMix, moltingMix };
 
 constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationActive, resamplerActive,
                                         chorusActive, delayActive, reverseActive, reverbActive, stretchActive,
@@ -309,7 +329,7 @@ constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationAc
                                         resonatorActive, vocoderActive, pitchActive, distortionActive,
                                         tonewheelActive, slurryActive, compressorActive, pigmentActive,
                                         cellActive, riptideActive, paradoxActive, moodringActive,
-                                        timeDebtActive, ricochetActive };
+                                        timeDebtActive, ricochetActive, falseMemoryActive, moltingActive };
 // Sessions saved before version 11 packed a custom rack of up to 12 cards into one 64-bit word: 5 bits per slot
 // (instance + 2; 0 ends the list, 1 is an empty slot), with the top bit marking the rack as custom.
 constexpr uint64_t legacyCustomRack = uint64_t{1} << 63;
@@ -463,6 +483,8 @@ struct EffectBank
     rack::Moodring moodringEffect;
     rack::TimeDebt timeDebtEffect;
     rack::Ricochet ricochetEffect;
+    rack::FalseMemory falseMemoryEffect;
+    rack::Molting moltingEffect;
     rack::AnalogMotion analogMotion;
     std::array<juce::SmoothedValue<float>, moduleCount> moduleWet;
     // A cartridge just put into the rack swells in from silence while its card drops out of the dock, instead of
@@ -773,7 +795,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     // has none: the other three are bounded gains on what is already there, and a bounded gain can emphasise but
     // never create, which is why the card read as "doing something, but nothing useful". A session saved before
     // this keeps whichever mode it stored, and one saved before the mode existed at all is put back to Motion.
-    choice(cellMode, "Sonic Cell Mode", { "Recombine", "Motion", "Evolve", "Transport" }, 3);
+    choice(cellMode, "Sonic Cell Mode", rack::SonicCell::modeNames(), 1);
     // Mutation and Punch compound: at the old 50 and 65, a card held at an attack was mutating at 17.5% of full,
     // before the band confidences and the smoothing took their own share of it, and the card read as doing almost
     // nothing. 70 is clearly transformative where it matters and still leaves Punch its whole range to stand the
@@ -1032,6 +1054,49 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(ricochetDryDot, "Ricochet Dry Level", "%", 0, 100, .1f, 100);
     number(ricochetWetDot, "Ricochet Wet Level", "%", 0, 100, .1f, 100);
 
+    // FALSE MEMORY. See Source/Dsp/FalseMemory.h. Generate and Fresh are momentary: the card acts on the rising
+    // edge and browsing a generation never makes one, so a session can be auditioned without changing it.
+    toggle(falseMemoryActive, "False Memory Active", false);
+    number(falseMemoryForget, "False Memory Forget", "%", 0, 100, .1f, 30);
+    number(falseMemoryRearrange, "False Memory Rearrange", "%", 0, 100, .1f, 40);
+    number(falseMemoryInherit, "False Memory Inherit", "%", 0, 100, .1f, 60);
+    number(falseMemoryMix, "False Memory Mix", "%", 0, 100, .1f, 100);
+    choice(falseMemoryCapture, "False Memory Capture", rack::FalseMemory::captureNames(), 2);
+    number(falseMemorySeed, "False Memory Seed", "", 1, 64, 1, 1);
+    number(falseMemoryGeneration, "False Memory Generation", "", 0, 15, 1, 0);
+    toggle(falseMemoryGenerate, "False Memory Generate", false);
+    toggle(falseMemoryFresh, "False Memory Fresh", false);
+    toggle(falseMemoryLock, "False Memory Lock", false);
+    toggle(falseMemoryFreeze, "False Memory Freeze", false);
+    toggle(falseMemoryHoldTiming, "False Memory Hold Timing", false);
+    toggle(falseMemoryHoldPitch, "False Memory Hold Pitch", false);
+    toggle(falseMemoryHoldBody, "False Memory Hold Body", false);
+    choice(falseMemoryTap, "False Memory Tap", { "Off", "A", "B" }, 0);
+    choice(falseMemoryFeed, "False Memory Feed", { "Main", "A", "B" }, 0);
+    number(falseMemoryDryDot, "False Memory Dry Level", "%", 0, 100, .1f, 100);
+    number(falseMemoryWetDot, "False Memory Wet Level", "%", 0, 100, .1f, 100);
+
+    // MOLTING. See Source/Dsp/Molting.h. Mutation at zero is the aligned dry path, so the card's own baseline
+    // is reachable from the knob rather than only from Mix.
+    toggle(moltingActive, "Molting Active", false);
+    number(moltingMutation, "Molting Mutation", "%", 0, 100, .1f, 55);
+    number(moltingStages, "Molting Stages", "%", 0, 100, .1f, 50);
+    number(moltingLifetime, "Molting Lifetime", "%", 0, 100, .1f, 50);
+    number(moltingScatter, "Molting Scatter", "%", 0, 100, .1f, 50);
+    number(moltingMix, "Molting Mix", "%", 0, 100, .1f, 100);
+    choice(moltingCapture, "Molting Capture", rack::Molting::captureNames(), 2);
+    number(moltingSeed, "Molting Seed", "", 1, 64, 1, 1);
+    choice(moltingRange, "Molting Range", rack::Molting::rangeNames(), 1);
+    choice(moltingFamily, "Molting Family", rack::Molting::familyNames(), 0);
+    choice(moltingRetrigger, "Molting Retrigger", rack::Molting::retriggerNames(), 0);
+    number(moltingProtect, "Molting Protect", "%", 0, 100, .1f, 50);
+    toggle(moltingLock, "Molting Lock", false);
+    toggle(moltingFreeze, "Molting Freeze", false);
+    choice(moltingTap, "Molting Tap", { "Off", "A", "B" }, 0);
+    choice(moltingFeed, "Molting Feed", { "Main", "A", "B" }, 0);
+    number(moltingDryDot, "Molting Dry Level", "%", 0, 100, .1f, 100);
+    number(moltingWetDot, "Molting Wet Level", "%", 0, 100, .1f, 100);
+
     number(spectralLow, "Prism Low", "Hz", 20, 2000, 1, 20, 300);
     number(spectralHigh, "Prism High", "Hz", 500, 20000, 1, 20000, 2000);
     // A bus carries the wet of every card that taps it, so where it lands in the stereo field is a mix decision
@@ -1127,6 +1192,8 @@ public:
             bank.moodringEffect.prepare(sampleRate, moodringControls(routed, layer));
             bank.timeDebtEffect.prepare(sampleRate, timeDebtControls(routed, layer));
             bank.ricochetEffect.prepare(sampleRate, ricochetControls(routed, layer));
+            bank.falseMemoryEffect.prepare(sampleRate, falseMemoryControls(routed, layer));
+            bank.moltingEffect.prepare(sampleRate, moltingControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 rack::initialise(bank.moduleWet[i], sampleRate, value(enabledParameters[i], layer), powerSeconds);
@@ -1280,6 +1347,8 @@ public:
             bank.moodringEffect.beginBlock(moodringControls(routed, layer), playHead);
             bank.timeDebtEffect.beginBlock(timeDebtControls(routed, layer), playHead);
             bank.ricochetEffect.beginBlock(ricochetControls(routed, layer), playHead);
+            bank.falseMemoryEffect.beginBlock(falseMemoryControls(routed, layer), playHead);
+            bank.moltingEffect.beginBlock(moltingControls(routed, layer), playHead);
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 bank.moduleWet[i].setTargetValue(value(enabledParameters[i], layer));
@@ -1490,7 +1559,7 @@ public:
     void getStateInformation(juce::MemoryBlock& output) override
     {
         auto updated = state.copyState();
-        updated.setProperty("stateVersion", 25, nullptr);
+        updated.setProperty("stateVersion", 27, nullptr);
         if (const auto [order, custom] = layout.load(); custom)
             updated.setProperty("cartridges", cartridgeList(order), nullptr);
         updated.setProperty("shapeCurve", shapeCurve(0).toText(), nullptr);
@@ -1572,7 +1641,7 @@ private:
             // The newest version this build knows how to read. It MUST rise with the version written in
             // getStateInformation: left behind, it rejects every session the running build has just saved --
             // restoreState returns false, nothing is restored, and the user's rack opens empty.
-            if (version < 1 || version > 25)
+            if (version < 1 || version > 27)
                 return false;
 
             rackGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -1610,11 +1679,25 @@ private:
             //   Sonic Cell Mode: Motion, the mode the card opened in before Transport existed.
             //   Sonic Cell Transport: nothing, which is the gain engine exactly.
             for (const auto& [parameter, before] : std::initializer_list<std::pair<Parameter, float>> {
-                     { pigmentTrack, 0.0f }, { cellMode, 1.0f }, { cellTransport, 0.0f } })
+                     { pigmentTrack, 0.0f }, { cellMode, 0.0f }, { cellTransport, 0.0f } })
                 for (int copy = 0; copy < rack::cartridgeCopies; ++copy)
                     if (const auto id = copyId(parameterIds[parameter], copy);
                         !restored.getChildWithProperty("id", id).isValid())
                         migrated.getChildWithProperty("id", id).setProperty("value", before, nullptr);
+            // SONIC CELL had four modes and now has two: Recombine and Motion were removed because all four sat
+            // close enough together to read as one. A stored mode is an index into that list, so every session
+            // saved at version 25 or earlier has to be moved or it would open in the wrong mode -- an index of 3
+            // would be out of range entirely. Recombine, Motion and Evolve all go to Evolve, which is the
+            // nearest surviving behaviour (the Motion knob at zero is the old Recombine, and the Evolve chain
+            // only runs once its own knob is up), and Transport stays Transport.
+            if (version <= 25)
+                for (int copy = 0; copy < rack::cartridgeCopies; ++copy)
+                    if (auto mode = migrated.getChildWithProperty("id", copyId(parameterIds[cellMode], copy));
+                        mode.isValid())
+                    {
+                        const auto stored = static_cast<int>(std::lround(static_cast<float>(mode.getProperty("value", 0.0f))));
+                        mode.setProperty("value", stored >= 3 ? 1.0f : 0.0f, nullptr);
+                    }
             // Racks saved before the Resampler had Bits ran it at full depth; keep them sounding the same.
             for (int copy = 0; copy < rack::cartridgeCopies; ++copy)
                 if (const auto id = copyId(parameterIds[resamplerBits], copy); !restored.getChildWithProperty("id", id).isValid())
@@ -1630,14 +1713,15 @@ private:
                 // Racks saved before the Pitch cartridge numbered second copies from 15, before Destructor from 16,
                 // before Tonewheel and Slurry from 17, before Clutch from 19, before Pigment from 20 and before
                 // SONIC CELL from 21, before Riptide from 22, before Paradox and Moodring from 23, and before
-                // TIME DEBT and RICOCHET from 25; they now start at moduleCount.
-                if (version <= 24)
+                // TIME DEBT and RICOCHET from 25, and before FALSE MEMORY and MOLTING from 27; they now start
+                // at moduleCount.
+                if (version <= 26)
                 {
                     const auto previous = version == 11 ? pitchModule : version == 12 ? destructorModule
                                         : version == 13 ? tonewheelModule : version <= 15 ? compressorModule
                                         : version == 16 ? pigmentModule : version == 17 ? cellModule
                                         : version == 18 ? riptideModule : version <= 23 ? paradoxModule
-                                        : timeDebtModule;
+                                        : version == 24 ? timeDebtModule : falseMemoryModule;
                     for (auto& item : order)
                         if (item >= previous)
                             item += moduleCount - previous;
@@ -1797,7 +1881,8 @@ private:
     {
         return updateSpectralPresence(immediately) + updateConvolutionPresence(immediately)
              + updatePitchPresence(immediately) + updateCellPresence(immediately)
-             + updateMoodringPresence(immediately) + updateRicochetPresence(immediately);
+             + updateMoodringPresence(immediately) + updateRicochetPresence(immediately)
+             + updateFalseMemoryPresence(immediately) + updateMoltingPresence(immediately);
     }
 
     // RICOCHET adds no latency, so this contributes nothing to the sum. It is here because the card has to be
@@ -1813,6 +1898,37 @@ private:
             const auto present = inOrder && (custom || value(ricochetActive, layer) > .5f
                                              || banks[layer].moduleWet[ricochetModule].getCurrentValue() > .001f);
             banks[layer].ricochetEffect.setPresent(present, immediately);
+        }
+        return 0;
+    }
+
+    // Neither new card adds latency. Both need telling when they leave the chain: FALSE MEMORY keeps a captured
+    // bank and MOLTING keeps voices running on stored audio, and a card nobody can hear should not go on
+    // spending that budget. The analysis in both is continuous, so being absent is what stops it.
+    int updateFalseMemoryPresence(bool immediately = false)
+    {
+        const auto custom = layout.isCustom();
+        for (int layer = 0; layer < rack::cartridgeCopies; ++layer)
+        {
+            const auto instance = layer * moduleCount + falseMemoryModule;
+            const auto inOrder = std::find(activeOrder.begin(), activeOrder.end(), instance) != activeOrder.end();
+            const auto present = inOrder && (custom || value(falseMemoryActive, layer) > .5f
+                                             || banks[layer].moduleWet[falseMemoryModule].getCurrentValue() > .001f);
+            banks[layer].falseMemoryEffect.setPresent(present, immediately);
+        }
+        return 0;
+    }
+
+    int updateMoltingPresence(bool immediately = false)
+    {
+        const auto custom = layout.isCustom();
+        for (int layer = 0; layer < rack::cartridgeCopies; ++layer)
+        {
+            const auto instance = layer * moduleCount + moltingModule;
+            const auto inOrder = std::find(activeOrder.begin(), activeOrder.end(), instance) != activeOrder.end();
+            const auto present = inOrder && (custom || value(moltingActive, layer) > .5f
+                                             || banks[layer].moduleWet[moltingModule].getCurrentValue() > .001f);
+            banks[layer].moltingEffect.setPresent(present, immediately);
         }
         return 0;
     }
@@ -2073,6 +2189,16 @@ private:
         return banks[instance / moduleCount].timeDebtEffect.picture();
     }
 
+    rack::FalseMemoryPicture falseMemoryPicture(int instance) const override
+    {
+        return banks[instance / moduleCount].falseMemoryEffect.picture();
+    }
+
+    rack::MoltingPicture moltingPicture(int instance) const override
+    {
+        return banks[instance / moduleCount].moltingEffect.picture();
+    }
+
     rack::RicochetPicture ricochetPicture(int instance) const override
     {
         return banks[instance / moduleCount].ricochetEffect.picture();
@@ -2287,6 +2413,8 @@ private:
                 case moodringModule: bank.moodringEffect.process(frame, channelCount, wet); break;
                 case timeDebtModule: bank.timeDebtEffect.process(frame, channelCount, wet); break;
                 case ricochetModule: bank.ricochetEffect.process(frame, channelCount, wet); break;
+                case falseMemoryModule: bank.falseMemoryEffect.process(frame, channelCount, wet); break;
+                case moltingModule: bank.moltingEffect.process(frame, channelCount, wet); break;
                 case moduleCount: jassertfalse; break;
             }
             // The card's dry and its wet, told apart properly.
@@ -2424,6 +2552,8 @@ private:
         bank.moodringEffect.setTargets(moodringControls(routed, layer));
         bank.timeDebtEffect.setTargets(timeDebtControls(routed, layer));
         bank.ricochetEffect.setTargets(ricochetControls(routed, layer));
+        bank.falseMemoryEffect.setTargets(falseMemoryControls(routed, layer));
+        bank.moltingEffect.setTargets(moltingControls(routed, layer));
     }
     float globalPitchAmount() const { return value(globalPitch) + .01f * value(globalDetune); }
 
@@ -2476,6 +2606,8 @@ private:
         result[moodringModule] = moodringModule;
         result[timeDebtModule] = timeDebtModule;
         result[ricochetModule] = ricochetModule;
+        result[falseMemoryModule] = falseMemoryModule;
+        result[moltingModule] = moltingModule;
         return result;
     }
 
@@ -2773,6 +2905,48 @@ private:
         return c;
     }
 
+    rack::FalseMemoryControls falseMemoryControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::FalseMemoryControls c;
+        c.forget = route(percent(falseMemoryForget, layer), m, rack::falseMemoryForgetTarget, 0, 1);
+        c.rearrange = route(percent(falseMemoryRearrange, layer), m, rack::falseMemoryRearrangeTarget, 0, 1);
+        c.inherit = route(percent(falseMemoryInherit, layer), m, rack::falseMemoryInheritTarget, 0, 1);
+        c.mix = route(percent(falseMemoryMix, layer), m, rack::falseMemoryMixTarget, 0, 1);
+        c.capture = juce::jlimit(0, rack::FalseMemory::captureNames().size() - 1, option(falseMemoryCapture, layer));
+        c.seed = juce::jlimit(1, 64, static_cast<int>(std::lround(value(falseMemorySeed, layer))));
+        c.generation = juce::jlimit(0, rack::memoryGenerations - 1,
+                                    static_cast<int>(std::lround(value(falseMemoryGeneration, layer))));
+        c.generate = value(falseMemoryGenerate, layer) > .5f;
+        c.fresh = value(falseMemoryFresh, layer) > .5f;
+        c.lock = value(falseMemoryLock, layer) > .5f;
+        c.freeze = value(falseMemoryFreeze, layer) > .5f;
+        // The three Hold switches pin one attribute of every event, so a generation can keep the rhythm it
+        // found while the pitches go on moving (or the reverse). They are bits of one mask, not a mode.
+        c.lockMask = (value(falseMemoryHoldTiming, layer) > .5f ? rack::memoryLockTiming : 0)
+                   | (value(falseMemoryHoldPitch, layer) > .5f ? rack::memoryLockPitch : 0)
+                   | (value(falseMemoryHoldBody, layer) > .5f ? rack::memoryLockBody : 0);
+        return c;
+    }
+
+    rack::MoltingControls moltingControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::MoltingControls c;
+        c.mutation = route(percent(moltingMutation, layer), m, rack::moltingMutationTarget, 0, 1);
+        c.stages = route(percent(moltingStages, layer), m, rack::moltingStagesTarget, 0, 1);
+        c.lifetime = route(percent(moltingLifetime, layer), m, rack::moltingLifetimeTarget, 0, 1);
+        c.scatter = route(percent(moltingScatter, layer), m, rack::moltingScatterTarget, 0, 1);
+        c.mix = route(percent(moltingMix, layer), m, rack::moltingMixTarget, 0, 1);
+        c.capture = juce::jlimit(0, rack::Molting::captureNames().size() - 1, option(moltingCapture, layer));
+        c.seed = juce::jlimit(1, 64, static_cast<int>(std::lround(value(moltingSeed, layer))));
+        c.pitchRange = juce::jlimit(0, rack::Molting::rangeNames().size() - 1, option(moltingRange, layer));
+        c.family = juce::jlimit(0, rack::Molting::familyNames().size() - 1, option(moltingFamily, layer));
+        c.retrigger = juce::jlimit(0, rack::Molting::retriggerNames().size() - 1, option(moltingRetrigger, layer));
+        c.protect = percent(moltingProtect, layer);
+        c.lock = value(moltingLock, layer) > .5f;
+        c.freeze = value(moltingFreeze, layer) > .5f;
+        return c;
+    }
+
     rack::RiptideControls riptideControls(const rack::ModOffsets& m, int layer = 0) const
     {
         rack::RiptideControls c;
@@ -2789,7 +2963,7 @@ private:
     rack::SonicCellControls cellControls(const rack::ModOffsets& m, int layer = 0) const
     {
         rack::SonicCellControls c;
-        c.mode = juce::jlimit(0, 3, option(cellMode, layer));
+        c.mode = juce::jlimit(0, rack::SonicCell::modeNames().size() - 1, option(cellMode, layer));
         c.mutation = route(percent(cellMutation, layer), m, rack::cellMutationTarget, 0, 1);
         c.transport = route(percent(cellTransport, layer), m, rack::cellTransportTarget, 0, 1);
         c.distance = route(percent(cellDistance, layer), m, rack::cellDistanceTarget, 0, 1);

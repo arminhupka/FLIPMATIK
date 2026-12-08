@@ -37,11 +37,16 @@ inline constexpr double quietEnterDb = -64.0, quietLeaveDb = -58.0;
 
 // How far the card is allowed to go. APPEND ONLY: the host parameter is a choice built from this list and a saved
 // session stores the index.
-enum class SonicCellMode { recombine, motion, evolve, transport };
+// Recombine and Motion were removed at the user's request: all four modes were close enough together that
+// they read as one. What is left are the two that differ in kind -- Evolve, which passes the attributes through
+// a chain of donors and carries the broadband envelope with them, and Transport, which warps where the energy
+// sits. Both now trade static shape for trajectory as the Motion knob comes up, which is what Motion mode used
+// to be for; at Motion 0 either mode is the plain shape transfer Recombine was.
+enum class SonicCellMode { evolve, transport };
 
 struct SonicCellControls
 {
-    int mode = 1;              // SonicCellMode
+    int mode = 0;              // SonicCellMode
     // These are the struct's own defaults, which the older DSP tests build against. What a new card in the rack
     // starts at is the host parameter's default in RackProcessor, and the processor writes every field here from
     // the parameters on every block, so the two never have to agree.
@@ -79,6 +84,8 @@ class SonicCell
 {
 public:
     static constexpr float pi = 3.14159265358979323846f;
+
+    static juce::StringArray modeNames() { return { "Evolve", "Transport" }; }
 
     void prepare(double rate, SonicCellControls controls)
     {
@@ -1023,7 +1030,9 @@ private:
         // because a motion donor further from the recipient carries a trajectory the recipient has less support
         // for and the correction is trusted less. The near-coincidence of the two donors is not what makes these
         // two modes alike; see docs/superpowers/specs/2026-12-08-sonic-cell-modes.md.
-        motionIndex = mode == static_cast<int>(SonicCellMode::recombine) ? donorIndex : pick(0x9e37u);
+        // The motion donor is always chosen independently of the timbre donor. Recombine was the mode that
+        // tied them together, and it is gone; the Motion knob at zero is the way to ask for no trajectory.
+        motionIndex = pick(0x9e37u);
     }
 
     // The gain field: what this frame multiplies the spectrum by. Everything is additive in dB, bounded, gated by
@@ -1134,27 +1143,24 @@ private:
         // the gain field does.
         donorShape = shape;
 
-        const auto moving2 = mode == static_cast<int>(SonicCellMode::motion);
         const auto evolving = mode == static_cast<int>(SonicCellMode::evolve);
-        const auto motionWeight = mode == static_cast<int>(SonicCellMode::recombine) ? 0.0f : moving;
-        // Motion mode lets the trajectory lead and pulls the static shape transfer back behind it.
+        const auto motionWeight = moving;
+        // The Motion knob lets the trajectory lead and pulls the static shape transfer back behind it, in both
+        // modes.
         //
-        // Measured before this: with the same material and seed, the three modes' output spectra sat 0.4 dB apart
-        // (Recombine against Motion) and about 1 dB apart (either against Evolve), and the Motion knob moved the
-        // spectrum by 0.6 dB across its whole range. That is "the modes don't change anything", and the reason is
-        // structural: each mode was the one before it with an extra term added at a small weight, so they differed
-        // in degree and never in kind. A mode switch has to be a different sound, not a slightly stronger one, so
-        // Motion now trades shape for trajectory. At Motion 0 it is Recombine again, which is the honest reading
-        // of a knob at zero.
-        // Transport trades the same way. It is documented as the gain engine of Motion mode with a warp stage
-        // added, and `cellTransportZeroIsTheBaseline` holds it to exactly that: at Transport 0 the warp is the
-        // identity and what is left must be the samples Motion would have produced. Leaving Transport on the old
-        // balance would have broken that relationship rather than preserved anything.
-        const auto shapeWeight = moving2 || mode == static_cast<int>(SonicCellMode::transport)
-                               ? 1.0f - .75f * moving : 1.0f;
-        // Transplanting the broadband envelope as well costs groove, which this music cannot spare, so it is off
-        // in both of the first two modes and comes in half way in Evolve.
-        const auto levelWeight = evolving ? .5f * moving : 0.0f;
+        // Measured when there were four modes: with the same material and seed, their output spectra sat 0.4 dB
+        // apart (Recombine against Motion) and about 1 dB apart (either against Evolve), and the Motion knob
+        // moved the spectrum by 0.6 dB across its whole range. That is "the modes don't change anything", and
+        // the reason was structural -- each mode was the one before it with an extra term added at a small
+        // weight, so they differed in degree and never in kind. The trade-off below is what makes the knob
+        // worth turning; removing Recombine and Motion is what makes the remaining switch worth throwing.
+        const auto shapeWeight = 1.0f - .75f * moving;
+        // Transplanting the broadband envelope as well costs groove, which this music cannot spare, so it rides
+        // on the Evolve knob rather than on the mode. That also keeps the relationship
+        // `cellTransportZeroIsTheBaseline` holds the card to: with the warp at identity and the chain not
+        // running, Transport and Evolve are the same engine, so the test has something real to compare against
+        // now that Motion -- the mode it used to be anchored to -- is gone.
+        const auto levelWeight = evolving ? .5f * moving * evolve : 0.0f;
         const auto donorLevel = mover.levelDb[step] * (1.0f - fraction) + mover.levelDb[nextStep] * fraction;
         const auto recipientLevel = static_cast<float>(level - meanLevel);
 

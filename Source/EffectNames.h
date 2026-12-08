@@ -14,7 +14,7 @@ struct EffectName
     const char* about; // a sentence or two for the tooltip on the cartridge's shelf
 };
 
-inline constexpr std::array<EffectName, 27> effectNames {{
+inline constexpr std::array<EffectName, 29> effectNames {{
     { "Warbler", "tape", "Tape wow and flutter: slow pitch drift and fast wobble, with dropouts, noise and aged colour." },
     { "Shiver", "tremolo", "Tremolo: pulses the volume in time with the tempo or at a free rate, with its own shape and stereo mode." },
     { "Ember", "saturation", "Saturation: warms and thickens the sound, from soft tape-like curves to a gritty pedal-style drive." },
@@ -41,6 +41,8 @@ inline constexpr std::array<EffectName, 27> effectNames {{
     { "Paradox", "paradox", "Swaps the jobs of a sound's dimensions: a bar's rhythm becomes the waveform of a new instrument, and the same bar's tone becomes the groove that plays it. Move a hit and the timbre changes; change the tone and the groove does." },
     { "Moodring", "moodring", "Changes the chord without changing anything else. The third of a major loop walks down a semitone and the loop is minor, while the tempo, the groove and the drums stay exactly where they were." },
     { "Time Debt", "timedebt", "Holds one moment of a bar too long, then makes the rest of it rush to catch up, and lands exactly on the boundary it started from. Pitch and texture follow how far behind the schedule it has fallen, so the buildup and the catch-up are one gesture." },
-    { "Ricochet", "ricochet", "Keeps the events it has heard and launches them as particles that collide. When two of them meet they swap how fast each runs through its own recording, how its pitch moves and the shape of its loudness, so a hit comes back as a sustain and a sustain comes back articulated." }
+    { "Ricochet", "ricochet", "Keeps the events it has heard and launches them as particles that collide. When two of them meet they swap how fast each runs through its own recording, how its pitch moves and the shape of its loudness, so a hit comes back as a sustain and a sustain comes back articulated." },
+    { "False Memory", "falsememory", "Remembers a phrase and plays it back wrong, differently every time. An event keeps its attack where it was and borrows another event's body, pitch movement or ending; a quiet tail is promoted into a foreground note. Every version is built from the original recording, so it never degrades however far it drifts." },
+    { "Molting", "molting", "Each sound it hears changes identity as it unfolds. A familiar attack opens into a stretched, bending body and then sheds into fragments, reversed material or a ringing decay. Which path a sound takes is decided from how it began, so two different sources come apart in two different ways." }
 }};
 }

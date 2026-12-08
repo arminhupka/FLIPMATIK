@@ -67,7 +67,12 @@ inline constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "timedebt_borrow", "timedebt_pressure", "timedebt_repay", "timedebt_landing", "timedebt_texture",
     "timedebt_mix",
     "ricochet_population", "ricochet_speed", "ricochet_collision", "ricochet_instability", "ricochet_lifetime",
-    "ricochet_mix" };
+    "ricochet_mix",
+    // FALSE MEMORY and MOLTING, in a third run of dot pairs (see rack::dottedInSecondRun). Dots first again,
+    // then knobs, for the same reason: the knobs would otherwise sit where modules 27 and 28 look for dots.
+    "falsememory_dry_dot", "falsememory_wet_dot", "molting_dry_dot", "molting_wet_dot",
+    "falsememory_forget", "falsememory_rearrange", "falsememory_inherit", "falsememory_mix",
+    "molting_mutation", "molting_stages", "molting_lifetime", "molting_scatter", "molting_mix" };
 
 
 // modulationKnobs is sized by modTargetCount, so a target appended to ModTarget without a name appended here

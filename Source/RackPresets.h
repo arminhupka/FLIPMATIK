@@ -84,7 +84,7 @@ struct CartridgeIds
     const char* active;
 };
 
-inline constexpr std::array<CartridgeIds, 27> cartridgeIds {{
+inline constexpr std::array<CartridgeIds, 29> cartridgeIds {{
     { "tape", "tape_active" }, { "tremolo", "tremolo_active" }, { "saturation", "saturation_active" },
     { "resampler", "resampler_active" }, { "chorus", "chorus_active" }, { "delay", "delay_active" },
     { "reverse", "reverse_active" }, { "reverb", "reverb_active" }, { "stretch", "stretch_active" },
@@ -95,7 +95,8 @@ inline constexpr std::array<CartridgeIds, 27> cartridgeIds {{
     { "compressor", "compressor_active" }, { "pigment", "pigment_active" },
     { "cell", "cell_active" }, { "riptide", "riptide_active" },
     { "paradox", "paradox_active" }, { "moodring", "moodring_active" },
-    { "timedebt", "timedebt_active" }, { "ricochet", "ricochet_active" } }};
+    { "timedebt", "timedebt_active" }, { "ricochet", "ricochet_active" },
+    { "falsememory", "falsememory_active" }, { "molting", "molting_active" } }};
 
 inline std::string cartridgeOf(const char* id)
 {
@@ -139,9 +140,9 @@ inline float impulseIndex(const char* name)
 
 // Settings for the cartridges no factory preset uses, so Generate can reach every effect in the rack. They are not
 // listed in the preset menu.
-inline const std::array<Preset, 39>& generatorExtras()
+inline const std::array<Preset, 49>& generatorExtras()
 {
-    static const std::array<Preset, 39> extras {{
+    static const std::array<Preset, 49> extras {{
         { "Stretch Swell", 2, {{ "stretch_active", 1 }, { "stretch_engine", 0 }, { "stretch_length", 2 },
             { "stretch_shape", 3 }, { "stretch_ratio", 3, 1 }, { "stretch_start", 0 }, { "stretch_land", 70, 15 },
             { "stretch_mix", 55, 10 }} },
@@ -282,7 +283,57 @@ inline const std::array<Preset, 39>& generatorExtras()
         { "Ricochet Low Collision", 1, {{ "ricochet_active", 1 }, { "ricochet_population", 35, 8 },
             { "ricochet_speed", 30, 8 }, { "ricochet_collision", 45, 10 }, { "ricochet_instability", 15, 8 },
             { "ricochet_lifetime", 70, 10 }, { "ricochet_mode", 0 }, { "ricochet_interval", 1 },
-            { "ricochet_mix", 100 }} }
+            { "ricochet_mix", 100 }} },
+        // FALSE MEMORY and MOLTING. These ten are the audition directions tabled in the two briefs, entered as
+        // written there. Like the nine above they are NOT tuned settings: nobody has heard them on real
+        // material, and both briefs say in as many words that the names and behaviours are hypotheses. They
+        // exist so there is somewhere to start listening from, and each should be revised or dropped after that.
+        //
+        // Half-Remembered Guitar: some attacks kept, bodies and contours exchanged, moderate displacement.
+        { "False Memory Half-Remembered", 2, {{ "falsememory_active", 1 }, { "falsememory_forget", 30, 10 },
+            { "falsememory_rearrange", 45, 12 }, { "falsememory_inherit", 65, 10 },
+            { "falsememory_capture", 2 }, { "falsememory_mix", 100 }} },
+        // Ghost Verse: bodies omitted, tails promoted, a few endings reversed.
+        { "False Memory Ghost Verse", 4, {{ "falsememory_active", 1 }, { "falsememory_forget", 70, 10 },
+            { "falsememory_rearrange", 35, 12 }, { "falsememory_inherit", 55, 12 },
+            { "falsememory_capture", 3 }, { "falsememory_mix", 100 }} },
+        // Wrong Take: the rhythmic anchors held while the events are fused from different behaviours.
+        { "False Memory Wrong Take", 1, {{ "falsememory_active", 1 }, { "falsememory_forget", 25, 10 },
+            { "falsememory_rearrange", 15, 8 }, { "falsememory_inherit", 85, 8 },
+            { "falsememory_capture", 2 }, { "falsememory_hold_timing", 1 }, { "falsememory_mix", 100 }} },
+        // Broken Recall: stronger rearrangement, less reuse, sparse foreground details.
+        { "False Memory Broken Recall", 2, {{ "falsememory_active", 1 }, { "falsememory_forget", 60, 12 },
+            { "falsememory_rearrange", 85, 10 }, { "falsememory_inherit", 40, 12 },
+            { "falsememory_capture", 3 }, { "falsememory_mix", 100 }} },
+        // Familiar Stranger: barely displaced, strongly attributed, the phrase skeleton still recognisable.
+        { "False Memory Familiar Stranger", 1, {{ "falsememory_active", 1 }, { "falsememory_forget", 15, 8 },
+            { "falsememory_rearrange", 10, 8 }, { "falsememory_inherit", 90, 8 },
+            { "falsememory_capture", 2 }, { "falsememory_mix", 100 }} },
+        // Skinwalker Keys: a recognisable attack opening into an expanded bend and rising fragments.
+        { "Molting Skinwalker Keys", 2, {{ "molting_active", 1 }, { "molting_mutation", 60, 10 },
+            { "molting_stages", 65, 12 }, { "molting_lifetime", 55, 12 }, { "molting_scatter", 55, 12 },
+            { "molting_capture", 2 }, { "molting_range", 1 }, { "molting_family", 2 },
+            { "molting_protect", 60, 10 }, { "molting_mix", 100 }} },
+        // Breath to Wire: a short identity, a narrowed stretched body, a reversed release.
+        { "Molting Breath to Wire", 4, {{ "molting_active", 1 }, { "molting_mutation", 75, 10 },
+            { "molting_stages", 45, 12 }, { "molting_lifetime", 70, 10 }, { "molting_scatter", 30, 12 },
+            { "molting_capture", 2 }, { "molting_range", 0 }, { "molting_family", 4 },
+            { "molting_protect", 25, 10 }, { "molting_mix", 100 }} },
+        // Metal Bloom: the original impact, a ringing body derived from it, and a sparse shed.
+        { "Molting Metal Bloom", 2, {{ "molting_active", 1 }, { "molting_mutation", 55, 12 },
+            { "molting_stages", 50, 12 }, { "molting_lifetime", 80, 10 }, { "molting_scatter", 20, 10 },
+            { "molting_capture", 1 }, { "molting_range", 1 }, { "molting_family", 3 },
+            { "molting_protect", 75, 10 }, { "molting_mix", 100 }} },
+        // Broken Tendon: an attack, a descending stretched body, an accelerating flutter.
+        { "Molting Broken Tendon", 2, {{ "molting_active", 1 }, { "molting_mutation", 80, 8 },
+            { "molting_stages", 80, 10 }, { "molting_lifetime", 60, 12 }, { "molting_scatter", 75, 10 },
+            { "molting_capture", 2 }, { "molting_range", 2 }, { "molting_family", 2 },
+            { "molting_protect", 45, 12 }, { "molting_mix", 100 }} },
+        // One-Shot Creature: a short impact, a long unfamiliar body, a finite fragment tail.
+        { "Molting One-Shot Creature", 4, {{ "molting_active", 1 }, { "molting_mutation", 90, 8 },
+            { "molting_stages", 70, 12 }, { "molting_lifetime", 85, 8 }, { "molting_scatter", 85, 8 },
+            { "molting_capture", 1 }, { "molting_range", 2 }, { "molting_family", 1 },
+            { "molting_protect", 20, 10 }, { "molting_retrigger", 2 }, { "molting_mix", 100 }} }
     }};
     return extras;
 }
