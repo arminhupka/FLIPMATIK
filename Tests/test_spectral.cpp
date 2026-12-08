@@ -8,6 +8,7 @@
 #include "SonicCell.h"
 #include "Riptide.h"
 #include "EffectNames.h"
+#include "PitchShifter.h"
 #include "Spectral.h"
 #include "ShapeCurve.h"
 
@@ -571,6 +572,113 @@ void patchBusesAreSilentUnpatched()
     const auto control = spread(plain, again), tested = spread(plain, moved);
     check(tested <= control * 1.5 + 1e-6, "A bus return changed the sound with nothing patched: "
                                               + std::to_string(tested) + " against " + std::to_string(control));
+}
+
+// ---- Shifty's gain staging ---------------------------------------------------------------------------------
+//
+// A pitch shifter changes the pitch. It is not a volume control, and the knob that moves the pitch must not
+// move the loudness with it. Shifty broke that badly: measured against its own input at Mix 100 % it ran from
+// 11 dB TOO LOUD on a voice pitched down an octave to 50 dB too quiet on a tone pitched up two, the direction
+// and the amount both depending on what you fed it.
+//
+// The cause was the formant round trip. Each bin is flattened by dividing out the spectral envelope at the bin
+// it came FROM and re-enveloped by multiplying in the envelope at the bin it moved TO, and those two curves
+// only agree when the material is broadband. A cepstral envelope of a few partials follows the partials
+// themselves, so a note shifted up reads the envelope where there was no sound at all and arrives gutted.
+//
+// The rule this pins is the one the knobs promise: moving the formants changes the tone, not the loudness.
+void shiftyKeepsTheLevelItWasGiven()
+{
+    constexpr double rate = 48000;
+    constexpr size_t count = static_cast<size_t>(rate);
+
+    // Twenty harmonics under two formant bumps: material with a real spectral envelope, which is what the
+    // formant machinery is for and the case where its level error was worst.
+    Signal voice(count, 0.0f);
+    for (int h = 1; h <= 20; ++h)
+    {
+        const auto hz = 180.0 * h;
+        if (hz > rate * .45)
+            break;
+        const auto bump = [hz](double centre, double width) { return std::exp(-std::pow((hz - centre) / width, 2.0)); };
+        const auto level = .25 * (bump(700, 350) + .7 * bump(1900, 500) + .05);
+        for (size_t i = 0; i < count; ++i)
+            voice[i] += static_cast<float>(level * std::sin(6.283185307179586 * hz * static_cast<double>(i) / rate
+                                                            + static_cast<double>(h)));
+    }
+
+    auto through = [](const Signal& x, float semitones, int formantMode, float formant)
+    {
+        rack::PitchControls controls;
+        controls.semitones = semitones;
+        controls.formant = formant;
+        controls.formantMode = formantMode;
+        controls.mix = 1.0f;
+        rack::PitchShifter card;
+        card.prepare(rate, controls);
+        card.setPresent(true, true);
+        card.setTargets(controls);
+        Signal y(x.size(), 0.0f);
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            std::array<float, 2> frame { x[i], x[i] };
+            card.process(frame, 2, 1.0f);
+            y[i] = frame[0];
+        }
+        return y;
+    };
+    // The second half only: the first is the card filling its window.
+    const auto from = count / 2, window = count / 2 - 1;
+    auto quieterBy = [&](const Signal& x, const Signal& y)
+    {
+        return 20.0 * std::log10(rms(y, from, from + window) / rms(x, from, from + window) + 1e-12);
+    };
+
+    // At no shift the card is its own input, to a hair. Nothing in the level arithmetic may cost that.
+    const auto still = quieterBy(voice, through(voice, 0, 0, 0));
+    check(std::abs(still) < .25, "Shifty at 0 semitones is no longer its own input: " + std::to_string(still) + " dB");
+
+    // Across the card's whole range the level stays put. Five decibels is loose on purpose: what is left is the
+    // bin rounding tearing each partial's lobe apart, which is this engine's own character and a separate piece
+    // of work. Before the formant round trip was made level-neutral the ends of this range were +11 and -9.
+    for (const int semitones : { -24, -19, -12, -7, -5, -3, -1, 1, 3, 5, 7, 12, 19, 24 })
+    {
+        const auto moved = quieterBy(voice, through(voice, static_cast<float>(semitones), 0, 0));
+        check(std::abs(moved) < 5.0, "Shifty changed the loudness along with the pitch: " + std::to_string(semitones)
+                                         + " semitones came out " + std::to_string(moved) + " dB from its input");
+    }
+
+    // And the decisive single case, because it is the one a producer reaches for: a tone an octave up. This was
+    // 19 dB down, which is the difference between an effect and silence.
+    const auto tone = sine(400, rate, count, .4f);
+    const auto octave = quieterBy(tone, through(tone, 12, 0, 0));
+    check(std::abs(octave) < 8.0, "A tone an octave up came back at " + std::to_string(octave)
+                                      + " dB against its input");
+    check(magnitudeAt(through(tone, 12, 0, 0), from, window, 800, rate)
+              > magnitudeAt(through(tone, 12, 0, 0), from, window, 400, rate) * 6.0,
+          "A tone an octave up is no longer an octave up");
+
+    // Holding the level must not cost the formant knob its meaning: Follow carries the formants up with the
+    // pitch, Preserve leaves them where they were, so Follow has to be the brighter of the two.
+    const auto preserve = through(voice, 12, 0, 0), follow = through(voice, 12, 1, 0);
+    const auto high = [&](const Signal& y) { return bandEnergy(y, from, window, 1500, 6000, rate); };
+    const auto low = [&](const Signal& y) { return bandEnergy(y, from, window, 100, 1500, rate); };
+    const auto preserveTilt = high(preserve) / juce::jmax(low(preserve), 1.0e-9);
+    const auto followTilt = high(follow) / juce::jmax(low(follow), 1.0e-9);
+    check(followTilt > preserveTilt * 1.3, "Follow no longer carries the formants up with the pitch: tilt "
+                                               + std::to_string(followTilt) + " against Preserve's "
+                                               + std::to_string(preserveTilt));
+
+    // Nor may it cost the Formant knob its own level. Tilting the spectrum is what that knob is for and the
+    // loudness that comes with the tilt is part of it, so with the pitch standing still the level correction
+    // has to be out of the way entirely: the knob at either end must still move the level, in its own
+    // direction. The first attempt at this fix held the whole frame to one level and flattened exactly this,
+    // which cost the Formant knob most of its range -- the transport suite caught it.
+    const auto bright = quieterBy(voice, through(voice, 0, 0, 12));
+    const auto dark = quieterBy(voice, through(voice, 0, 0, -12));
+    check(bright > dark + 1.5, "Holding the level has cost the Formant knob its own: +12 came out "
+                                   + std::to_string(bright) + " dB and -12 " + std::to_string(dark)
+                                   + " dB, which is no range at all");
 }
 
 // ---- the two dots on a card's face ------------------------------------------------------------------------
@@ -3128,6 +3236,7 @@ int main(int argc, char** argv)
             parametersExist(*processor);
         }
         patchBusesAreSilentUnpatched();
+        shiftyKeepsTheLevelItWasGiven();
         dotWetIsTheCardsSoundNotADifference();
         dotsAtTheirDefaultsChangeNothing();
         tapCarriesTheCardsWet();

@@ -323,7 +323,11 @@ private:
             c.logEnvelope[static_cast<size_t>(k)] = c.cepstrum[static_cast<size_t>(k)] * scale;
 
         const auto ratio = std::exp2(pitchNow / 12.0f);
-        const auto formantRatio = std::exp2((formantNow + (targets.formantMode == 1 ? pitchNow : 0.0f)) / 12.0f);
+        // The Formant knob's own warp, and the warp the card actually applies: the knob's, times the pitch
+        // ratio when the mode carries the formants along with the pitch. Written as a product because the two
+        // are answerable for different things -- see the level correction below.
+        const auto knobRatio = std::exp2(formantNow / 12.0f);
+        const auto formantRatio = knobRatio * (targets.formantMode == 1 ? ratio : 1.0f);
 
         // Move the flattened spectrum by the pitch ratio.
         std::fill(c.synthMag.begin(), c.synthMag.end(), 0.0f);
@@ -339,12 +343,43 @@ private:
             c.synthBin[static_cast<size_t>(target)] = c.trueBin[ks] * ratio;
         }
 
-        // Put the envelope back, warped by the formant ratio, and rebuild each bin's phase from its frequency.
+        // Put the envelope back, warped by the formant ratio -- and alongside it, what the same frame would
+        // weigh if the formants were carried along with the pitch instead.
+        //
+        // Each bin is flattened by dividing out the envelope at the bin it came FROM and re-enveloped by
+        // multiplying in the envelope at the bin it moved TO. Carrying the formants along is the one choice of
+        // mode where those are the same bin, so it is the only one that is a guaranteed round trip; every other
+        // setting of the mode re-reads the curve somewhere else, and the two only cancel where the curve is
+        // flat. On sparse material it is not remotely flat and it is not an envelope either -- a cepstral
+        // envelope of a few partials follows the partials themselves -- so a note shifted up reads the curve
+        // where there was no sound at all and arrives gutted. Measured on a tone an octave up: 18 dB down.
+        // Down an octave it reads the skirt of its own bump and arrives 11 dB too loud on a voice.
+        //
+        // So the mode's re-colouring is held to the level the carried round trip would have given. The Formant
+        // KNOB is deliberately left out of the correction: tilting the spectrum is what that knob is for, and
+        // the loudness that comes with the tilt is part of it. Because both sums are taken through the knob's
+        // own warp, the correction is identically 1 whenever the pitch is not moving, whatever the knob is set
+        // to -- the knob keeps its full range and its level, and only the pitch move is held to account.
+        const auto carried = knobRatio * ratio;
+        auto built = 0.0f, carriedLevel = 0.0f;
         for (int j = 0; j < bins; ++j)
         {
             const auto js = static_cast<size_t>(j);
-            const auto envelope = std::exp(envelopeAt(c.logEnvelope, static_cast<float>(j) / formantRatio, bins));
-            const auto magnitude = c.synthMag[js] * envelope;
+            const auto flat = c.synthMag[js];
+            c.synthMag[js] = flat * std::exp(envelopeAt(c.logEnvelope, static_cast<float>(j) / formantRatio, bins));
+            built += c.synthMag[js];
+            carriedLevel += flat * std::exp(envelopeAt(c.logEnvelope, static_cast<float>(j) / carried, bins));
+        }
+
+        // The clamp is for the frames where `built` is almost nothing: a bounded correction cannot turn the
+        // quantisation floor under a near-silent frame into a click.
+        const auto levelGain = juce::jlimit(.03125f, 32.0f, built > 1e-9f ? carriedLevel / built : 1.0f);
+
+        // Rebuild each bin's phase from its frequency.
+        for (int j = 0; j < bins; ++j)
+        {
+            const auto js = static_cast<size_t>(j);
+            const auto magnitude = c.synthMag[js] * levelGain;
             const auto advance = 2.0f * pi * (c.synthBin[js] - static_cast<float>(j)) / static_cast<float>(overlap)
                                + expected * static_cast<float>(j);
             c.sumPhase[js] = wrap(c.sumPhase[js] + advance);
