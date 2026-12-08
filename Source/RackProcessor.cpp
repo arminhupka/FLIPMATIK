@@ -757,7 +757,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(cellMutation, "Sonic Cell Mutation", "%", 0, 100, .1f, 70);
     number(cellDistance, "Sonic Cell Distance", "%", 0, 100, .1f, 45);
     number(cellMotion, "Sonic Cell Motion", "%", 0, 100, .1f, 50);
-    number(cellEvolve, "Sonic Cell Evolve", "%", 0, 100, .1f, 0);
+    // Evolve defaulted to zero, and Evolve is the only ingredient the Evolve mode has that Motion does not:
+    // selecting the mode and leaving the card alone gave output bit-identical to Motion's, which is what "evolve
+    // doesn't change anything" means. A mode's own depth control cannot default to off.
+    number(cellEvolve, "Sonic Cell Evolve", "%", 0, 100, .1f, 50);
     number(cellPunch, "Sonic Cell Punch", "%", 0, 100, .1f, 65);
     toggle(cellBass, "Sonic Cell Protect Bass", true);
     number(cellBassFreq, "Sonic Cell Bass Anchor", "Hz", 50, 250, 1, 120, 110);

@@ -245,15 +245,20 @@ public:
         bassHz = juce::jlimit(50.0f, 250.0f, controls.bassHz);
     }
 
+    // What a transport jump costs the card. It is NOT a restart: the host moving its playhead says nothing
+    // about the audio, which goes on arriving at the speakers one sample after the last. This used to wipe the
+    // signal path too -- the input ring, the overlap-add tail that was already due to be played, the frame
+    // clock and the vocoder's phase -- and the result was a hole: measured through the whole plugin at a loop
+    // point, the card's level fell from .165 to .0016, a drop of forty decibels, and took four tenths of a
+    // second to climb back. That is the "reload" at the top of every loop.
+    //
+    // So this now forgets only what the card had DECIDED -- its donor bank, the event it was in the middle of,
+    // its duration and loudness estimates, its chosen donor -- which is the whole of what the comment below
+    // was written to say. The ring, the output tail, `position`, `nextFrame` and the vocoder's phase history
+    // all belong to the audio, and the audio has not jumped anywhere. They are wiped in prepare() and nowhere
+    // else.
     void reset()
     {
-        for (auto& channel : channels)
-        {
-            std::fill(channel.ring.begin(), channel.ring.end(), 0.0f);
-            std::fill(channel.out.begin(), channel.out.end(), 0.0f);
-        }
-        position = 0;
-        nextFrame = 0;
         inEvent = false;
         onsetHold = 0;
         protection = 1;
@@ -278,17 +283,9 @@ public:
         recipientMotion.fill(0.0f);
         recipientSupport.fill(0.0f);
         lastRelative.fill(0.0f);
-        // The vocoder's phase history belongs to the audio that produced it. Carried across a jump it would
-        // propagate a phase from material the card is no longer playing, which arrives as a smear.
-        vocoderReady = false;
         donorShape.fill(0.0f);
         transportSemitones = 0;
         transportClipped = 0;
-        for (auto& v : vocoders)
-        {
-            std::fill(v.analysis.begin(), v.analysis.end(), 0.0f);
-            std::fill(v.synthesis.begin(), v.synthesis.end(), 0.0f);
-        }
         recentDurations.fill(static_cast<float>(.3 * sampleRate));
         durationAt = 0;
         expectedLength = static_cast<float>(.3 * sampleRate);
@@ -1019,6 +1016,13 @@ private:
         donorIndex = pick(0u);
         // The motion donor is chosen on its own: what a sound is and how it moves are different attributes, and
         // taking them from two different events is the whole point of the card.
+        //
+        // Two attempts to make the two donors differ more -- drawing the motion donor from the whole bank, and
+        // keeping it inside Distance's window but never on the timbre donor's own cell -- were both MEASURED to
+        // make Motion mode sound LESS different from Recombine, not more (.0527 before, .0421 and .0447 after),
+        // because a motion donor further from the recipient carries a trajectory the recipient has less support
+        // for and the correction is trusted less. The near-coincidence of the two donors is not what makes these
+        // two modes alike; see docs/superpowers/specs/2026-12-08-sonic-cell-modes.md.
         motionIndex = mode == static_cast<int>(SonicCellMode::recombine) ? donorIndex : pick(0x9e37u);
     }
 

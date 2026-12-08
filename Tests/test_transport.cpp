@@ -49,6 +49,9 @@ public:
 
     void setBar(double ppq) { position.setPpqPositionOfLastBarStart(ppq); }
 
+    // Cards that watch for a loop read the sample clock, not the bar: see SonicCell::beginBlock.
+    void setSamples(int64_t samples) { position.setTimeInSamples(samples); }
+
     void setMeter(int numerator, int denominator)
     {
         position.setTimeSignature(TimeSignature { numerator, denominator });
@@ -1267,6 +1270,88 @@ void verifyWetDotsCarryNoDry()
     }
 }
 
+// The SONIC CELL at a loop point.
+//
+// A host looping says nothing about the audio: the samples go on arriving one after the last, and the card's
+// output has to go on with them. The card watches the transport so it can forget what it has LEARNED at the
+// top of a take -- a donor bank full of the last take is not what the next one should be reshaped by -- but it
+// used to wipe the signal path at the same time: the input ring, the overlap-add tail already due to be
+// played, the frame clock and the vocoder's phase. Measured, that cost forty decibels at the loop point and
+// four tenths of a second to climb back, which is the "reload" heard at the top of every loop.
+void verifyTheCellSurvivesALoop()
+{
+    constexpr double seconds = 6.0, loopAt = 3.0;
+    const size_t total = static_cast<size_t>(sampleRate * seconds);
+    std::vector<float> input(total, 0.0f);
+    for (size_t i = 0; i < total; ++i)
+    {
+        const auto t = static_cast<double>(i) / sampleRate;
+        for (const double hz : { 180.0, 270.0, 405.0, 610.0, 915.0 })
+            input[i] += static_cast<float>(.11 * std::sin(6.283185307179586 * hz * t + hz));
+    }
+
+    std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    PlayHead playHead;
+    owner->setPlayHead(&playHead);
+    setParameter(*owner, "tape_active", 0.0f);
+    setParameter(*owner, "cell_active", 1.0f);
+    setParameter(*owner, "cell_mix", 100.0f);
+    owner->prepareToPlay(sampleRate, blockSize);
+    juce::AudioBuffer<float> buffer(2, blockSize);
+    juce::MidiBuffer midi;
+    std::vector<float> output(total, 0.0f);
+    const auto loopPoint = static_cast<size_t>(sampleRate * loopAt);
+    int64_t clock = 0;
+    for (size_t at = 0; at + static_cast<size_t>(blockSize) <= total; at += static_cast<size_t>(blockSize))
+    {
+        if (at == loopPoint)
+            clock = 0;                                   // the host goes back to the top
+        playHead.set(120.0, static_cast<double>(clock) / sampleRate * 2.0);
+        playHead.setSamples(clock);
+        clock += blockSize;
+        for (int channel = 0; channel < 2; ++channel)
+            std::copy_n(input.begin() + static_cast<long>(at), blockSize, buffer.getWritePointer(channel));
+        owner->processBlock(buffer, midi);
+        std::copy_n(buffer.getReadPointer(0), blockSize, output.begin() + static_cast<long>(at));
+    }
+    owner->setPlayHead(nullptr);
+
+    const auto level = [&](double from, double length)
+    {
+        const auto begin = static_cast<size_t>(sampleRate * from);
+        const auto count = static_cast<size_t>(sampleRate * length);
+        auto sum = 0.0;
+        for (size_t i = begin; i < begin + count && i < output.size(); ++i)
+            sum += static_cast<double>(output[i]) * output[i];
+        return std::sqrt(sum / static_cast<double>(count));
+    };
+    const auto before = level(loopAt - .5, .4);
+    // The card must not go quiet at the loop point. Half the level it was holding is already generous -- it
+    // measured one hundredth before the fix, and about nine tenths after it.
+    for (const double after : { 0.0, .05, .1, .2 })
+    {
+        const auto now = level(loopAt + after, .05);
+        std::cout << "  cell at the loop point +" << after << " s: " << now << " against " << before << "\n";
+        if (now < before * .5)
+            throw std::runtime_error("The Sonic Cell fell silent at a loop point: " + std::to_string(now)
+                                     + " against the " + std::to_string(before) + " it was holding");
+    }
+    // And no step larger than the material's own: a wipe of the overlap-add tail is heard as a click.
+    const auto worst = [&](size_t from, size_t to)
+    {
+        auto step = 0.0f;
+        for (size_t i = (from < 1 ? size_t { 1 } : from); i < to && i < output.size(); ++i)
+            step = juce::jmax(step, std::abs(output[i] - output[i - 1]));
+        return step;
+    };
+    const auto settled = worst(static_cast<size_t>(sampleRate * 2.0), static_cast<size_t>(sampleRate * 2.9));
+    const auto crossing = worst(loopPoint - 2, loopPoint + static_cast<size_t>(sampleRate * .05));
+    std::cout << "  cell largest step across the loop: " << crossing << " against " << settled << " settled\n";
+    if (crossing > settled * 2.0f)
+        throw std::runtime_error("The Sonic Cell clicked at a loop point: a step of " + std::to_string(crossing)
+                                 + " against the " + std::to_string(settled) + " it makes while settled");
+}
+
 int main()
 {
     try
@@ -1307,6 +1392,7 @@ int main()
         verifyTonewheel();
         verifySlurry();
         verifyWetDotsCarryNoDry();
+        verifyTheCellSurvivesALoop();
         std::cout << "Host BPM, PPQ, LFO meter/seek, Tremolo, Delay, Reverse timing, Stretch, Resampler, Convolution, Resonator, Vocoder, Pitch, Destructor, Tonewheel and Slurry passed.\n";
         return 0;
     }
