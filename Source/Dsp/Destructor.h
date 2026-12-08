@@ -37,6 +37,11 @@ struct DestructorControls
 class Destructor
 {
 public:
+    // What the half-band filters cost, in samples. The card's own Mix already waits this long (see `dryLine`
+    // below); the rack needs the same number so the dry it subtracts to recover the Wet dot is the dry this
+    // card actually produced, and not the one that arrived.
+    static constexpr double latencySamples() { return 16.5; }
+
     void prepare(double rate, DestructorControls controls)
     {
         sampleRate = rate;

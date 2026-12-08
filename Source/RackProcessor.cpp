@@ -459,11 +459,17 @@ struct EffectBank
         std::vector<std::array<float, 2>> ring;
         int64_t mask = 0, write = 0;
         int delay = 0;
-        void prepare(int latency)
+        float fraction = 0.0f;
+        // Fractional, because not every card is late by a whole sample: the Destructor's half-band filters
+        // delay it by sixteen and a half, and rounding that to sixteen or seventeen would leave exactly the
+        // error this line exists to remove -- a half-sample comb of the dry sitting in the Wet dot.
+        void prepare(double latency)
         {
-            delay = juce::jmax(0, latency);
+            const auto whole = std::floor(juce::jmax(0.0, latency));
+            delay = static_cast<int>(whole);
+            fraction = static_cast<float>(juce::jmax(0.0, latency) - whole);
             auto size = 2;
-            while (size < delay + 2)
+            while (size < delay + 3)
                 size <<= 1;
             ring.assign(static_cast<size_t>(size), std::array<float, 2> { 0.0f, 0.0f });
             mask = size - 1;
@@ -471,12 +477,14 @@ struct EffectBank
         }
         std::array<float, 2> step(const std::array<float, 2>& in)
         {
-            if (ring.empty() || delay <= 0)
+            if (ring.empty() || (delay <= 0 && fraction <= 0.0f))
                 return in;
             ring[static_cast<size_t>(write & mask)] = in;
-            const auto out = ring[static_cast<size_t>((write - delay) & mask)];
+            const auto& early = ring[static_cast<size_t>((write - delay) & mask)];
+            const auto& late = ring[static_cast<size_t>((write - delay - 1) & mask)];
             ++write;
-            return out;
+            return { early[0] + (late[0] - early[0]) * fraction,
+                     early[1] + (late[1] - early[1]) * fraction };
         }
     };
     std::array<AlignedDry, moduleCount> alignedDry;
@@ -1070,6 +1078,12 @@ public:
             bank.alignedDry[pitchModule].prepare(banks[0].pitchEffect.latencySamples());
             bank.alignedDry[cellModule].prepare(banks[0].cellEffect.latencySamples());
             bank.alignedDry[moodringModule].prepare(banks[0].moodringEffect.latencySamples());
+            // The Destructor is late by only sixteen and a half samples, which is why it was overlooked. It is
+            // enough: with no line here the rack subtracted the live input from an output that had been through
+            // the card's filters, and what was left in the Wet dot was a comb of the dry -- measured at a fifth
+            // to two fifths of the input at every pitch but the comb's own null, even with Mix at zero, where
+            // the card is doing nothing whatever. See docs/superpowers/specs/2026-12-08-wet-dot-audit.md.
+            bank.alignedDry[destructorModule].prepare(rack::Destructor::latencySamples());
         }
         rack::initialise(mix, sampleRate, percent(globalMix));
         for (size_t b = 0; b < rack::busCount; ++b)

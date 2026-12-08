@@ -10,10 +10,13 @@
 #include "Tonewheel.h"
 #include "Slurry.h"
 #include "TimeStretch.h"
+#include "EffectNames.h"
 
 #include <cmath>
 #include <iostream>
+#include <algorithm>
 #include <memory>
+#include <vector>
 #include <stdexcept>
 #include <thread>
 
@@ -1186,6 +1189,84 @@ void verifyRouteCopy()
 }
 }
 
+// Every card's Wet dot, with that card's Mix all the way down.
+//
+// The rack recovers what a card ADDED by subtracting the card's own input from its output. That subtraction is
+// only sound if the input it subtracts has been through whatever delay the card imposes, which is what
+// `alignedDry` is for; a card that is late by even a fraction of a sample and does not say so turns the
+// subtraction into a comb filter, and the comb's output is the DRY, sitting in the Wet dot where no dry should
+// be. It is easy to miss, because the card sounds right: the error only shows on the dot.
+//
+// So this is the claim, for every card with a Mix of its own: WITH THAT MIX AT ZERO THE CARD ADDS NOTHING, SO
+// ITS WET DOT MUST BE SILENT. It is one line per card and it would have caught both of the cards that had this
+// wrong -- Paradox, whose Wet dot carried its whole input, and the Destructor, whose sixteen-and-a-half-sample
+// filter delay put TWICE the input into the dot at the comb's peaks while the card itself was doing nothing.
+//
+// Cards with no Mix of their own (Warbler, Shiver, Bitrot, Tonewheel) are left out: their output IS their
+// effect, there is no setting at which they add nothing, and the rack knows it (see `mixParameters`).
+void verifyWetDotsCarryNoDry()
+{
+    constexpr double seconds = 4.0;
+    const size_t total = static_cast<size_t>(sampleRate * seconds);
+    std::vector<float> input(total, 0.0f);
+    // Four tones spread over the band, so a comb cannot hide in a null the way a single tone can.
+    for (size_t i = 0; i < total; ++i)
+    {
+        const auto t = static_cast<double>(i) / sampleRate;
+        for (const double hz : { 180.0, 620.0, 1450.0, 4350.0 })
+            input[i] += static_cast<float>(.14 * std::sin(6.283185307179586 * hz * t));
+    }
+    const auto measure = [&](const std::vector<float>& signal)
+    {
+        // The last second only: long after any card's entry fade, its latency and its smoothing.
+        auto sum = 0.0;
+        for (size_t i = total - static_cast<size_t>(sampleRate); i < total; ++i)
+            sum += static_cast<double>(signal[i]) * signal[i];
+        return std::sqrt(sum / sampleRate);
+    };
+    const auto dryLevel = measure(input);
+
+    for (const auto& effect : rack::effectNames)
+    {
+        const juce::String prefix(effect.prefix);
+        std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+        const auto hasMix = [&]
+        {
+            for (auto* parameter : owner->getParameters())
+                if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(parameter);
+                    ranged != nullptr && ranged->paramID == prefix + "_mix")
+                    return true;
+            return false;
+        }();
+        // No Mix of its own: its output IS its effect, so there is no setting at which it adds nothing.
+        if (!hasMix)
+            continue;
+        setParameter(*owner, "tape_active", 0.0f);
+        setParameter(*owner, prefix + "_active", 1.0f);
+        setParameter(*owner, prefix + "_mix", 0.0f);
+        setParameter(*owner, prefix + "_dry_dot", 0.0f);
+        setParameter(*owner, prefix + "_wet_dot", 100.0f);
+        owner->prepareToPlay(sampleRate, blockSize);
+        juce::AudioBuffer<float> buffer(2, blockSize);
+        juce::MidiBuffer midi;
+        std::vector<float> output(total, 0.0f);
+        for (size_t at = 0; at + static_cast<size_t>(blockSize) <= total; at += static_cast<size_t>(blockSize))
+        {
+            for (int channel = 0; channel < 2; ++channel)
+                std::copy_n(input.begin() + static_cast<long>(at), blockSize, buffer.getWritePointer(channel));
+            owner->processBlock(buffer, midi);
+            std::copy_n(buffer.getReadPointer(0), blockSize, output.begin() + static_cast<long>(at));
+        }
+        const auto leak = measure(output);
+        std::cout << "  " << effect.name << " wet dot at Mix 0: " << leak << " against the input's "
+                  << dryLevel << "\n";
+        if (leak > dryLevel * .01)
+            throw std::runtime_error(juce::String(effect.name).toStdString()
+                                     + "'s Wet dot handed back the dry with its Mix at zero: "
+                                     + std::to_string(leak) + " against the input's " + std::to_string(dryLevel));
+    }
+}
+
 int main()
 {
     try
@@ -1225,6 +1306,7 @@ int main()
         verifyDestructor();
         verifyTonewheel();
         verifySlurry();
+        verifyWetDotsCarryNoDry();
         std::cout << "Host BPM, PPQ, LFO meter/seek, Tremolo, Delay, Reverse timing, Stretch, Resampler, Convolution, Resonator, Vocoder, Pitch, Destructor, Tonewheel and Slurry passed.\n";
         return 0;
     }
