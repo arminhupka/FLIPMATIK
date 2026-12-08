@@ -393,6 +393,10 @@ public:
         values[at++].store(dna.saturation, std::memory_order_relaxed);
         values[at++].store(dna.contrast, std::memory_order_relaxed);
         values[at++].store(dna.edges, std::memory_order_relaxed);
+        // Whether a photograph was ever dropped on the card. The audio thread needs to know, because with no
+        // picture the hue histogram is flat and the Colour engine has to shape its bank some other way; it used
+        // to set `loaded` to true on every read, so the card could not tell a neutral DNA from a grey photograph.
+        values[at++].store(dna.loaded ? 1.0f : 0.0f, std::memory_order_relaxed);
         sequence.fetch_add(1, std::memory_order_release);
         storeGrid(dna);
     }
@@ -412,10 +416,11 @@ public:
         read.saturation = values[at++].load(std::memory_order_relaxed);
         read.contrast = values[at++].load(std::memory_order_relaxed);
         read.edges = values[at++].load(std::memory_order_relaxed);
+        const auto held = values[at++].load(std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_acquire);
         if (sequence.load(std::memory_order_relaxed) != before)
             return false;
-        read.loaded = true;
+        read.loaded = held > .5f;
         dna = read;
         return true;
     }
@@ -454,7 +459,7 @@ private:
         generation.store(next, std::memory_order_release);
     }
 
-    static constexpr size_t count = pigmentBands + pigmentColumns + 4;
+    static constexpr size_t count = pigmentBands + pigmentColumns + 5;
     static constexpr size_t gridSlots = 4;
     std::array<std::atomic<float>, count> values {};
     std::atomic<unsigned> sequence { 0 };
@@ -548,6 +553,9 @@ public:
         slowFall = coefficientFor(.150);
         strikeGap = juce::jmax(8, static_cast<int>(rate * .012));
         glide = coefficientFor(.004);
+        levelStep = coefficientFor(.080);
+        heardIn = heardBank = 0;
+        makeUp = 1;
 
         setTargets(controls);
         tune();
@@ -639,22 +647,28 @@ public:
 
         const auto driven = 1.0f + 7.0f * driving * (.4f + .6f * dna.contrast);
         std::array<float, pigmentBands> levels {};
-        auto summed = 0.0f;
         for (size_t k = 0; k < bandGain.size(); ++k)
-        {
             levels[k] = bandGain[k].getNextValue();
-            summed += levels[k];
-        }
         // Normalised against the shape the photograph gives, not against the live total.
         //
-        // It used to divide by `summed`, the sum of the band gains as the window was moving them. For a picture
-        // whose weight sits in one band that is a division by the very number the scan had just multiplied in, so
-        // the sweep cancelled itself exactly and Scan did nothing you could hear. The static profile is a constant
-        // for a given picture and set of knobs, so dividing by it holds the card's level without touching the
-        // movement. `profileSum` is recomputed only when `aim` runs.
-        const auto normalise = 1.0f / juce::jmax(.35f, profileSum);
+        // It used to divide by the sum of the band gains as the window was moving them. For a picture whose weight
+        // sits in one band that is a division by the very number the scan had just multiplied in, so the sweep
+        // cancelled itself exactly and Scan did nothing you could hear. The static profile is a constant for a
+        // given picture and set of knobs, so dividing by it holds the card's level without touching the movement.
+        // `profileLevel` is recomputed only when `aim` runs.
+        //
+        // It is the profile's root-mean-square, not its sum. The twelve bands are 0.64 octaves apart and about a
+        // fifth of an octave wide, so their outputs share almost no content: it is their POWER that adds, not
+        // their amplitude. Dividing by the arithmetic sum therefore over-corrected by up to sqrt(12), 11 dB, and
+        // did so in proportion to how many bands the picture named — so a one-band picture came out about right
+        // while a broad one came out buried. Measured on a musical loop, a flat picture was 19 dB below its own
+        // input. That is the whole of "colour mode does nothing": it was not a filter, it was a volume drop.
+        const auto normalise = 1.0f / juce::jmax(.08f, profileLevel);
 
-        for (int c = 0; c < juce::jlimit(1, 2, channelCount); ++c)
+        const auto wide = juce::jlimit(1, 2, channelCount);
+        std::array<float, 2> built {};
+        auto arrived = 0.0f, rebuilt = 0.0f;
+        for (int c = 0; c < wide; ++c)
         {
             const auto index = static_cast<size_t>(c);
             auto& channel = channels[index];
@@ -681,9 +695,33 @@ public:
                 channel.clear();
                 rung = 0;
             }
-            // The bank throws away whatever falls between the bands, so it is quieter than its input by about the
-            // same amount whatever the picture; 2.4 brings a flat DNA back to unity.
-            samples[index] = input + (rung * normalise * 2.4f - input) * blend;
+            built[index] = rung * normalise;
+            arrived += std::abs(input);
+            rebuilt += std::abs(built[index]);
+        }
+
+        // The rest of the level is measured rather than written down. A bank of narrow band-passes keeps only what
+        // lands near a band centre, and how much of the signal that is depends on the picture, on Resonance and on
+        // the material — there is no constant that stands in for it, which is what the 2.4 that used to be here
+        // was trying to be. So the card asks what it gave back against what it was given and trims the difference.
+        //
+        // Followed over 80 ms and bounded: this is an auto-level, not a compressor. The bounds matter — a picture
+        // that names a band the material has nothing in, or a near-silent passage, must not have its noise floor
+        // lifted into a roar. Both channels share one trim so the stereo image cannot drift.
+        const auto share = 1.0f / static_cast<float>(wide);
+        heardIn += (arrived * share - heardIn) * levelStep;
+        heardBank += (rebuilt * share - heardBank) * levelStep;
+        if (heardIn > 1.0e-4f && heardBank > 1.0e-5f)
+            makeUp += (juce::jlimit(.25f, 10.0f, heardIn / heardBank) - makeUp) * levelStep;
+
+        for (int c = 0; c < wide; ++c)
+        {
+            const auto index = static_cast<size_t>(c);
+            const auto input = samples[index];
+            auto rang = built[index] * makeUp;
+            if (const auto size = std::abs(rang); size > 1.0f)
+                rang = std::copysign(1.0f + std::tanh(size - 1.0f), rang);
+            samples[index] = input + (rang - input) * blend;
         }
 
         report();
@@ -1001,22 +1039,34 @@ private:
         // profile to a power pulls the picture's own colours clear of the rest, so Depth at the top means "only
         // what this photograph is made of rings" rather than "a slight tint".
         const auto sharpen = 1.0f + 3.0f * shaping;
+        // With no photograph there is no histogram to sharpen. `neutral()` fills all twelve bins with 1, and a
+        // flat profile through a bank whose level is held is very nearly a straight wire — so the card sat there
+        // doing nothing, and no amount of level fixing cures that, because a flat filter is flat.
+        //
+        // So until a picture arrives, the SCAN is the picture: Depth drives a narrow travelling beam instead of a
+        // photograph's colours. That makes the card the sweeping resonant bank its own comment always claimed it
+        // was, and it makes Rate, Scan and Focus do something with nothing dropped on it. A photograph takes the
+        // job over the moment one is loaded, which is the behaviour that was there before.
+        const auto beamWidth = width * .4f;
         auto profiled = 0.0f;
         for (size_t k = 0; k < bandGain.size(); ++k)
         {
             const auto distance = (static_cast<float>(k) - centre) / width;
             const auto window = std::exp(-distance * distance);
-            const auto picture = std::pow(juce::jlimit(0.0f, 1.0f, dna.hue[k]), sharpen);
+            const auto beam = (static_cast<float>(k) - centre) / beamWidth;
+            const auto picture = dna.loaded ? std::pow(juce::jlimit(0.0f, 1.0f, dna.hue[k]), sharpen)
+                                            : std::exp(-beam * beam);
             const auto profile = juce::jmax(0.0f, 1.0f + (picture - 1.0f) * shaping);
-            profiled += profile;
+            profiled += profile * profile;
             bandGain[k].setTargetValue(profile * (1.0f + (window - 1.0f) * sweeping));
         }
         // The level the bank is held to: the profile the photograph gives, with the scan taken out, so the sweep
         // moves the sound without changing how loud the card is. This was declared and read and never once
         // written, so the divisor stood at twelve whatever the picture: a photograph with its weight in two or
         // three bands came out five or six times too quiet, which is why the Colour engine sounded like nothing
-        // was happening.
-        profileSum = profiled;
+        // was happening. It is the profile's RMS, not its sum — see process for why the two are not the same
+        // thing and why the sum was wrong.
+        profileLevel = std::sqrt(profiled / static_cast<float>(pigmentBands));
     }
 
     void tune()
@@ -1057,8 +1107,10 @@ private:
     int strikeGap = 512;
     int strikeSamples = longestStrike;
     std::array<juce::SmoothedValue<float>, pigmentBands> bandGain;
-    // The sum of the band profile with the scan taken out, recomputed whenever `aim` runs. See process.
-    float profileSum = static_cast<float>(pigmentBands);
+    // The RMS of the band profile with the scan taken out, recomputed whenever `aim` runs. See process.
+    float profileLevel = 1.0f;
+    // The measured trim that holds the Colour bank at the level it was given. See process.
+    float heardIn = 0, heardBank = 0, makeUp = 1, levelStep = .0002f;
     std::array<Coefficients, pigmentBands> coefficients {};
     std::array<Channel, 2> channels {};
     std::array<float, pigmentBands> shown {};

@@ -343,7 +343,20 @@ public:
             wanted = heldHertz > 20.0f && sinceHeld < static_cast<int>(.25 * sampleRate) ? heldHertz : rootHertz;
         }
         const auto wantedLog = std::log2(juce::jlimit(15.0f, 4000.0f, wanted));
-        glideLog += (wantedLog - glideLog) * glidePole;
+        // A portamento between neighbouring notes is musical; across a leap it is just lateness. The card used to
+        // glide over 25 ms from wherever it was to wherever the melody had gone, and with the follower's own
+        // window and hop in front of that a note was not at its own pitch until about 90 ms in -- measured, on a
+        // harmonic melody of 300 ms notes. On sixteenth notes at 120 bpm that is most of every note, so the line
+        // came out smeared and, averaged over a note, the better part of a semitone away from itself: it followed
+        // the melody's shape without ever arriving on its notes.
+        //
+        // So a jump of more than a whole tone is read as a new note and the oscillator is retuned at once. The
+        // glide still smooths everything smaller, vibrato and the fade back to Root included, which is what it
+        // was there for.
+        if (std::abs(wantedLog - glideLog) > 2.0f / 12.0f)
+            glideLog = wantedLog;
+        else
+            glideLog += (wantedLog - glideLog) * glidePole;
         const auto hertz = std::exp2(glideLog);
 
         // ---- synthesis ----------------------------------------------------------------------------------

@@ -232,6 +232,10 @@ void colourEngineHasTeeth()
         auto dna = rack::PigmentDna::neutral();
         dna.hue.fill(.04f);
         dna.hue[static_cast<size_t>(bin)] = 1.0f;
+        // A DNA standing in for a photograph has to say it is one. With no picture the Colour engine no longer
+        // reads the hue histogram at all -- a flat histogram is a flat bank, which is the whole reason the card
+        // sounded dead -- so a DNA that forgets this flag is auditioning the no-photo path, not the picture.
+        dna.loaded = true;
         return dna;
     };
     const auto hiss = noise(static_cast<size_t>(rate), .3f, 31);
@@ -249,17 +253,58 @@ void colourEngineHasTeeth()
     check(violetHigh > violetLow * 8.0, "A violet photograph did not ring high: " + std::to_string(violetHigh)
                                             + " against " + std::to_string(violetLow));
 
-    // And a picture that names one band gives that band at full level. A flat picture spreads the card's level
-    // across twelve bands, so an 80 Hz tone through a flat card is a twelfth of what it is through a card whose
-    // photograph is entirely red -- which is the normalisation that was missing.
-    Signal tone(static_cast<size_t>(rate));
-    for (size_t i = 0; i < tone.size(); ++i)
-        tone[i] = static_cast<float>(.4 * std::sin(6.283185307179586 * low * static_cast<double>(i) / rate));
-    const auto named = windowRms(runPigment(controls, oneBand(0), tone, rate), tone.size() / 2);
-    const auto flat = windowRms(runPigment(controls, rack::PigmentDna::neutral(), tone, rate), tone.size() / 2);
-    std::cout << "  colour: the named band is " << named << " against a flat picture's " << flat << "\n";
-    check(named > flat * 3.0, "A picture that names one band did not give it at full level: " + std::to_string(named)
-                                  + " against " + std::to_string(flat));
+    // And the card holds the level it was given, whatever the picture is.
+    //
+    // This is what "colour mode does nothing" actually was, and it was a dimensional error. The bank's output was
+    // divided by the ARITHMETIC SUM of the band profile, but the twelve bands sit 0.64 octaves apart and are about
+    // a fifth of an octave wide, so their outputs share almost no content: it is their POWER that adds, not their
+    // amplitude, and the divisor has to be the profile's root-mean-square. Dividing by the sum over-corrected by
+    // up to sqrt(12) -- 11 dB -- and did so in proportion to how many bands the picture named, so a photograph
+    // whose colour sits in one band came out about right while a broad or flat one came out buried. Measured on a
+    // musical loop before the fix, a flat picture was 19 dB below its own input. A card that quiet is not an
+    // effect, it is a volume drop, and switching it on sounds exactly like nothing happening.
+    auto flatPicture = rack::PigmentDna::neutral();
+    flatPicture.loaded = true;
+    const auto dry = windowRms(hiss, hiss.size() / 2);
+    const auto held = [&](const char* what, const rack::PigmentDna& dna)
+    {
+        const auto out = windowRms(runPigment(controls, dna, hiss, rate), hiss.size() / 2);
+        const auto db = 20.0 * std::log10(std::max(1.0e-9, out) / std::max(1.0e-9, dry));
+        std::cout << "  colour: with " << what << " the card is " << db << " dB against its input\n";
+        check(std::abs(db) < 4.0, std::string("The Colour engine did not hold its level with ") + what + ": "
+                                      + std::to_string(db) + " dB");
+    };
+    held("a flat photograph", flatPicture);
+    held("a red photograph", oneBand(0));
+    held("no photograph at all", rack::PigmentDna::neutral());
+
+    // With no photograph there is nothing to shape the bank with: `neutral()` fills all twelve hue bins with 1, and
+    // a flat profile through a bank whose level is held is very nearly a straight wire. So until a picture arrives
+    // the scan is the picture -- Depth drives a narrow travelling beam -- and the card is the sweeping resonant
+    // bank it always claimed to be rather than a card that waits to be fed before it does anything.
+    const auto unevenness = [&](const rack::PigmentDna& dna, float depth)
+    {
+        auto c = controls;
+        c.depth = depth;
+        const auto out = runPigment(c, dna, hiss, rate);
+        auto quietest = 1.0e9, loudest = 0.0;
+        for (int k = 0; k < rack::pigmentBands; ++k)
+        {
+            const auto hertz = rack::Pigment::centreHertz(k);
+            const auto share = magnitudeAt(out, from, count, hertz, rate)
+                             / std::max(1.0e-9, magnitudeAt(hiss, from, count, hertz, rate));
+            quietest = std::min(quietest, share);
+            loudest = std::max(loudest, share);
+        }
+        return 20.0 * std::log10(std::max(1.0e-9, loudest) / std::max(1.0e-9, quietest));
+    };
+    const auto shaped = unevenness(rack::PigmentDna::neutral(), 1.0f);
+    const auto off = unevenness(rack::PigmentDna::neutral(), 0.0f);
+    std::cout << "  colour: with no photograph Depth shapes " << shaped << " dB, against " << off
+              << " dB with Depth off\n";
+    check(shaped > 8.0 && shaped > off + 5.0,
+          "With no photograph the Colour engine's Depth did not shape anything: " + std::to_string(shaped)
+              + " dB against " + std::to_string(off) + " dB");
 }
 
 // Neither engine may leave anything but a finite number behind, whatever it is fed.

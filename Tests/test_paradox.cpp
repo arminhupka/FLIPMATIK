@@ -636,6 +636,121 @@ void theWetDotCarriesNoDryAtAnyRecast()
     // two runs of anything already differ. It is deliberately not repeated here.
 }
 
+// Follow mode arrives on the melody's notes, and arrives on them in time.
+//
+// The card followed the shape of a line without ever landing on it. Three delays stacked up in front of the
+// oscillator: the follower's fifty-millisecond analysis window, which at a note change is half of the old note
+// and half of the new one; its confidence, which rose at the same slow rate it fell, so a clean reading still
+// had to wait two or three more before anything downstream would believe it; and the card's own twenty-five
+// millisecond portamento, which started every note from wherever the last one left off. Measured on a harmonic
+// melody, a note was not at its own pitch until about a tenth of a second in. On sixteenth notes at 120 bpm --
+// 125 ms -- that is most of every note, and averaged over a note the line came out the better part of a
+// semitone away from itself and never settled at all.
+//
+// The three fixes are a window truncated at a note onset, a confidence that rises fast and falls slowly, and a
+// glide that snaps rather than slides when the interval is bigger than a whole tone.
+//
+//   notes of 300 ms   before: worst 9 cents, settles in 90-120 ms     after: worst 4 cents, settles in 50-85 ms
+//   notes of 125 ms   before: worst 400 cents, mean 90, NEVER settles after: worst 50 cents, mean 5, 50-85 ms
+void followModeLandsOnTheNote()
+{
+    const std::vector<double> melody { 130.81, 155.56, 196.00, 233.08, 261.63, 196.00, 155.56, 130.81 };
+
+    // The output's own period, by normalised autocorrelation with a parabolic refinement, searched either side of
+    // the note that went in. Reading the pitch off the card rather than off its follower is the point: it is the
+    // oscillator's frequency that reaches the ear.
+    const auto heard = [](const Signal& x, size_t from, size_t count, double near)
+    {
+        const auto centre = rate / near;
+        const auto low = static_cast<int>(std::floor(centre / 1.6)), high = static_cast<int>(std::ceil(centre * 1.6));
+        if (from + count + static_cast<size_t>(high) >= x.size())
+            return 0.0;
+        std::vector<double> score(static_cast<size_t>(high) + 2, 0.0);
+        auto best = -1;
+        auto bestScore = -2.0;
+        for (int lag = low; lag <= high; ++lag)
+        {
+            double num = 0, a = 0, b = 0;
+            for (size_t i = 0; i < count; ++i)
+            {
+                const auto u = x[from + i], v = x[from + i + static_cast<size_t>(lag)];
+                num += static_cast<double>(u) * v;
+                a += static_cast<double>(u) * u;
+                b += static_cast<double>(v) * v;
+            }
+            const auto r = num / std::sqrt(std::max(1.0e-18, a * b));
+            score[static_cast<size_t>(lag)] = r;
+            if (r > bestScore) { bestScore = r; best = lag; }
+        }
+        if (best <= low || best >= high)
+            return 0.0;
+        auto period = static_cast<double>(best);
+        const auto l = score[static_cast<size_t>(best) - 1], c = score[static_cast<size_t>(best)],
+                   r = score[static_cast<size_t>(best) + 1];
+        if (const auto curve = 2 * c - l - r; curve > 0)
+            period += std::max(-.5, std::min(.5, .5 * (r - l) / curve));
+        return rate / period;
+    };
+
+    for (const double seconds : { .30, .125 })
+    {
+        const auto span = static_cast<size_t>(rate * seconds);
+        Signal x;
+        for (int pass = 0; pass < 4; ++pass)   // one to learn, two to measure, one so the readings have room
+            for (const auto hertz : melody)
+                for (size_t i = 0; i < span; ++i)
+                {
+                    const auto t = static_cast<double>(i) / rate;
+                    auto v = 0.0;
+                    for (int h = 1; h <= 8; ++h)
+                        v += std::sin(6.283185307179586 * hertz * h * t) / h;
+                    const auto fade = std::min(1.0, static_cast<double>(i) / (rate * .006))
+                                    * std::min(1.0, static_cast<double>(span - i) / (rate * .010));
+                    x.push_back(static_cast<float>(.35 * v * fade));
+                }
+
+        rack::ParadoxControls controls;
+        controls.recast = 1;
+        controls.mix = 1;
+        controls.pitchMode = 1;      // Follow
+        controls.envelopeMode = 0;
+        controls.capture = 2;
+        const auto y = runParadox(controls, x).out;
+
+        auto worst = 0.0, total = 0.0, slowest = 0.0;
+        auto counted = 0;
+        for (int pass = 1; pass < 3; ++pass)
+            for (size_t n = 0; n < melody.size(); ++n)
+            {
+                const auto start = static_cast<size_t>(pass * static_cast<int>(melody.size()) + static_cast<int>(n)) * span;
+                const auto out = heard(y, start + static_cast<size_t>(span * .45), static_cast<size_t>(span * .5), melody[n]);
+                const auto cents = std::abs(1200.0 * std::log2(std::max(1.0e-6, out) / melody[n]));
+                worst = std::max(worst, cents);
+                total += cents;
+                ++counted;
+                if (pass != 2)
+                    continue;
+                // And how long after the note starts before it is within a quartertone of it.
+                auto when = -1.0;
+                for (double ms = 0; ms + 25 < seconds * 1000; ms += 5)
+                {
+                    const auto at = heard(y, start + static_cast<size_t>(rate * ms / 1000),
+                                          static_cast<size_t>(rate * .025), melody[n]);
+                    if (std::abs(1200.0 * std::log2(std::max(1.0e-6, at) / melody[n])) < 50) { when = ms; break; }
+                }
+                slowest = when < 0 ? 1.0e6 : std::max(slowest, when);
+            }
+        const auto mean = total / counted;
+        std::cout << "  paradox follow: notes of " << seconds * 1000 << " ms are worst " << worst
+                  << " cents off, mean " << mean << ", and land within " << slowest << " ms\n";
+        check(worst < 120.0, "PARADOX's Follow mode missed a note badly: " + std::to_string(worst) + " cents");
+        check(mean < 25.0, "PARADOX's Follow mode did not land on the melody: mean " + std::to_string(mean)
+                               + " cents off over " + std::to_string(counted) + " notes");
+        check(slowest < 100.0, "PARADOX's Follow mode took too long to reach a note: " + std::to_string(slowest)
+                                   + " ms");
+    }
+}
+
 void theCardsParametersExist()
 {
     const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
@@ -735,6 +850,7 @@ int main(int argc, char** argv)
         aHeldFingerprintRoundTrips();
         itSurvivesEverything();
         theWetDotCarriesNoDryAtAnyRecast();
+        followModeLandsOnTheNote();
         theCardsParametersExist();
         if (argc >= 2)
             exportTheAuditionSet(juce::File(argv[1]));

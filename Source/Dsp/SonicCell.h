@@ -1081,6 +1081,12 @@ private:
         for (int b = 0; b < cellBands; ++b)
             motion[static_cast<size_t>(b)] = at(mover.motionDb, static_cast<size_t>(b));
 
+        // The recipient's own shape in the donor descriptor's coordinates, so every difference taken below is a
+        // shape difference and nothing else. Taken here rather than after the Evolve chain because the chain
+        // needs it: how far the attributes have drifted is measured from where they started.
+        auto mine = recipientShape;
+        removeWeightedMean(mine, donor.confidence);
+
         // EVOLVE: the attributes pass through a deterministic chain of donors in feature space. The waveform never
         // goes round a loop, the learned cells are never written to, and every generation is renormalised, so the
         // chain cannot grow in level however deep it runs.
@@ -1089,6 +1095,7 @@ private:
             const auto whole = static_cast<int>(evolve * 4.0f);
             const auto partial = evolve * 4.0f - static_cast<float>(whole);
             auto state = seed * 2246822519u + static_cast<uint32_t>(events) * 2654435761u + 7u;
+            auto passedThrough = 0;
             for (int g = 0; g <= whole; ++g)
             {
                 const auto reach = .65f * (g < whole ? 1.0f : partial);
@@ -1105,6 +1112,20 @@ private:
                     motion[bs] += (at(next.motionDb, bs) - motion[bs]) * reach;
                 }
                 removeWeightedMean(shape, next.confidence);
+                ++passedThrough;
+            }
+            // Each generation has to carry the attributes FURTHER from where the recipient started, not re-roll
+            // them. A chain that only lerps toward another random cell at each step converges on "some other
+            // cell", which is exactly what one generation already gives: measured, the Evolve knob moved the
+            // output spectrum by under a decibel across its whole range, and most of that was noise. The drift
+            // is now measured from the recipient and stretched by how many hands it has been through, which is
+            // what a generation chain is supposed to mean and is what makes Evolve a different mode rather than
+            // a differently seeded Motion. Everything downstream is still clamped, so the stretch is bounded.
+            const auto stretch = 1.0f + .55f * static_cast<float>(passedThrough);
+            for (int b = 0; b < cellBands; ++b)
+            {
+                const auto bs = static_cast<size_t>(b);
+                shape[bs] = mine[bs] + (shape[bs] - mine[bs]) * stretch;
             }
         }
 
@@ -1113,17 +1134,30 @@ private:
         // the gain field does.
         donorShape = shape;
 
+        const auto moving2 = mode == static_cast<int>(SonicCellMode::motion);
+        const auto evolving = mode == static_cast<int>(SonicCellMode::evolve);
         const auto motionWeight = mode == static_cast<int>(SonicCellMode::recombine) ? 0.0f : moving;
+        // Motion mode lets the trajectory lead and pulls the static shape transfer back behind it.
+        //
+        // Measured before this: with the same material and seed, the three modes' output spectra sat 0.4 dB apart
+        // (Recombine against Motion) and about 1 dB apart (either against Evolve), and the Motion knob moved the
+        // spectrum by 0.6 dB across its whole range. That is "the modes don't change anything", and the reason is
+        // structural: each mode was the one before it with an extra term added at a small weight, so they differed
+        // in degree and never in kind. A mode switch has to be a different sound, not a slightly stronger one, so
+        // Motion now trades shape for trajectory. At Motion 0 it is Recombine again, which is the honest reading
+        // of a knob at zero.
+        // Transport trades the same way. It is documented as the gain engine of Motion mode with a warp stage
+        // added, and `cellTransportZeroIsTheBaseline` holds it to exactly that: at Transport 0 the warp is the
+        // identity and what is left must be the samples Motion would have produced. Leaving Transport on the old
+        // balance would have broken that relationship rather than preserved anything.
+        const auto shapeWeight = moving2 || mode == static_cast<int>(SonicCellMode::transport)
+                               ? 1.0f - .75f * moving : 1.0f;
         // Transplanting the broadband envelope as well costs groove, which this music cannot spare, so it is off
-        // in both of the first two modes and comes in only a quarter of the way even in Evolve.
-        const auto levelWeight = mode == static_cast<int>(SonicCellMode::evolve) ? .25f * moving : 0.0f;
+        // in both of the first two modes and comes in half way in Evolve.
+        const auto levelWeight = evolving ? .5f * moving : 0.0f;
         const auto donorLevel = mover.levelDb[step] * (1.0f - fraction) + mover.levelDb[nextStep] * fraction;
         const auto recipientLevel = static_cast<float>(level - meanLevel);
 
-        // The recipient's shape in the donor descriptor's own coordinates, so the difference below is a shape
-        // difference and nothing else.
-        auto mine = recipientShape;
-        removeWeightedMean(mine, donor.confidence);
         // How near a real observation the motion donor's own trajectory was at this point in its progress.
         const auto moverSupport = mover.stepSupport[step] * (1.0f - fraction)
                                 + mover.stepSupport[nextStep] * fraction;
@@ -1136,9 +1170,15 @@ private:
             // something *and* the recipient does; the motion correction only where the motion donor held
             // something -- and the motion donor is chosen independently, so using the timbre donor's confidence
             // for it was reading one cell's support for another cell's numbers.
-            const auto shapeTrust = donor.confidence[bs] * recipientSupport[bs];
-            const auto motionTrust = mover.confidence[bs] * recipientSupport[bs] * moverSupport;
-            delta[bs] = shapeTrust * (shape[bs] - mine[bs])
+            //
+            // Each gate is as open as its NARROWEST condition, not as the product of all of them. Multiplying
+            // independent confidences together is what buried the motion transfer: three numbers that each sit
+            // around a half come to an eighth, so the term that makes Motion mode a different mode arrived at a
+            // fraction of a decibel. A gate's job is to shut where a condition fails, and the minimum does that
+            // exactly, without three conditions that all half-hold adding up to a veto.
+            const auto shapeTrust = juce::jmin(donor.confidence[bs], recipientSupport[bs]);
+            const auto motionTrust = juce::jmin(juce::jmin(mover.confidence[bs], recipientSupport[bs]), moverSupport);
+            delta[bs] = shapeWeight * shapeTrust * (shape[bs] - mine[bs])
                       + motionWeight * motionTrust * (motion[bs] - recipientMotion[bs]);
         }
         // The spectral correction carries no broadband level of its own.
@@ -1150,17 +1190,18 @@ private:
         // to every band before it, and for any non-zero total weight centring a constant removes that constant
         // exactly -- so the envelope transfer the card advertised had no effect at all beyond rounding error.
         //
-        // With Bass Protect on it is off, and that is a policy rather than an oversight: a broadband move is by
-        // definition the same in every band, and Bass Protect promises the low bands do not move. Tapering the
-        // envelope would honour neither promise, so the card keeps the one the listener asked for.
-        const auto envelopeWeight = protectBass ? 0.0f : levelWeight;
-        const auto envelopeWanted = juce::jlimit(-9.0f, 9.0f, envelopeWeight * (donorLevel - recipientLevel));
+        // With Bass Protect on it used to be switched off entirely, on the argument that a broadband move is the
+        // same in every band while Bass Protect promises the low bands do not move, so tapering it would honour
+        // neither promise. That purity cost Evolve its third ingredient at the card's own defaults -- Bass Protect
+        // is on out of the box -- which is a worse outcome than a tapered envelope. It now goes through the same
+        // taper every other move goes through: the bass is held and the rest of the spectrum gets the envelope.
+        const auto envelopeWanted = juce::jlimit(-9.0f, 9.0f, levelWeight * (donorLevel - recipientLevel));
         envelopeDb += (envelopeWanted - envelopeDb) * .18f;
 
         for (int b = 0; b < cellBands; ++b)
         {
             const auto bs = static_cast<size_t>(b);
-            auto value = juce::jlimit(-18.0f, 12.0f, amount * delta[bs]);
+            auto value = juce::jlimit(-18.0f, 12.0f, amount * (delta[bs] + envelopeDb));
             if (protectBass)
             {
                 // Unity below the anchor, full mutation an octave above it, smooth in between.
@@ -1171,7 +1212,11 @@ private:
             // two and a half frames, so roughly 25 ms at the default window.
             field[bs] += (value - field[bs]) * .4f;
         }
-        applyField(envelopeDb * amount);
+        // The envelope now rides inside the field, where the taper can reach it, so nothing is added flat on top.
+        // The screen is still told what the envelope's own move came to, after applyField, which would otherwise
+        // overwrite it with the nothing that is now added on top.
+        applyField(0.0f);
+        appliedBroadband = envelopeDb * amount;
     }
 
     // The field, smoothed across its neighbours and turned into bin gains, plus whatever broadband move the

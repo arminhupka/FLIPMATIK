@@ -1438,6 +1438,133 @@ Signal events(int count, double hz, double rate, float level, unsigned seed, dou
     return y;
 }
 
+// The three attribute modes are three different sounds, and their own knobs move them.
+//
+// They were not. With the same material, the same seed and the same knobs, the per-band output profiles of
+// Recombine, Motion and Evolve sat 0.37 dB, 1.33 dB and 1.03 dB apart -- a mode switch did nothing you could
+// hear -- and across its whole range the Motion knob moved the spectrum 0.6 dB and the Evolve knob 1.1 dB.
+//
+// Three separate causes, each a different kind of mistake:
+//
+//  * The motion correction was gated by the PRODUCT of three confidences (the motion donor's, the recipient's
+//    support, and the donor's own trajectory support). Three numbers that each sit around a half come to an
+//    eighth, so the one term that makes Motion a mode arrived at a fraction of a decibel. A gate should be as
+//    open as its narrowest condition, which is the minimum, not the product.
+//  * Each mode was the one before it with another term ADDED at a small weight, so the modes differed in degree
+//    and never in kind. Motion now trades static shape for trajectory instead of carrying both.
+//  * Evolve's generation chain lerped toward another random cell at every step, so it converged on "some other
+//    cell" -- which is what a single generation already gives. The drift is now measured from the recipient and
+//    stretched by how many hands it has been through, which is what a generation chain means.
+//  * And Evolve's envelope transfer was switched off outright whenever Bass Protect was on, which is the card's
+//    default, so its third ingredient was invisible out of the box. It now goes through the same bass taper as
+//    every other move.
+//
+// Measured after: the pairs sit 1.4, 2.5 and 2.9 dB apart, the Motion knob moves 2.7 dB and Evolve 2.1 dB.
+void theCellsModesAreDifferentSounds()
+{
+    constexpr double rate = 48000;
+    constexpr int bands = 10;
+
+    // Events that differ from each other in timbre AND in which way their brightness travels, so a card that
+    // transfers either of those has something to transfer.
+    Signal x;
+    {
+        const std::vector<double> roots { 110, 147, 165, 220, 262, 330, 196, 131 };
+        std::mt19937 random(7);
+        std::uniform_real_distribution<float> hiss(-1.0f, 1.0f);
+        const auto on = static_cast<size_t>(rate * .22), off = static_cast<size_t>(rate * .13);
+        for (int e = 0; e < 32; ++e)
+        {
+            const auto root = roots[static_cast<size_t>(e) % roots.size()];
+            const auto up = (e % 3) != 0;
+            const auto tilt = .3 + .7 * ((e % 4) / 3.0);
+            for (size_t i = 0; i < on; ++i)
+            {
+                const auto t = static_cast<double>(i) / rate, u = static_cast<double>(i) / on;
+                const auto shape = std::min(1.0, i / (rate * .003)) * std::exp(-4.0 * u);
+                const auto bright = up ? .25 + 1.6 * u : 1.85 - 1.6 * u;
+                auto v = 0.0;
+                for (int h = 1; h <= 9; ++h)
+                    v += std::pow(static_cast<double>(h), -1.0 / tilt)
+                       * std::exp(-std::abs(h - 1 - 4 * bright) * .45)
+                       * std::sin(2.0 * juce::MathConstants<double>::pi * root * h * t);
+                x.push_back(static_cast<float>(.5 * shape * (v + .06 * hiss(random))));
+            }
+            x.insert(x.end(), off, 0.0f);
+        }
+    }
+    const auto from = x.size() * 3 / 4, count = x.size() / 4 - 1024;
+
+    const auto profileOf = [&](rack::SonicCellControls controls)
+    {
+        const auto y = throughCell(x, controls, nullptr, rate);
+        std::array<double, bands> out {};
+        for (int b = 0; b < bands; ++b)
+        {
+            const auto low = 60.0 * std::pow(200.0, static_cast<double>(b) / bands);
+            const auto high = 60.0 * std::pow(200.0, static_cast<double>(b + 1) / bands);
+            out[static_cast<size_t>(b)] = 20.0 * std::log10(
+                std::max(1.0e-9, bandEnergy(y, from, count, low, high, rate))
+                / std::max(1.0e-9, bandEnergy(x, from, count, low, high, rate)));
+        }
+        return out;
+    };
+    const auto apart = [](const std::array<double, bands>& a, const std::array<double, bands>& b)
+    {
+        auto worst = 0.0;
+        for (size_t i = 0; i < a.size(); ++i)
+            worst = std::max(worst, std::abs(a[i] - b[i]));
+        return worst;
+    };
+
+    rack::SonicCellControls base;
+    base.mutation = .7f;
+    base.distance = .45f;
+    base.motion = .5f;
+    base.evolve = .5f;
+    base.punch = .65f;
+    base.bassProtect = true;
+    base.memory = 16;
+    base.seed = 1;
+    base.mix = 1;
+
+    std::array<std::array<double, bands>, 3> each {};
+    for (int m = 0; m < 3; ++m)
+    {
+        auto controls = base;
+        controls.mode = m;
+        each[static_cast<size_t>(m)] = profileOf(controls);
+    }
+    const char* names[3] = { "Recombine", "Motion", "Evolve" };
+    for (int a = 0; a < 3; ++a)
+        for (int b = a + 1; b < 3; ++b)
+        {
+            const auto gap = apart(each[static_cast<size_t>(a)], each[static_cast<size_t>(b)]);
+            std::cout << "  cell modes: " << names[a] << " against " << names[b] << " is " << gap
+                      << " dB apart at worst\n";
+            check(gap > 1.0, std::string("SONIC CELL's ") + names[a] + " and " + names[b]
+                                 + " modes sound the same: " + std::to_string(gap) + " dB apart");
+        }
+
+    // And the knob each mode exists for moves that mode.
+    const auto swing = [&](int mode, float rack::SonicCellControls::* knob)
+    {
+        auto low = base, high = base;
+        low.mode = high.mode = mode;
+        low.*knob = 0.0f;
+        high.*knob = 1.0f;
+        return apart(profileOf(low), profileOf(high));
+    };
+    const auto byMotion = swing(static_cast<int>(rack::SonicCellMode::motion), &rack::SonicCellControls::motion);
+    const auto byEvolve = swing(static_cast<int>(rack::SonicCellMode::evolve), &rack::SonicCellControls::evolve);
+    std::cout << "  cell modes: the Motion knob moves Motion " << byMotion << " dB, and Evolve moves Evolve "
+              << byEvolve << " dB\n";
+    check(byMotion > 1.5, "SONIC CELL's Motion knob does nothing in Motion mode: " + std::to_string(byMotion)
+                              + " dB across its whole range");
+    check(byEvolve > 1.5, "SONIC CELL's Evolve knob does nothing in Evolve mode: " + std::to_string(byEvolve)
+                              + " dB across its whole range");
+}
+
 // Mutation at zero must be the input again, at the card's own delay, to well under a decibel of a decibel. Nothing
 // else the card claims is worth anything if this does not hold.
 void cellReconstructsItsInput()
@@ -2075,8 +2202,13 @@ void cellDoesNotLearnFromSilence()
 
 // SC-01. The broadband envelope correction used to be added to every band and then centred away, which removes a
 // constant exactly: the transfer the card advertised did nothing at all. It is now worked out and applied after
-// the centring, so it survives -- and with Bass Protect on it is off, because a broadband move and an untouched
-// bass cannot both be promised at once.
+// the centring, so it survives.
+//
+// It used to be switched OFF whenever Bass Protect was on, on the argument that a broadband move and an untouched
+// bass cannot both be promised at once. Bass Protect is the card's default, so that policy cost Evolve its third
+// ingredient out of the box -- the user's report was that the mode did nothing. The envelope now goes through the
+// same bass taper every other move goes through, so the promise Bass Protect actually makes, that the low bands
+// do not move, is the one that is kept.
 void cellEnvelopeTransferSurvivesCentring()
 {
     constexpr double rate = 48000;
@@ -2104,22 +2236,38 @@ void cellEnvelopeTransferSurvivesCentring()
         throughCell(history, controls, &cell, rate);
         check(cell.learnedCells() >= 4, "SONIC CELL learned too little to test the envelope: "
                                             + std::to_string(cell.learnedCells()));
-        auto worst = 0.0f;
+        struct Seen { float envelope = 0, lowest = 0, highest = 0; } seen;
         for (size_t i = 0; i < recipient.size(); ++i)
         {
             std::array<float, 2> frame { recipient[i], recipient[i] };
             cell.process(frame, 2, 1.0f);
-            if (i % 256 == 0)
-                worst = std::max(worst, std::abs(cell.picture().broadband));
+            if (i % 256 != 0)
+                continue;
+            const auto picture = cell.picture();
+            seen.envelope = std::max(seen.envelope, std::abs(picture.broadband));
+            seen.lowest = std::max(seen.lowest, std::abs(picture.field.front()));
+            seen.highest = std::max(seen.highest, std::abs(picture.field.back()));
         }
-        return worst;
+        return seen;
     };
-    check(worstBroadband(false) > .5f,
+    const auto open = worstBroadband(false), protected_ = worstBroadband(true);
+    std::cout << "  cell envelope: unprotected moves " << open.envelope << " dB with the lowest band at "
+              << open.lowest << "; protected moves " << protected_.envelope << " dB with the lowest band at "
+              << protected_.lowest << " and the highest at " << protected_.highest << "\n";
+    check(open.envelope > .5f,
           "With Bass Protect off the envelope transfer should move the whole spectrum, but the largest move was "
-              + std::to_string(worstBroadband(false)) + " dB");
-    check(worstBroadband(true) == 0.0f,
-          "With Bass Protect on there must be no broadband move at all, but there was "
-              + std::to_string(worstBroadband(true)) + " dB");
+              + std::to_string(open.envelope) + " dB");
+    check(open.lowest > .25f, "With Bass Protect off the lowest band should move with the rest, but it moved "
+                                  + std::to_string(open.lowest) + " dB");
+    // And with Bass Protect on the envelope is still in play -- which is what Evolve was missing -- but the bands
+    // below the anchor do not move with it.
+    check(protected_.envelope > .5f,
+          "With Bass Protect on the envelope transfer was switched off rather than tapered: "
+              + std::to_string(protected_.envelope) + " dB");
+    check(protected_.lowest < .05f, "Bass Protect let the lowest band move by " + std::to_string(protected_.lowest)
+                                        + " dB");
+    check(protected_.highest > .5f, "Bass Protect stopped the bands above the anchor moving too: "
+                                        + std::to_string(protected_.highest) + " dB");
 }
 
 // SC-03. A completed event's time axis is its own measured duration. It used to be the duration the card guessed
@@ -3358,6 +3506,7 @@ int main(int argc, char** argv)
         riptideReverseDoesNotCrackle();
         riptideSurvivesEverything();
         cellReconstructsItsInput();
+        theCellsModesAreDifferentSounds();
         cellLatencyIsWhatItSays();
         cellMixZeroIsDelayedDry();
         cellDependsOnWhatItHeard();
