@@ -1946,37 +1946,6 @@ void checkCardScreens(int argc, char** argv, int rackSnapshot, int panelSnapshot
         snapshot(editor, argv[pigmentSnapshot]);
 }
 
-// TEMPORARY: panel shots for the cards under review.
-void shootPanels()
-{
-    const char* dir = std::getenv("PANEL_SHOT_DIR");
-    if (dir == nullptr)
-        return;
-    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
-    auto& processor = *owner;
-    const auto opened = openEditor(processor);
-    auto& editor = *opened;
-    click(editor, "next_preset");
-    for (const auto* card : { "convolution", "riptide", "slurry", "tonewheel", "pigment", "paradox", "moodring" })
-    {
-        const std::string name = card;
-        drag(editor, (name + "_cartridge").c_str(), centre(editor, "add_slot"));
-        dispatch();
-    }
-    for (const auto* card : { "convolution", "riptide", "moodring", "paradox", "slurry", "tonewheel", "pigment" })
-    {
-        const std::string name = card;
-        click(editor, (name + "_controls").c_str());
-        dispatch();
-        const auto path = std::string(dir) + "/panel-" + name + ".png";
-        snapshot(editor, path.c_str());
-        click(editor, "close_controls");
-        dispatch();
-    }
-    snapshot(editor, (std::string(dir) + "/rack.png").c_str());
-    std::cout << "  wrote the panel shots to " << dir << "\n";
-}
-
 void checkPatchBay(int argc, char** argv, int snapshotIndex)
 {
     const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
@@ -2426,7 +2395,6 @@ void checkLoginWindow(int argc, char** argv)
 
 int main(int argc, char** argv)
 {
-    { juce::ScopedJuceInitialiser_GUI boot; shootPanels(); }
     try
     {
         juce::ScopedJuceInitialiser_GUI gui;

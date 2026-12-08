@@ -5,11 +5,10 @@ add_executable(FLIPMATIKVoicesTest test_voices.cpp)
 add_executable(FLIPMATIKPigmentTest test_pigment.cpp)
 add_executable(FLIPMATIKParadoxTest test_paradox.cpp)
 add_executable(FLIPMATIKMoodringTest test_moodring.cpp)
-add_executable(FLIPMATIKShiftyProbe test_shiftyprobe.cpp)
 
 foreach(test_target IN ITEMS FLIPMATIKTransportTest FLIPMATIKEditorTest FLIPMATIKSpectralTest
                              FLIPMATIKVoicesTest FLIPMATIKPigmentTest
-                             FLIPMATIKParadoxTest FLIPMATIKMoodringTest FLIPMATIKShiftyProbe)
+                             FLIPMATIKParadoxTest FLIPMATIKMoodringTest)
     target_compile_features(${test_target} PRIVATE cxx_std_20)
     target_include_directories(${test_target} PRIVATE
         "${PROJECT_SOURCE_DIR}/Source"
