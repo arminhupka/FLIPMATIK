@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <memory>
 #include <complex>
 #include <iostream>
 #include <random>
@@ -70,6 +72,44 @@ double rmsOf(const Signal& x, size_t from, size_t count)
     for (size_t i = 0; i < count; ++i)
         total += static_cast<double>(x[from + i]) * static_cast<double>(x[from + i]);
     return std::sqrt(total / static_cast<double>(std::max<size_t>(1, count)));
+}
+
+juce::RangedAudioParameter& findParameter(juce::AudioProcessor& processor, const juce::String& id)
+{
+    for (auto* parameter : processor.getParameters())
+        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(parameter); ranged != nullptr && ranged->paramID == id)
+            return *ranged;
+    throw std::runtime_error("Missing parameter: " + id.toStdString());
+}
+
+void setParam(juce::AudioProcessor& processor, const juce::String& id, float value)
+{
+    auto& parameter = findParameter(processor, id);
+    parameter.setValueNotifyingHost(parameter.convertTo0to1(value));
+}
+
+float getParam(juce::AudioProcessor& processor, const juce::String& id)
+{
+    auto& parameter = findParameter(processor, id);
+    return parameter.convertFrom0to1(parameter.getValue());
+}
+
+// Pushes a mono-in-both-channels signal through the whole plugin in 240 sample blocks, left channel back.
+Signal runPlugin(juce::AudioProcessor& processor, const Signal& x)
+{
+    constexpr int block = 240;
+    processor.prepareToPlay(48000, block);
+    juce::AudioBuffer<float> audio(2, block);
+    juce::MidiBuffer midi;
+    Signal y(x.size());
+    for (size_t start = 0; start + block <= x.size(); start += block)
+    {
+        for (int c = 0; c < 2; ++c)
+            std::copy_n(x.begin() + static_cast<long>(start), block, audio.getWritePointer(c));
+        processor.processBlock(audio, midi);
+        std::copy_n(audio.getReadPointer(0), block, y.begin() + static_cast<long>(start));
+    }
+    return y;
 }
 
 Signal runResonator(int body, const Signal& x, double rate)
@@ -237,7 +277,7 @@ void everyCarrierIsItsOwnVoice()
         check(distanceBetween(prints[static_cast<size_t>(c)], prints.front()) > .3,
               ("Choirbot's " + names[c] + " still sounds like Choir").toStdString());
 }
-// Windharp's ten bodies are ten instruments, not one instrument with ten tints.
+// Windharp's thirteen bodies are thirteen instruments, not one instrument with thirteen tints.
 //
 // They used to differ only in their partial ratios: every body led with the fundamental at full level, every
 // partial decayed by the same law, and every one was driven by the same filtered input. So all ten came out as
@@ -288,6 +328,97 @@ void everyBodyIsItsOwnInstrument()
         check(distanceBetween(prints[static_cast<size_t>(b)], prints.front()) > .3,
               ("Windharp's " + names[b] + " still sounds like Strings").toStdString());
 }
+
+// ---- the knob has to reach what the table holds ------------------------------------------------------------
+//
+// Both tests above drive the DSP class directly: they set `controls.body` and `controls.carrier` to a number and
+// listen. That proved the bodies and the voices were real instruments, and it proved nothing at all about
+// whether you can GET to them, because the number never went through a parameter.
+//
+// It could not get to them. The processor read the knob through a clamp written as a literal:
+//
+//     c.body    = juce::jlimit(0, 4, option(resonatorBody, layer));     // ten bodies in the list
+//     c.carrier = juce::jlimit(0, 4, option(vocoderCarrier, layer));    // nine voices in the list
+//
+// Both were right when they were written and neither grew with its list, so every body past Pipe played as
+// Pipe and every voice past Organ played as Organ -- five of ten and four of nine, silently, with the names
+// still on the knob and the tests still green.
+//
+// This one goes through the parameter, which is the only way to catch that.
+void everyChoiceOnTheKnobReachesItsOwnSound()
+{
+    constexpr double rate = 48000, beat = .5;
+
+    auto renderThrough = [&](const juce::String& card, const juce::String& choiceId, int index, const Signal& x)
+    {
+        std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
+        setParam(*processor, card + "_active", 1);
+        setParam(*processor, card + "_mix", 100);
+        setParam(*processor, choiceId, static_cast<float>(index));
+        // The knob has to report back what it was given, or the render below is measuring the wrong thing.
+        const auto echoed = getParam(*processor, choiceId);
+        check(std::abs(echoed - static_cast<float>(index)) < .5f,
+              ("The " + choiceId + " knob would not hold " + juce::String(index) + ": it reads "
+               + juce::String(echoed)).toStdString());
+        return runPlugin(*processor, x);
+    };
+
+    auto walk = [&](const juce::String& card, const juce::String& choiceId, const juce::StringArray& names,
+                    const Signal& x, int firstAdded, double apartEnough)
+    {
+        std::vector<Fingerprint> prints;
+        for (int i = 0; i < names.size(); ++i)
+            prints.push_back(fingerprintOf(renderThrough(card, choiceId, i, x), rate, beat));
+
+        // The decisive claim, and the one that was false: every choice added after the card shipped has to
+        // differ from the one the stale clamp used to pin it to -- the last choice the clamp still allowed.
+        const auto pinned = static_cast<size_t>(firstAdded - 1);
+        for (int i = firstAdded; i < names.size(); ++i)
+        {
+            const auto apart = distanceBetween(prints[static_cast<size_t>(i)], prints[pinned]);
+            std::cout << "  " << card << " " << names[i] << " against " << names[static_cast<int>(pinned)] << ": "
+                      << apart << "\n";
+            check(apart > apartEnough,
+                  ("Choosing " + names[i] + " on the " + card + " card still plays "
+                   + names[static_cast<int>(pinned)] + ": " + juce::String(apart) + " apart, through the knob")
+                      .toStdString());
+        }
+
+        // And no two choices on the knob may land on the same sound, whichever pair they are.
+        auto closest = 1.0e9;
+        juce::String pair;
+        for (int a = 0; a < names.size(); ++a)
+            for (int b = a + 1; b < names.size(); ++b)
+                if (const auto apart = distanceBetween(prints[static_cast<size_t>(a)], prints[static_cast<size_t>(b)]);
+                    apart < closest)
+                {
+                    closest = apart;
+                    pair = names[a] + " and " + names[b];
+                }
+        std::cout << "  " << card << " through the knob: the closest pair is " << pair << " at " << closest << "\n";
+        check(closest > apartEnough * .4,
+              ("Two choices on the " + card + " knob play the same sound: " + pair + " are "
+               + juce::String(closest) + " apart").toStdString());
+    };
+
+    walk("resonator", "resonator_body", rack::ResonatorBank::bodyNames(),
+         hits(static_cast<size_t>(rate * 4.0 * beat), rate, beat), 5, .3);
+
+    // Choirbot needs something with words in it, the same buzz the carrier test uses.
+    Signal words(static_cast<size_t>(rate * 4.0 * beat));
+    double phase = 0;
+    for (size_t i = 0; i < words.size(); ++i)
+    {
+        const auto t = static_cast<double>(i) / rate;
+        phase += 110.0 / rate;
+        phase -= std::floor(phase);
+        const auto buzz = 2.0 * phase - 1.0;
+        const auto formant = 400.0 * std::pow(5.0, .5 + .5 * std::sin(6.283185307179586 * 1.5 * t));
+        const auto shaped = buzz * std::cos(6.283185307179586 * formant * t) * .6 + buzz * .25;
+        words[i] = static_cast<float>(.5 * shaped * (.4 + .6 * std::abs(std::sin(6.283185307179586 * 2.0 * t))));
+    }
+    walk("vocoder", "vocoder_carrier", rack::VocoderBank::carrierNames(), words, 5, .3);
+}
 }
 
 int main(int, char**)
@@ -298,6 +429,7 @@ int main(int, char**)
         (void) &noise;
         everyBodyIsItsOwnInstrument();
         everyCarrierIsItsOwnVoice();
+        everyChoiceOnTheKnobReachesItsOwnSound();
     }
     catch (const std::exception& error)
     {

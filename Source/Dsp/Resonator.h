@@ -29,7 +29,8 @@ struct ResonatorPicture
 };
 
 // Resonator card: the input excites a bank of tuned two-pole resonators, one per note of a chord or scale and per
-// partial of a "body" (string, bell, kalimba, glass, pipe), so drums, voices or noise come out playing that chord.
+// partial of a "body" (a string, a bell, a synth pluck, a resonant squeal), so drums, voices or noise come
+// out playing that chord.
 // Ported from the auditioned spike in Tools/mutation-spike (resonate()).
 class ResonatorBank
 {
@@ -39,7 +40,8 @@ public:
     static juce::StringArray bodyNames()
     {
         return { "Strings", "Bell", "Kalimba", "Glass", "Pipe",
-                 "Marimba", "Steel", "Tube", "Gamelan", "Can" };
+                 "Marimba", "Steel", "Tube", "Gamelan", "Can",
+                 "Pluck", "Acid", "Sub" };
     }
 
     void prepare(double sampleRate, ResonatorControls controls)
@@ -223,7 +225,7 @@ private:
 
     // What makes two instruments sound unalike is mostly not which partials they have. It is how fast each one
     // dies, whether the thing is struck or driven, what colour it is before anybody touches a tone control, how
-    // much it beats against itself and how dirty it gets when it is hit hard. Ten bodies that differed only in
+    // much it beats against itself and how dirty it gets when it is hit hard. Bodies that differed only in
     // their partial ratios all came out as "a resonator on that chord", which is what they were: every one of
     // them led with the fundamental at full level, every partial died by the same law, and every one was driven
     // by the same filtered input. These are the five numbers that were missing.
@@ -246,7 +248,7 @@ private:
         //
         // The first five bodies keep the sound they shipped with: their damp values are exactly the law that used
         // to be applied to every partial (1 + .6 * (ratio - 1)), and their five numbers are all neutral.
-        static const std::array<Body, 10> all {{
+        static const std::array<Body, 13> all {{
             // Strings
             { { { 1, 1, 1 }, { 2, .55f, 1.6f }, { 3, .3f, 2.2f }, { 4, .15f, 2.8f } }, 0, 0, 1, 0, 1 },
             // Bell
@@ -282,7 +284,29 @@ private:
             // Struck junk metal, and the only body whose loudest partial is not the note: it reads as an object
             // being hit rather than as a pitch, which is exactly what a tin can is. Short, dense, dirty.
             { { { 1, .68f, 2.4f }, { 1.59f, 1, 2.8f }, { 2.14f, .80f, 3.4f }, { 2.92f, .55f, 4.2f },
-                { 3.50f, .34f, 5.2f } }, 1, .35f, 1.6f, .85f, .45f }
+                { 3.50f, .34f, 5.2f } }, 1, .35f, 1.6f, .85f, .45f },
+
+            // Pluck. A synth pluck is not a struck metal thing and it is not a string either: it is a full
+            // harmonic stack with a filter closing over it, so the top of the stack is gone while the note is
+            // still ringing. That is what the damps do here -- the fundamental holds, the sixth partial is gone
+            // in a twentieth of its time -- and it is why this reads as an envelope rather than as a material.
+            // Struck almost outright, barely beats, only enough dirt to give the attack an edge.
+            { { { 1, 1, 1.6f }, { 2, .62f, 3.2f }, { 3, .40f, 5.5f }, { 4, .26f, 8.5f }, { 5, .16f, 13.0f },
+                { 6, .10f, 19.0f } }, .95f, .18f, .08f, .08f, 1.10f },
+
+            // Acid. The loudest thing in it is not the note but a peak two and a half times above it that rings
+            // longer than the note does, which is what a resonant filter screaming does, and it is filthy. The
+            // only other body whose loudest partial is not the fundamental is Can, and Can is a short dirty
+            // thud -- its partials are gone in a tenth of a second. This one holds and squeals.
+            { { { 1, .45f, 2.0f }, { 2.50f, 1, 1.1f }, { 5.00f, .55f, 1.6f }, { 7.50f, .30f, 2.4f } },
+              .55f, .8f, .9f, .92f, .34f },
+
+            // Sub. The only body here with a partial BELOW the note it was given: an octave under, louder than
+            // the note itself, with a fifth over the top to keep it pitched rather than just heavy. Driven, not
+            // struck, so it holds under whatever arrives, and dark enough to sit beneath a mix rather than in
+            // it. Nothing else on this knob adds weight under the part you played.
+            { { { .5f, 1, .55f }, { 1, .70f, .8f }, { 1.50f, .34f, 1.3f }, { 3, .14f, 2.2f } },
+              .12f, -.82f, .25f, .35f, .38f }
         }};
         return all[static_cast<size_t>(juce::jlimit(0, bodyNames().size() - 1, which))];
     }

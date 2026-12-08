@@ -2519,7 +2519,9 @@ private:
         c.chord = juce::jlimit(0, 11, option(resonatorChord, layer));
         c.key = juce::jlimit(0, 11, option(resonatorKey, layer));
         c.octave = juce::jlimit(0, 4, option(resonatorOctave, layer)) - 2;
-        c.body = juce::jlimit(0, 4, option(resonatorBody, layer));
+        // Bounded by the name list itself, never by a number typed here: this clamp was left at 4 when five
+        // more bodies were added, so Marimba, Steel, Tube, Gamelan and Can every one of them played as Pipe.
+        c.body = juce::jlimit(0, rack::ResonatorBank::bodyNames().size() - 1, option(resonatorBody, layer));
         c.decay = route(value(resonatorDecay, layer), m, rack::resonatorDecayTarget, .05f, 8);
         c.tone = route(percent(resonatorTone, layer), m, rack::resonatorToneTarget, 0, 1);
         c.spread = route(value(resonatorSpread, layer), m, rack::resonatorSpreadTarget, 0, 30);
@@ -2690,7 +2692,9 @@ private:
     rack::VocoderControls vocoderControls(const rack::ModOffsets& m, int layer = 0) const
     {
         rack::VocoderControls c;
-        c.carrier = juce::jlimit(0, 4, option(vocoderCarrier, layer));
+        // As with Windharp's body: bounded by the list, so a voice added to it is reachable the same day. Left
+        // at 4, it made Glass, Reed, Sub and Metal all come out as Organ.
+        c.carrier = juce::jlimit(0, rack::VocoderBank::carrierNames().size() - 1, option(vocoderCarrier, layer));
         c.chord = juce::jlimit(0, 11, option(vocoderChord, layer));
         c.key = juce::jlimit(0, 11, option(vocoderKey, layer));
         c.octave = juce::jlimit(0, 4, option(vocoderOctave, layer)) - 2;
