@@ -247,10 +247,14 @@ public:
         {
             if (inEvent)
                 closeEvent(writing), inEvent = false;
+            const auto was = bank;
             commit(juce::jmax(1, phraseSamples));
             writing = 0;
             stagedCount = 0;
-            return eventCount > 0;
+            // What the caller needs to know is whether the BANK CHANGED, which is not the same question as
+            // whether it has events. It used to return `eventCount > 0`, which is true again on the next
+            // boundary after an unchanged bank and would have the card re-plan material it had already planned.
+            return bank != was;
         }
         return false;
     }
@@ -581,7 +585,24 @@ private:
     // something is already reading is never re-pointed at different audio.
     void commit(int phrase)
     {
-        heldSamples = juce::jmin(capacity, phrase);
+        const auto length = juce::jmin(capacity, phrase);
+        // A phrase with nothing in it is not a bank, and this is where the last of Molting's clicks was.
+        // The old version replaced the bank's AUDIO on every boundary whatever the phrase held, but only
+        // changed the bank's IDENTITY when the phrase had events -- so a silent bar swapped a buffer of silence
+        // in under every voice and fragment still reading the old one, and reported no change, so nothing was
+        // told to fade. It measured as a step of 37x the local slope at -9.8 dB on the exact sample of the
+        // boundary, and no amount of fading inside the cards could reach it. A bank is its audio, its events
+        // and its identity together: all three change, or none of them do.
+        auto keeping = 0;
+        for (int i = 0; i < stagedCount; ++i)
+        {
+            const auto& event = staged[static_cast<size_t>(i)];
+            if (event.valid && event.full.to() <= length)
+                ++keeping;
+        }
+        if (keeping == 0)
+            return;
+        heldSamples = length;
         for (size_t c = 0; c < 2; ++c)
             std::copy(staging[c].begin(), staging[c].begin() + static_cast<ptrdiff_t>(heldSamples) + 1,
                       pcm[c].begin());

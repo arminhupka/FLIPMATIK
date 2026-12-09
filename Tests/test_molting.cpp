@@ -901,11 +901,220 @@ void theCardsParametersExist()
 }
 }   // namespace
 
+namespace
+{
+// A click is a step much larger than the material around it can account for. Measuring it against the local
+// PEAK does not work: a 220 Hz sine at .3 steps by .0086 a sample, so an audible injected step of .08 scores
+// only .23 of the peak and a threshold of 1.5 reports a clean signal -- which is exactly what the first
+// version of this detector did on every setting of the card. The honest reference is the local step SIZE: a
+// click is a jump many times bigger than the jumps on either side of it.
+struct Clicks
+{
+    int count = 0;
+    double worst = 0;
+    std::vector<size_t> where;
+};
+
+std::vector<std::pair<double, size_t>> stepRatios(const Signal& x)
+{
+    std::vector<std::pair<double, size_t>> out;
+    if (x.size() < 8)
+        return out;
+    const auto reach = static_cast<size_t>(rate * .002);
+    std::vector<double> delta(x.size(), 0.0);
+    for (size_t i = 1; i < x.size(); ++i)
+        delta[i] = static_cast<double>(std::abs(x[i] - x[i - 1]));
+    for (size_t i = 1; i < x.size(); ++i)
+    {
+        const auto from = i > reach ? i - reach : size_t { 1 };
+        const auto to = std::min(x.size(), i + reach);
+        auto total = 0.0;
+        auto peak = 0.0;
+        auto count = size_t { 0 };
+        for (size_t k = from; k < to; ++k)
+        {
+            if (k == i)
+                continue;
+            total += delta[k];
+            peak = std::max(peak, static_cast<double>(std::abs(x[k])));
+            ++count;
+        }
+        // Nothing audible here, so nothing to click.
+        if (count == 0 || peak < 2.0e-3 || delta[i] < 2.0e-3)
+            continue;
+        const auto typical = std::max(1.0e-7, total / static_cast<double>(count));
+        out.emplace_back(delta[i] / typical, i);
+    }
+    return out;
+}
+
+Clicks clicksIn(const Signal& x, double threshold = 8.0)
+{
+    Clicks found;
+    for (const auto& [ratio, at] : stepRatios(x))
+        if (ratio > threshold)
+        {
+            ++found.count;
+            found.worst = std::max(found.worst, ratio);
+            if (found.where.size() < 24)
+                found.where.push_back(at);
+        }
+    return found;
+}
+
+std::vector<std::pair<double, size_t>> worstSteps(const Signal& x, size_t howMany = 8)
+{
+    auto all = stepRatios(x);
+    std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    all.resize(std::min(all.size(), howMany));
+    return all;
+}
+
+// Every control has to change what is heard, by an amount measured against the card's own output rather than
+// asserted. This is the guard against the complaint that sank three of Sonic Cell's modes: a knob that moves
+// internal state, passes every test about that state, and makes no audible difference. The figures below are
+// relative RMS of the difference against the reference render, so 1.0 means "a different render", not "louder".
+void everyControlIsAudible()
+{
+    rack::MoltingControls base;
+    base.mutation = .7f;
+    base.scatter = .5f;
+    base.lifetime = .5f;
+    base.stages = .5f;
+    const auto renderWith = [](rack::MoltingControls c)
+    {
+        auto card = learned(phrase(), c);
+        return mono(run(*card, phrase(), c, 256, 1.5));
+    };
+    const auto difference = [](const Signal& a, const Signal& b)
+    {
+        const auto n = std::min(a.size(), b.size());
+        auto diff = 0.0, level = 0.0;
+        for (size_t i = 0; i < n; ++i)
+        {
+            diff += static_cast<double>(a[i] - b[i]) * static_cast<double>(a[i] - b[i]);
+            level += static_cast<double>(a[i]) * static_cast<double>(a[i]);
+        }
+        return std::sqrt(diff / std::max<size_t>(1, n)) / std::max(1.0e-9, std::sqrt(level / std::max<size_t>(1, n)));
+    };
+    const auto reference = renderWith(base);
+    const auto report = [&](const char* name, rack::MoltingControls low, rack::MoltingControls high, double least)
+    {
+        const auto a = renderWith(low);
+        const auto b = renderWith(high);
+        const auto ends = difference(a, b);
+        std::cout << "  molting: " << name << " moves the render by " << difference(a, reference) << " at one end, "
+                  << difference(b, reference) << " at the other, " << ends << " end to end\n";
+        check(ends > least, std::string("Molting's ") + name + " barely changes the output: " + std::to_string(ends)
+                                + " end to end, wanted more than " + std::to_string(least));
+    };
+    // Scatter is the quietest of the four by design -- it moves where in the source a stage reads from, not what
+    // the stage does -- and it measures .30 where the other three replace the render outright.
+    { auto lo = base, hi = base; lo.scatter = 0.0f; hi.scatter = 1.0f; report("scatter", lo, hi, .12); }
+    { auto lo = base, hi = base; lo.lifetime = 0.0f; hi.lifetime = 1.0f; report("lifetime", lo, hi, .40); }
+    { auto lo = base, hi = base; lo.stages = 0.0f; hi.stages = 1.0f; report("stages", lo, hi, .40); }
+    { auto lo = base, hi = base; lo.mutation = .2f; hi.mutation = 1.0f; report("mutation", lo, hi, .40); }
+}
+
+void itDoesNotClick()
+{
+    rack::MoltingControls controls;
+    auto worst = 0.0;
+
+    // First, the detector against itself: a step of .08 on a .3 sine, injected on purpose. A detector that
+    // cannot see a click it was handed proves nothing about the ones it does not report, and the first version
+    // of this test passed on every setting of the card while the card was audibly clicking.
+    {
+        Signal probe(static_cast<size_t>(rate * .2), 0.0f);
+        for (size_t i = 0; i < probe.size(); ++i)
+            probe[i] = static_cast<float>(.3 * std::sin(tau * 220.0 * static_cast<double>(i) / rate));
+        for (size_t i = probe.size() / 2; i < probe.size(); ++i)
+            probe[i] += .08f;
+        check(clicksIn(probe).count >= 1, "The click detector cannot see an injected step");
+    }
+
+    // The whole mutation and scatter plane, where voices start, cross-fade between stages, run out of stages
+    // and are replaced.
+    for (const auto depth : { .35f, .55f, .85f })
+        for (const auto spread : { .2f, .6f, .9f })
+        {
+            auto wanted = controls;
+            wanted.mutation = depth;
+            wanted.scatter = spread;
+            auto card = learned(phrase(), wanted);
+            const auto out = mono(run(*card, phrase(), wanted, 256, 1.0));
+            const auto found = clicksIn(out);
+            worst = std::max(worst, worstSteps(out, 1)[0].first);
+            check(found.count == 0, std::string("Molting clicks at mutation ") + std::to_string(depth) + " scatter "
+                                        + std::to_string(spread) + ": " + std::to_string(found.count) + " steps, worst "
+                                        + std::to_string(found.worst));
+        }
+
+    // Sustained material, which is where every click this card had actually lived. Each fixture above decays to
+    // near silence, and a decay hides a hard stop completely: the stop lands where there is nothing left to
+    // step. These four tones are still at full level when their last stage runs out, the phrase boundary at
+    // 2.0 s falls while they are sounding, and the two boundaries after it fall on silence -- which is the case
+    // that found the bank-swap step, because a phrase with no onset in it used to replace the bank's audio
+    // under every voice still reading it.
+    for (const auto depth : { .4f, .7f, .95f })
+    {
+        auto sustained = controls;
+        sustained.mutation = depth;
+        Signal flat(static_cast<size_t>(rate * 2.0), 0.0f);
+        const auto tone = [&flat](double at, double seconds, double hz)
+        {
+            const auto from = static_cast<size_t>(rate * at);
+            const auto length = static_cast<size_t>(rate * seconds);
+            auto phase = 0.0;
+            for (size_t i = 0; i < length && from + i < flat.size(); ++i)
+            {
+                phase += tau * hz / rate;
+                const auto rise = std::min(1.0, i / (rate * .003));
+                flat[from + i] += static_cast<float>(.4 * rise * std::sin(phase));
+            }
+        };
+        tone(.02, .34, 220.0);
+        tone(.52, .34, 330.0);
+        tone(1.02, .34, 277.0);
+        tone(1.52, .34, 440.0);
+        auto card = learned(flat, sustained);
+        // 2.6 s of tail, not 2.0: at exactly 2.0 the last sample of the buffer is also a phrase boundary, and a
+        // step there cannot be told apart from the buffer simply ending.
+        const auto out = mono(run(*card, flat, sustained, 256, 2.6));
+        const auto found = clicksIn(out);
+        worst = std::max(worst, worstSteps(out, 1)[0].first);
+        check(found.count == 0, std::string("Molting clicks on sustained material at mutation ") + std::to_string(depth) + ": "
+                                    + std::to_string(found.count) + " steps, worst " + std::to_string(found.worst)
+                                    + " at " + std::to_string(static_cast<double>(worstSteps(out, 1)[0].second) / rate)
+                                    + "s");
+    }
+
+    // And one event on its own, where a step can only come from a stage boundary or the end of the voice.
+    {
+        auto wanted = controls;
+        wanted.mutation = .75f;
+        wanted.scatter = .6f;
+        const auto one = single(330.0, .30, .0005, 4.0);
+        auto card = learned(one, wanted);
+        const auto out = mono(run(*card, one, wanted, 256, 1.0));
+        const auto found = clicksIn(out);
+        worst = std::max(worst, worstSteps(out, 1)[0].first);
+        check(found.count == 0, std::string("Molting clicks on a single event: ") + std::to_string(found.count) + " steps, worst "
+                                    + std::to_string(found.worst));
+    }
+
+    std::cout << "  molting: no step anywhere is more than " << worst
+              << "x the local slope (a click is 8x; an injected one scores 17x)\n";
+}
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juce;
     struct Case { const char* name; void (*run)(); };
     const Case cases[] = {
+        { "every control is audible", everyControlIsAudible },
+        { "it does not click", itDoesNotClick },
         { "it learns the phrase", itLearnsThePhrase },
         { "mix zero is the input", mixZeroIsTheInput },
         { "mutation zero is the baseline", mutationZeroIsTheBaseline },

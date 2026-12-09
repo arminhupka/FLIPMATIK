@@ -19,6 +19,8 @@
 #include "Ricochet.h"
 #include "FalseMemory.h"
 #include "Molting.h"
+#include "Feral.h"
+#include "Alloy.h"
 
 #include "licensing/LicenseManager.h"
 
@@ -27,7 +29,7 @@
 
 namespace rack
 {
-inline constexpr size_t editorModuleCount = 29;
+inline constexpr size_t editorModuleCount = 31;
 // The patch buses that run alongside the rack's main signal path; see
 // docs/superpowers/specs/2026-12-07-patch-bus-routing-design.md.
 inline constexpr int busCount = 2;
@@ -106,6 +108,11 @@ public:
     virtual RicochetPicture ricochetPicture(int instance) const = 0;
     virtual FalseMemoryPicture falseMemoryPicture(int instance) const = 0;
     virtual MoltingPicture moltingPicture(int instance) const = 0;
+    // FERAL's network: where the three nodes are tuned, how far each is displaced, the pressure driving the
+    // topology and how far through a transition it is.
+    virtual FeralPicture feralPicture(int instance) const = 0;
+    // ALLOY's graph: how much each band holds, which pairs are contributing and how strongly.
+    virtual AlloyPicture alloyPicture(int instance) const = 0;
 
     // The photograph Pigment has been given, reduced to the numbers that drive the sound. One picture is shared by
     // every copy of the card, and it is the DNA rather than the file that the session saves.

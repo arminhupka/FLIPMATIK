@@ -14,7 +14,7 @@ struct EffectName
     const char* about; // a sentence or two for the tooltip on the cartridge's shelf
 };
 
-inline constexpr std::array<EffectName, 29> effectNames {{
+inline constexpr std::array<EffectName, 31> effectNames {{
     { "Warbler", "tape", "Tape wow and flutter: slow pitch drift and fast wobble, with dropouts, noise and aged colour." },
     { "Shiver", "tremolo", "Tremolo: pulses the volume in time with the tempo or at a free rate, with its own shape and stereo mode." },
     { "Ember", "saturation", "Saturation: warms and thickens the sound, from soft tape-like curves to a gritty pedal-style drive." },
@@ -43,6 +43,8 @@ inline constexpr std::array<EffectName, 29> effectNames {{
     { "Time Debt", "timedebt", "Holds one moment of a bar too long, then makes the rest of it rush to catch up, and lands exactly on the boundary it started from. Pitch and texture follow how far behind the schedule it has fallen, so the buildup and the catch-up are one gesture." },
     { "Ricochet", "ricochet", "Keeps the events it has heard and launches them as particles that collide. When two of them meet they swap how fast each runs through its own recording, how its pitch moves and the shape of its loudness, so a hit comes back as a sustain and a sustain comes back articulated." },
     { "False Memory", "falsememory", "Remembers a phrase and plays it back wrong, differently every time. An event keeps its attack where it was and borrows another event's body, pitch movement or ending; a quiet tail is promoted into a foreground note. Every version is built from the original recording, so it never degrades however far it drifts." },
-    { "Molting", "molting", "Each sound it hears changes identity as it unfolds. A familiar attack opens into a stretched, bending body and then sheds into fragments, reversed material or a ringing decay. Which path a sound takes is decided from how it began, so two different sources come apart in two different ways." }
+    { "Molting", "molting", "Each sound it hears changes identity as it unfolds. A familiar attack opens into a stretched, bending body and then sheds into fragments, reversed material or a ringing decay. Which path a sound takes is decided from how it began, so two different sources come apart in two different ways." },
+    { "Feral", "feral", "Your sound plays an unstable instrument. Three coupled resonators are driven by the incoming waveform, and because they are nonlinear a harder push does not just get louder: it bends, roughens and changes colour. Enough pressure breaks the connections between them into another arrangement." },
+    { "Alloy", "alloy", "Hear what the frequencies make between themselves. The card splits the sound into regions, pairs them up and keeps only what each pair creates together, discarding everything either region would have produced alone. A chord turns metallic and hollow; the interaction follows the notes because it is made of them." }
 }};
 }

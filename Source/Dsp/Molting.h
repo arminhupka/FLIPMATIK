@@ -206,6 +206,22 @@ public:
 
     int latencySamples() const { return 0; }
     bool hasLearned() const { return capture.bankId() != 0 && planCount > 0; }
+    // Anything still sounding has to be rendered to the end even when the card has nothing planned, or the
+    // close is not a close at all. This was the last boundary click, and the loudest: on sustained material the
+    // new bank often finds no onset at all (an onset is a RISE above the armed level, and a tone that never
+    // stops never re-arms), planCount goes to zero, hasLearned() goes false -- and the whole wet layer was cut
+    // on one sample. It measured a step of 37x the local slope at -9.8 dB, and it is also why the per-voice
+    // and per-fragment ramps below appeared to do nothing: with the render skipped they were never advanced.
+    bool stillSounding() const
+    {
+        for (const auto& voice : voices)
+            if (voice.active)
+                return true;
+        for (const auto& piece : fragments)
+            if (piece.active)
+                return true;
+        return false;
+    }
     int learnedEvents() const { return capture.count(); }
     int plannedEvents() const { return planCount; }
     const MoltPlan& planAt(int index) const
@@ -248,7 +264,7 @@ public:
         // layer under it" -- the same samples. A card whose zero setting is not its input has no honest reference
         // for anything else it does.
         std::array<float, 2> built { left, right };
-        if (hasLearned() && depth > 1.0e-4f)
+        if ((hasLearned() || stillSounding()) && depth > 1.0e-4f)
         {
             std::array<float, 2> rendered { 0.0f, 0.0f };
             render(rendered, depth, living, spread);
@@ -315,6 +331,12 @@ private:
         int sinceGrain = 0, nextFragment = 0, lastGrain = 0;
         bool hasReference = false;
         float anchorHz = 0;
+        // The source's OWN pitch contour, copied at prime. A period has to be the period of the material under
+        // the read head, and on anything that glides that is not the event's median: locking a glide to one
+        // number leaves the same slip the lock exists to remove. Copied, not pointed at, because the event it
+        // came from is overwritten when a new bank commits while this slot is still sounding.
+        std::array<float, captureCurve> contour {};
+        float contourFrom = 0, contourSpan = 1;
         float ringEnvelope = 0, ringGain = 1, ringTarget = 1;
         std::array<float, 2> tilt { 0.0f, 0.0f };
     };
@@ -322,6 +344,37 @@ private:
     struct Voice
     {
         bool active = false, releasing = false, incomingReady = false;
+        // Every voice fades in and fades out. Measured on sustained material, a voice used to begin at full
+        // gain on whatever level its span started at -- a step 20 to 101 times the slope of the audio around
+        // it at every single event onset -- and end with active = false wherever its last stage ran out, which
+        // on a tail that had not decayed gave steps of up to 318000 times the local slope. Those are the
+        // clicks: not one bad path, three places that all started or stopped instantly.
+        float envelope = 0;
+        bool closing = false;
+        // Replace: the plan this slot takes up once the voice it is stealing from has finished fading. The
+        // policy says it "fades the oldest out", but the code set releasing on the slot and then wiped it with
+        // voice = {} in the next statement, so every steal was a hard cut of audio that was still sounding.
+        int pendingPlan = -1;
+        // The stage a closing voice goes on rendering. A voice can be asked to close when the plan it points at
+        // is about to be replaced (a new bank) or has already ended, so it cannot read its stage out of the plan
+        // array any more. Copied every sample while the voice is open: 48 bytes a voice, no allocation, and it
+        // removes the dependency entirely rather than hoping the plan outlives the fade.
+        MoltStagePlan farewell {};
+        // And the stage it was fading INTO, with the blend it had reached. A voice asked to close in the middle
+        // of a stage crossfade used to have its blend forced back to zero, so the output jumped by half the
+        // difference between two stages in one sample: measured as a -15 dB step at every phrase boundary.
+        // Frozen here instead, so the crossfade holds still while the envelope takes it down.
+        MoltStagePlan farewellNext {};
+        float heldBlend = 0;
+        bool heldCrossfade = false;
+        // A voice whose BANK has gone, as opposed to one whose plan has simply finished. It may not read the
+        // capture buffer any more: the audio under its read head has just been replaced, and carrying on gave a
+        // -9.8 dB step at the boundary where a loud phrase was followed by a silent one. It fades out the last
+        // value it produced instead. Three milliseconds of ramp on one held sample is a little dull; a step of
+        // a third of full scale is a click.
+        bool orphaned = false;
+        std::array<float, 2> heldValue {};
+        float closeEnvelope = 1;
         int plan = 0, played = 0, stage = 0, stagePlayed = 0, incomingPlayed = 0;
         int fragmentsLeft = 0;
         int64_t eventId = 0;
@@ -335,6 +388,14 @@ private:
         double cursor = 0, step = 1, low = 0, high = 1;
         int age = 0, life = 1;
         float gain = 1;
+        // Same problem as a voice, and the one that turned out to be left at the phrase boundary: a fragment's
+        // sine-squared window is continuous, so cutting it was never the issue -- reading on was. Across a
+        // commit the audio under its cursor is replaced, and the window does nothing about a jump in the
+        // CONTENT. Wiping them instead stepped the envelope. Either way it measured -9.8 dB at a boundary where
+        // a loud phrase was followed by a silent one. An orphaned fragment ramps its last value down.
+        bool orphaned = false;
+        std::array<float, 2> heldValue {};
+        float fade = 1;
     };
 
     struct Trace
@@ -396,10 +457,27 @@ private:
         for (int i = 0; i < capture.count() && planCount < moltSlots; ++i)
             if (auto plan = planFor(capture.at(i), depth, living, spread); plan.valid)
                 plans[static_cast<size_t>(planCount++)] = plan;
+        // A live voice is asked to close, not wiped. Zeroing them here put a step at every phrase boundary --
+        // measured at exactly 2.0 s on a one-bar capture, then 2.52 s, then 3.02 s, one per phrase for as long
+        // as the card ran. A closing voice renders from its own copy of its stage, so replacing the plans
+        // underneath it is safe.
         for (auto& voice : voices)
-            voice = {};
+            if (voice.active)
+            {
+                voice.closing = true;
+                voice.orphaned = true;
+                voice.closeEnvelope = juce::jmax(1.0e-4f, voice.envelope);
+            }
+        // The trigger clock has to come back with the bank. onNewBank set playhead, but render drives itself
+        // from `position` and writes playhead from it at the end of every sample, so the reset was discarded:
+        // the clock went on counting against a phrase length that had just changed, and when the new phrase was
+        // shorter every plan whose onset sat past its end triggered on the same sample.
+        position = 0;
+        // Fragments are orphaned the same way: their window is continuous but the audio under the cursor is
+        // not, and that content jump was the last click left at a boundary.
         for (auto& piece : fragments)
-            piece = {};
+            if (piece.active)
+                piece.orphaned = true;
         playhead = 0;
     }
 
@@ -698,8 +776,13 @@ private:
                         voice.duckTarget = .45f;
                 return;
             }
-            free = juce::jmax(0, oldest);
-            voices[static_cast<size_t>(free)].releasing = true;
+            // Hand the slot its replacement and let the voice in it fade first. 5 ms later the slot picks the
+            // new plan up by itself, so the steal costs a fade instead of a click.
+            auto& stolen = voices[static_cast<size_t>(juce::jmax(0, oldest))];
+            stolen.releasing = true;
+            stolen.closing = true;
+            stolen.pendingPlan = plan;
+            return;
         }
 
         auto& voice = voices[static_cast<size_t>(free)];
@@ -726,6 +809,9 @@ private:
         slot.nextFragment = 0;
         const auto& measured = sourceOf(plan);
         slot.anchorHz = measured.tonalConfidence > .35f ? measured.anchorHz : 0.0f;
+        slot.contour = measured.relativeCents;
+        slot.contourFrom = static_cast<float>(measured.full.from);
+        slot.contourSpan = static_cast<float>(juce::jmax(1, measured.full.length));
         slot.ringTarget = juce::jmax(1.0e-4f, measured.peak);
         if (stage.kind != MoltStageKind::ring)
             return;
@@ -776,13 +862,26 @@ private:
     void advanceVoice(Voice& voice, std::array<float, 2>& out, float depth, float spread, float living)
     {
         const auto& plan = plans[static_cast<size_t>(juce::jlimit(0, moltSlots - 1, voice.plan))];
-        if (! plan.valid || voice.stage >= plan.count)
+        if (! voice.closing && (! plan.valid || voice.stage >= plan.count))
+            voice.closing = true;
+        if (voice.orphaned)
         {
-            voice.active = false;
+            // Nothing is read and nothing advances: the held value is ramped down by the envelope below.
+            voice.envelope = juce::jmax(0.0f, voice.envelope
+                                                 - 1.0f / juce::jmax(1.0f, static_cast<float>(sampleRate * .003)));
+            for (size_t c = 0; c < 2; ++c)
+                out[c] += voice.heldValue[c] * (voice.envelope / juce::jmax(1.0e-4f, voice.closeEnvelope));
+            ++voice.played;
+            if (voice.envelope <= 0.0f)
+                voice.active = false;
             return;
         }
-        const auto& stage = plan.stages[static_cast<size_t>(voice.stage)];
-        const auto u = static_cast<float>(voice.stagePlayed) / static_cast<float>(juce::jmax(1, stage.outputSamples));
+        if (! voice.closing)
+            voice.farewell = plan.stages[static_cast<size_t>(voice.stage)];
+        const auto& stage = voice.farewell;
+        const auto u = voice.closing
+            ? 1.0f
+            : static_cast<float>(voice.stagePlayed) / static_cast<float>(juce::jmax(1, stage.outputSamples));
 
         std::array<float, 2> now { 0.0f, 0.0f };
         renderSlot(voice.now, stage, u, voice, now, spread);
@@ -794,7 +893,18 @@ private:
         auto blend = 0.0f;
         const auto fadeLength = juce::jlimit(1, juce::jmax(1, stage.outputSamples / 3),
                                              static_cast<int>(sampleRate * .025));
-        if (voice.stage + 1 < plan.count && voice.stagePlayed >= stage.outputSamples - fadeLength)
+        if (voice.closing)
+        {
+            // Hold the crossfade exactly where it was. Both slots go on sounding at the blend they had reached.
+            if (voice.heldCrossfade)
+            {
+                const auto nu = static_cast<float>(voice.incomingPlayed)
+                              / static_cast<float>(juce::jmax(1, voice.farewellNext.outputSamples));
+                renderSlot(voice.incoming, voice.farewellNext, nu, voice, next, spread);
+                blend = voice.heldBlend;
+            }
+        }
+        else if (voice.stage + 1 < plan.count && voice.stagePlayed >= stage.outputSamples - fadeLength)
         {
             const auto& coming = plan.stages[static_cast<size_t>(voice.stage + 1)];
             if (! voice.incomingReady)
@@ -809,21 +919,59 @@ private:
             ++voice.incomingPlayed;
             blend = q(static_cast<float>(voice.stagePlayed - (stage.outputSamples - fadeLength))
                       / static_cast<float>(fadeLength));
+            voice.farewellNext = coming;
+            voice.heldBlend = blend;
+            voice.heldCrossfade = true;
         }
+        else
+            voice.heldCrossfade = false;
 
         voice.duck += (voice.duckTarget - voice.duck) * .0005f;
         if (voice.releasing)
             voice.duckTarget = 0;
-        const auto gain = voice.duck * stage.gain;
+        // 1.5 ms in, 5 ms out. The in-ramp is short on purpose: an identity stage is meant to be the attack of
+        // the source, and a long fade would soften the transient the card exists to keep.
+        const auto inStep = 1.0f / juce::jmax(1.0f, static_cast<float>(sampleRate * .0015));
+        const auto outStep = 1.0f / juce::jmax(1.0f, static_cast<float>(sampleRate * .005));
+        voice.envelope = voice.closing ? juce::jmax(0.0f, voice.envelope - outStep)
+                                       : juce::jmin(1.0f, voice.envelope + inStep);
+        const auto gain = voice.duck * stage.gain * voice.envelope;
         for (size_t c = 0; c < 2; ++c)
         {
-            const auto value = (now[c] * (1.0f - blend) + next[c] * blend) * gain;
+            const auto value = voice.orphaned
+                ? voice.heldValue[c] * (voice.envelope / juce::jmax(1.0e-4f, voice.closeEnvelope))
+                : (now[c] * (1.0f - blend) + next[c] * blend) * gain;
             out[c] += value;
+            if (! voice.orphaned)
+                voice.heldValue[c] = value;
             voice.heard = juce::jmax(voice.heard * .9999f, std::abs(value));
         }
         juce::ignoreUnused(depth);
 
         ++voice.played;
+        if (voice.closing)
+        {
+            // Nothing advances while a voice is closing: it holds the stage it was on and fades that out.
+            if (voice.envelope <= 0.0f)
+            {
+                const auto waiting = voice.pendingPlan;
+                voice.active = false;
+                // A slot stolen under Replace starts its replacement here, now that the fade has finished.
+                if (waiting >= 0 && waiting < planCount && plans[static_cast<size_t>(waiting)].valid)
+                {
+                    voice = {};
+                    voice.active = true;
+                    voice.plan = waiting;
+                    voice.fragmentsLeft = plans[static_cast<size_t>(waiting)].fragments;
+                    voice.eventId = plans[static_cast<size_t>(waiting)].eventId;
+                    voice.duck = 0.0f;
+                    voice.duckTarget = 1.0f;
+                    prime(voice.now, plans[static_cast<size_t>(waiting)].stages[0],
+                          plans[static_cast<size_t>(waiting)], living);
+                }
+            }
+            return;
+        }
         if (++voice.stagePlayed >= stage.outputSamples)
         {
             if (voice.incomingReady)
@@ -840,21 +988,28 @@ private:
             }
             ++voice.stage;
             if (voice.stage >= plan.count)
-                voice.active = false;
+                voice.closing = true;
         }
         if (voice.releasing && voice.duck < 1.0e-4f)
-            voice.active = false;
+            voice.closing = true;
         if (voice.played > static_cast<int>(moltMaxTailSeconds * sampleRate))
-            voice.active = false;     // the absolute tail bound, whatever a plan says
+            voice.closing = true;     // the absolute tail bound, whatever a plan says -- faded, not cut
     }
 
-    int grainLife(const Slot& slot) const
+    int grainLife(const Slot& slot, const MoltStagePlan& stage, double step) const
     {
-        // A grain shorter than a couple of periods of the material has no pitch left in it and reads as a click.
-        // The floor is the material's own period, not a constant.
+        // Two periods of the material is the floor: below that there is no pitch left in a grain and it reads
+        // as a click. The written floor used to be jmax(12 ms, jmax(periods, 40 ms)), which is 40 ms for
+        // anything above 68 Hz -- the two other terms never decided anything.
         const auto periods = slot.anchorHz > 20.0f
-            ? 2.0 * sampleRate / static_cast<double>(slot.anchorHz) : 0.0;
-        return static_cast<int>(juce::jmax(sampleRate * .012, juce::jmax(periods, sampleRate * .040)));
+            ? 2.0 * sampleRate / static_cast<double>(slot.anchorHz) : sampleRate * .012;
+        // And a ceiling, which was missing: a grain may not be longer than the material it has to read. At a
+        // step of 1 a 40 ms grain over a 12 ms span spends two thirds of its window clamped to the span's last
+        // sample, so the window shapes silence-at-the-edge instead of audio -- the same defect measured in
+        // False Memory, where a 160 ms grain over a 120 ms span came out 19 dB down.
+        const auto reach = static_cast<double>(juce::jmax(1, stage.source.length)) / juce::jmax(.05, std::abs(step));
+        return static_cast<int>(juce::jmax(sampleRate * .004, juce::jmin(juce::jmax(periods, sampleRate * .040),
+                                                                        reach)));
     }
 
     // Where a grain begins reading. For tonal material the start is snapped so that the new grain is in phase
@@ -871,15 +1026,32 @@ private:
     // what a narrow DFT of the output measured.
     //
     // Referencing the running grain's current position locks the two together and the slip disappears.
+    // The material's own frequency at a position in the phrase, from the contour measured at capture. On a
+    // steady event this is the anchor; on a glide it is not, and the difference is what was left of the slip:
+    // a stage with a pitch trajectory over a gliding source measured 11.3 cents off its own material while the
+    // same stage with a flat trajectory measured 3.
+    float localHz(const Slot& slot, double at) const
+    {
+        if (slot.anchorHz <= 20.0f)
+            return 0.0f;
+        const auto u = juce::jlimit(0.0f, 1.0f, static_cast<float>((at - static_cast<double>(slot.contourFrom))
+                                                                   / static_cast<double>(slot.contourSpan)));
+        const auto cents = juce::jlimit(-captureMaxCents, captureMaxCents, curveValue(slot.contour, u));
+        return slot.anchorHz * std::pow(2.0f, cents / 1200.0f);
+    }
+
     double grainStart(const Slot& slot, const MoltStagePlan& stage) const
     {
         if (slot.anchorHz <= 20.0f)
             return slot.cursor;
-        const auto period = sampleRate / static_cast<double>(slot.anchorHz);
         const auto& running = slot.grains[static_cast<size_t>(slot.lastGrain)];
         const auto reference = slot.hasReference && running.running
             ? running.cursor                                   // where the grain we are about to overlap is now
             : static_cast<double>(stage.source.from);
+        const auto hz = localHz(slot, reference);
+        if (hz <= 20.0f)
+            return slot.cursor;
+        const auto period = sampleRate / static_cast<double>(hz);
         return reference + std::round((slot.cursor - reference) / period) * period;
     }
 
@@ -914,7 +1086,7 @@ private:
                 // Grains advance at the PITCH ratio while they are spawned at the traversal position. That split
                 // is the whole reason time and pitch are independent here: the cursor crossing the source slowly
                 // is the stretch, and the step inside each grain is the shift.
-                const auto life = grainLife(slot);
+                const auto life = grainLife(slot, stage, static_cast<double>(ratio));
                 if (slot.sinceGrain <= 0)
                 {
                     for (auto& grain : slot.grains)
@@ -1063,12 +1235,25 @@ private:
 
     void advanceFragment(Fragment& piece, std::array<float, 2>& out)
     {
+        if (piece.orphaned)
+        {
+            piece.fade = juce::jmax(0.0f, piece.fade
+                                              - 1.0f / juce::jmax(1.0f, static_cast<float>(sampleRate * .003)));
+            for (size_t c = 0; c < 2; ++c)
+                out[c] += piece.heldValue[c] * piece.fade;
+            if (piece.fade <= 0.0f)
+                piece.active = false;
+            return;
+        }
         const auto phase = static_cast<float>(piece.age) / static_cast<float>(juce::jmax(1, piece.life));
         const auto window = std::sin(juce::MathConstants<float>::pi * phase);
         const auto gain = window * window * piece.gain;
         const auto at = juce::jlimit(piece.low, piece.high, piece.cursor);
-        out[0] += capture.read(0, at) * gain;
-        out[1] += capture.read(1, at) * gain;
+        for (size_t c = 0; c < 2; ++c)
+        {
+            piece.heldValue[c] = capture.read(c, at) * gain;
+            out[c] += piece.heldValue[c];
+        }
         piece.cursor += piece.step;
         if (++piece.age >= piece.life)
             piece.active = false;

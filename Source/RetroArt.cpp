@@ -34,20 +34,22 @@ struct Theme
 };
 
 // Panel colours follow the original hand-painted finishes.
-constexpr std::array<juce::uint32, 29> faceColours {
+constexpr std::array<juce::uint32, 31> faceColours {
     0xffc8b38c, 0xff8a3a2c, 0xff9c7040, 0xff44515b, 0xffc2581c, 0xff4e3444, 0xff5a613d, 0xff3c5a5f, 0xff2d2b52,
     0xff2b2e33, 0xff1f4a3b, 0xff2b2a5c, 0xff5b2e1c, 0xffd8c8a2, 0xff1f3d4a, 0xff4b1d3f, 0xff1b1b1f, 0xff4a2f1e, 0xff26361a,
     0xff53121f, 0xff14161c, 0xffa81c14, 0xff7fae9f,
     0xffb9c43a, 0xff5b2a6e,
     0xff1a2742, 0xff2f7f99,
-    0xff6a5a7a, 0xff1d6b5a };
-constexpr std::array<juce::uint32, 29> inspectorColours {
+    0xff6a5a7a, 0xff1d6b5a,
+    0xff5a2414, 0xff20405c };
+constexpr std::array<juce::uint32, 31> inspectorColours {
     0xff4c443f, 0xff4d393a, 0xff4a3c31, 0xff384044, 0xff4f3e30, 0xff403742, 0xff3e4238, 0xff2f4044, 0xff2c2a42,
     0xff2a2d31, 0xff233a32, 0xff29284a, 0xff3e2a22, 0xff4a4237, 0xff22343c, 0xff3a2233, 0xff2a2224, 0xff33221a, 0xff1d2a14,
     0xff3a2026, 0xff1f2230, 0xff472220, 0xff3c4f48,
     0xff3f4420, 0xff3a2642,
     0xff252a3a, 0xff28434c,
-    0xff352e3f, 0xff1e3a34 };
+    0xff352e3f, 0xff1e3a34,
+    0xff3a2318, 0xff23323f };
 // Paradox's acid oscilloscope yellow over its own ink, and Moodring's plum and the glow it turns to.
 const Colour paradoxAcid { 0xffe4f05c };
 const Colour paradoxInk { 0xff23280f };
@@ -64,6 +66,12 @@ const Colour memoryLilac { 0xffe6c9f2 };
 const Colour memoryInk { 0xff1b1424 };
 const Colour moltAmber { 0xffe4b94c };
 const Colour moltShell { 0xff07231d };
+// FERAL's ember over its own rust, and ALLOY's steel over its deep navy. Neither pair belongs to another card:
+// nothing else in the rack is this hot an orange and nothing else is this cold a blue.
+const Colour feralEmber { 0xffe8713a };
+const Colour feralRust { 0xff21100a };
+const Colour alloySteel { 0xff86c8e8};
+const Colour alloyNavy { 0xff0d1a2a };
 
 // The VHS sleeve's rainbow, red through blue.
 constexpr std::array<juce::uint32, 5> vhsRainbow { 0xffe8362f, 0xfff28c1c, 0xfff5cf1d, 0xff3fb24c, 0xff2c7fd6 };
@@ -122,7 +130,7 @@ bool hasHeader(size_t effect)
     return effect == 0 || effect == 4 || effect == 5 || effect == 7 || effect == 8 || effect == 9 || effect == 10 || effect == 11
         || effect == 12 || effect == 13 || effect == 14 || effect == 15 || effect == 16 || effect == 18
         || effect == 19 || effect == 20 || effect == 21 || effect == 22 || effect == 23 || effect == 24
-        || effect == 25 || effect == 26 || effect == 27 || effect == 28;
+        || effect == 25 || effect == 26 || effect == 27 || effect == 28 || effect == 29 || effect == 30;
 }
 // Every card whose face art draws a header band belongs in the list above, and a card left out of it is not a
 // cosmetic matter: cardLayout stretches a headerless card's controls up from y = 44 to y = 16, which walks them
@@ -1049,6 +1057,104 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
                 g.fillRoundedRectangle(body, wide * .35f);
                 g.setColour(Colour(0xfffff0d8));
                 g.fillEllipse(body.getCentreX() - unit * .8f, body.getY() + tall * .12f, unit * 1.6f, unit * 1.6f);
+            }
+            break;
+        }
+        case 29: // FERAL: three coupled nodes, pushed off their rest positions, with one coupling let go.
+        {
+            const auto w = a.getWidth(), h = a.getHeight();
+            const auto unit = juce::jmax(1.2f, juce::jmin(w, h) * .055f);
+            verticalFill(g, a, Colour(0xff8c3a18), Colour(0xff1a0b06));
+            g.fillRect(a);
+
+            // Where the three nodes would sit if nothing were driving them: a faint lattice, always drawn, so
+            // the displacement has something to be a displacement FROM.
+            const std::array<juce::Point<float>, 3> rest {
+                juce::Point<float> { a.getX() + w * .26f, a.getCentreY() + h * .22f },
+                juce::Point<float> { a.getCentreX(), a.getCentreY() - h * .26f },
+                juce::Point<float> { a.getRight() - w * .26f, a.getCentreY() + h * .22f }
+            };
+            // And where they actually are. Fixed, not random: every card has to print the same.
+            const std::array<juce::Point<float>, 3> now {
+                rest[0].translated(-w * .04f, h * .05f),
+                rest[1].translated(w * .06f, -h * .04f),
+                rest[2].translated(w * .03f, h * .07f)
+            };
+            g.setColour(feralEmber.withAlpha(.3f));
+            for (const auto& node : rest)
+                g.drawEllipse(node.x - unit, node.y - unit, unit * 2.f, unit * 2.f, unit * .35f);
+
+            // The couplings. Two hold; the third has been let go, and the gap is where it was.
+            for (const auto pair : { std::pair { 0, 1 }, std::pair { 0, 2 }, std::pair { 1, 2 } })
+            {
+                const auto from = now[static_cast<size_t>(pair.first)];
+                const auto to = now[static_cast<size_t>(pair.second)];
+                if (pair.first == 1 && pair.second == 2)
+                {
+                    // Broken: drawn as the two stubs it left, so the eye reads a release rather than a gap in
+                    // the drawing.
+                    const auto along = (to - from) * .34f;
+                    g.setColour(feralEmber.withAlpha(.35f));
+                    g.drawLine({ from, from + along }, unit * .45f);
+                    g.drawLine({ to, to - along }, unit * .45f);
+                    continue;
+                }
+                g.setColour(feralEmber.withAlpha(.8f));
+                g.drawLine({ from, to }, unit * .6f);
+            }
+            for (size_t i = 0; i < now.size(); ++i)
+            {
+                const auto size = unit * (1.5f + (i == 1 ? .5f : 0.f));
+                g.setColour(feralRust);
+                g.fillEllipse(now[i].x - size * 1.3f, now[i].y - size * 1.3f, size * 2.6f, size * 2.6f);
+                g.setColour(feralEmber);
+                g.fillEllipse(now[i].x - size, now[i].y - size, size * 2.f, size * 2.f);
+                g.setColour(Colour(0xfffff0d8));
+                g.fillEllipse(now[i].x - size * .4f, now[i].y - size * .55f, size * .8f, size * .8f);
+            }
+            break;
+        }
+        case 30: // ALLOY: four regions on a line, with the products of two pairs sitting above them.
+        {
+            const auto w = a.getWidth(), h = a.getHeight();
+            const auto unit = juce::jmax(1.2f, juce::jmin(w, h) * .055f);
+            verticalFill(g, a, Colour(0xff2e5c80), Colour(0xff060d16));
+            g.fillRect(a);
+
+            const auto base = a.getCentreY() + h * .3f;
+            g.setColour(alloyNavy);
+            g.drawLine(a.getX() + w * .08f, base, a.getRight() - w * .08f, base, unit * .55f);
+
+            // The four regions, as the bars they are in the card's own picture. Fixed heights.
+            constexpr std::array<float, 4> held { .5f, .86f, .36f, .66f };
+            std::array<float, 4> centre {};
+            std::array<float, 4> top {};
+            for (size_t b = 0; b < held.size(); ++b)
+            {
+                const auto x = a.getX() + w * (.2f + .2f * static_cast<float>(b));
+                centre[b] = x;
+                top[b] = base - h * .34f * held[b];
+                g.setColour(alloySteel.withAlpha(.45f + .35f * held[b]));
+                g.fillRect(AreaF(x - unit * .55f, top[b], unit * 1.1f, base - top[b]));
+            }
+            // Two pairs, and what each pair makes between them: the bright point at the top of its arc. This
+            // is the whole card in one mark -- not the regions, but what they produce together.
+            for (const auto pair : { std::pair { 0, 1 }, std::pair { 1, 3 } })
+            {
+                const auto from = centre[static_cast<size_t>(pair.first)];
+                const auto to = centre[static_cast<size_t>(pair.second)];
+                const auto peak = juce::jmin(top[static_cast<size_t>(pair.first)],
+                                             top[static_cast<size_t>(pair.second)]) - h * .16f;
+                Path arc;
+                arc.startNewSubPath(from, top[static_cast<size_t>(pair.first)]);
+                arc.quadraticTo((from + to) * .5f, peak, to, top[static_cast<size_t>(pair.second)]);
+                g.setColour(alloySteel.withAlpha(.75f));
+                g.strokePath(arc, juce::PathStrokeType(unit * .45f));
+                const auto meet = juce::Point<float>((from + to) * .5f, peak + h * .04f);
+                g.setColour(alloySteel.withAlpha(.3f));
+                g.fillEllipse(meet.x - unit * 1.9f, meet.y - unit * 1.9f, unit * 3.8f, unit * 3.8f);
+                g.setColour(Colour(0xffe8f6ff));
+                g.fillEllipse(meet.x - unit * .9f, meet.y - unit * .9f, unit * 1.8f, unit * 1.8f);
             }
             break;
         }
@@ -2296,6 +2402,98 @@ void memoryRow(juce::Graphics& g, AreaF band, juce::Random& random)
         g.fillRect(AreaF(now - 1.3f, line - height * .5f, 2.6f, height));
     }
 }
+// FERAL's rule and row. The rule runs from its rust to its ember, like the others; the row is the network it
+// is really made of -- three nodes repeated along the band, the coupling between them drawn as the lines that
+// carry it, and one line let go where the pressure broke it.
+void feralRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.45f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    g.setGradientFill(ColourGradient(feralRust, x0, y, feralEmber, x1, y, false));
+    g.drawLine(x0, y, x1, y, 1.8f);
+}
+
+void feralRow(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto line = band.getCentreY();
+    const auto count = juce::jmax(3, static_cast<int>(band.getWidth() / 30.f));
+    for (int i = 0; i < count; ++i)
+    {
+        const auto u = static_cast<float>(i) / static_cast<float>(juce::jmax(1, count - 1));
+        const auto x = band.getX() + band.getWidth() * (static_cast<float>(i) + .5f) / static_cast<float>(count);
+        const auto rise = band.getHeight() * (.22f + .3f * u);
+        const auto spread = 5.5f;
+        // Three nodes: two on the line and one lifted above them, further the louder the card is pushed.
+        const std::array<juce::Point<float>, 3> at { juce::Point<float> { x - spread, line + rise * .4f },
+                                                     juce::Point<float> { x, line - rise },
+                                                     juce::Point<float> { x + spread, line + rise * .4f } };
+        // The last group has let an edge go, which is the fracture.
+        const auto broken = i == count - 1;
+        g.setColour(feralEmber.withAlpha(.3f + .3f * u));
+        g.drawLine({ at[0], at[1] }, 1.f);
+        if (! broken)
+            g.drawLine({ at[1], at[2] }, 1.f);
+        g.setColour(feralEmber.withAlpha(broken ? .2f : .45f));
+        g.drawLine({ at[0], at[2] }, broken ? .7f : 1.f);
+        for (const auto& node : at)
+        {
+            const auto size = 1.6f + 1.3f * u + random.nextFloat() * .4f;
+            g.setColour(feralEmber.withAlpha(.55f + .4f * u));
+            g.fillEllipse(node.x - size, node.y - size, size * 2.f, size * 2.f);
+        }
+    }
+}
+
+// ALLOY's rule and row. The row is the graph: four regions as bars along the band, with an arc over every pair
+// that is connected and a bright point where a pair is producing something. A bar on its own stays dim: one
+// region alone makes no interaction, which is the card's whole premise.
+void alloyRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.45f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    g.setGradientFill(ColourGradient(alloyNavy, x0, y, alloySteel, x1, y, false));
+    g.drawLine(x0, y, x1, y, 1.8f);
+}
+
+void alloyRow(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto base = band.getBottom() - 1.f;
+    g.setColour(alloySteel.withAlpha(.5f));
+    g.drawLine(band.getX(), base, band.getRight(), base, 1.f);
+    const auto groups = juce::jmax(2, static_cast<int>(band.getWidth() / 46.f));
+    const auto width = band.getWidth() / static_cast<float>(groups);
+    for (int group = 0; group < groups; ++group)
+    {
+        const auto left = band.getX() + width * static_cast<float>(group);
+        std::array<float, 4> centre {};
+        std::array<float, 4> top {};
+        for (int b = 0; b < 4; ++b)
+        {
+            const auto x = left + width * (.16f + .22f * static_cast<float>(b));
+            const auto held = .3f + .6f * random.nextFloat();
+            centre[static_cast<size_t>(b)] = x;
+            top[static_cast<size_t>(b)] = base - band.getHeight() * .55f * held;
+            g.setColour(alloySteel.withAlpha(.3f + .4f * held));
+            g.fillRect(AreaF(x - 1.2f, top[static_cast<size_t>(b)], 2.4f, base - top[static_cast<size_t>(b)]));
+        }
+        // Two pairs, drawn as arcs over the bars they join, with the product sitting on top of each.
+        for (const auto pair : { std::pair { 0, 1 }, std::pair { 1, 3 } })
+        {
+            const auto from = centre[static_cast<size_t>(pair.first)];
+            const auto to = centre[static_cast<size_t>(pair.second)];
+            const auto peak = juce::jmin(top[static_cast<size_t>(pair.first)],
+                                         top[static_cast<size_t>(pair.second)]) - band.getHeight() * .22f;
+            Path arc;
+            arc.startNewSubPath(from, top[static_cast<size_t>(pair.first)]);
+            arc.quadraticTo((from + to) * .5f, peak, to, top[static_cast<size_t>(pair.second)]);
+            g.setColour(alloySteel.withAlpha(.45f));
+            g.strokePath(arc, juce::PathStrokeType(1.f));
+            g.setColour(Colour(0xffe8f6ff).withAlpha(.85f));
+            g.fillEllipse((from + to) * .5f - 1.3f, peak + band.getHeight() * .05f - 1.3f, 2.6f, 2.6f);
+        }
+    }
+}
+
 void moltRule(juce::Graphics& g, float x0, float x1, float y)
 {
     g.setColour(Colours::black.withAlpha(.45f));
@@ -2538,7 +2736,8 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
     static constexpr std::array<float, faceColours.size()> corners { 8.f, 14.f, 12.f, 5.f, 24.f, 10.f, 6.f, 16.f,
                                                                      11.f, 7.f, 13.f, 9.f, 15.f, 10.f, 12.f, 9.f,
                                                                      6.f, 11.f, 9.f, 10.f, 7.f, 13.f, 15.f,
-                                                                     11.f, 14.f, 10.f, 12.f, 9.f, 13.f };
+                                                                     11.f, 14.f, 10.f, 12.f, 9.f, 13.f,
+                                                                     7.f, 16.f };
     // This list was four entries short of its own size, so Paradox, Moodring, TIME DEBT and RICOCHET read a
     // zero out of the tail and drew square plates while every other card's were rounded. It is the same defect
     // the list in cartridge() carries a static_assert against; this one now has its own.
@@ -2920,6 +3119,32 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
                 moltRule(g, face.getX(), face.getRight(), split);
                 moltRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f),
                         random);
+                break;
+            }
+            case 29: // FERAL: rust flake under an ember header, its own rule and the coupled network.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff33150a), Colour(0xff150703));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.12f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                feralRule(g, face.getX(), face.getRight(), split);
+                feralRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f),
+                         random);
+                break;
+            }
+            case 30: // ALLOY: steel flake under a navy header, its own rule and the interaction graph.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff14263a), Colour(0xff060c14));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.13f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                alloyRule(g, face.getX(), face.getRight(), split);
+                alloyRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f),
+                         random);
                 break;
             }
             case 24: // Moodring: plum flake under a near-black header, a glowing rule and the twelve classes.
@@ -3378,6 +3603,41 @@ void title(juce::Graphics& g, Area area, const juce::String& text, size_t effect
             }
             break;
         }
+        case 29: // Ember on the rust header, followed by three nodes, the last coupling let go.
+        {
+            print(Colours::black.withAlpha(.7f), 0, 1.2f);
+            print(feralEmber);
+            const auto y = ink.getCentreY();
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto x = ink.getRight() + 5.f + static_cast<float>(i) * 5.2f;
+                const auto lift = i == 1 ? ink.getHeight() * .3f : 0.f;
+                if (i < 2)
+                {
+                    g.setColour(feralEmber.withAlpha(i == 1 ? .3f : .55f));
+                    g.drawLine(x, y - lift, x + 5.2f, y - (i == 0 ? ink.getHeight() * .3f : 0.f), 1.f);
+                }
+                g.setColour(feralEmber.withAlpha(.5f + .2f * static_cast<float>(i)));
+                g.fillEllipse(x - 1.6f, y - lift - 1.6f, 3.2f, 3.2f);
+            }
+            break;
+        }
+        case 30: // Steel on the navy header, followed by three bars and the product of one pair above them.
+        {
+            print(Colours::black.withAlpha(.7f), 0, 1.2f);
+            print(alloySteel);
+            const auto base = ink.getBottom();
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto x = ink.getRight() + 5.f + static_cast<float>(i) * 4.6f;
+                const auto height = ink.getHeight() * (.34f + .2f * static_cast<float>(i % 2 == 0 ? i : 2 - i));
+                g.setColour(alloySteel.withAlpha(.45f + .15f * static_cast<float>(i)));
+                g.fillRect(AreaF(x - 1.2f, base - height, 2.4f, height));
+            }
+            g.setColour(Colour(0xffe8f6ff).withAlpha(.9f));
+            g.fillEllipse(ink.getRight() + 8.2f, base - ink.getHeight() * .95f, 2.8f, 2.8f);
+            break;
+        }
         case 28: // Amber on the shell header, followed by three husks, the last one broken open.
         {
             print(Colours::black.withAlpha(.7f), 0, 1.2f);
@@ -3573,7 +3833,11 @@ std::array<CardTile, 4> cardLayout(size_t effect)
         // FALSE MEMORY: the recipe timeline fills the top, knobs in a row below.
         case 27:
         // MOLTING: the voice timeline and the stage trace fill the top, knobs in a row below.
-        case 28: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
+        case 28:
+        // FERAL: the node network and its pressure fill the top, knobs in a row below.
+        case 29:
+        // ALLOY: the band graph fills the top, knobs in a row below.
+        case 30: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
         default: return { small(6, 46, 84, 84), hero(96, 46, 138, 98), small(6, 138, 84, 86), small(118, 144, 100, 82) };
     }
 }
@@ -3581,7 +3845,7 @@ std::array<CardTile, 4> cardLayout(size_t effect)
 Area cardScreen(size_t effect)
 {
     const auto e = safeEffect(effect);
-    return (e >= 8 && e <= 15) || (e >= 19 && e <= 28) ? Area(8, 50, 224, 80) : Area();
+    return (e >= 8 && e <= 15) || (e >= 19 && e <= 30) ? Area(8, 50, 224, 80) : Area();
 }
 
 void electricFrame(juce::Graphics& g, AreaF frame, float reach, float intensity, juce::uint32 seed)
@@ -3739,7 +4003,8 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
                                                                      13.f, 9.f, 15.f, 11.f, 17.f, 12.f, 14.f, 11.f,
                                                                      8.f, 13.f, 11.f, 12.f, 9.f, 15.f, 17.f,
                                                                      13.f, 16.f, 12.f, 14.f,
-                                                                     13.f, 15.f };
+                                                                     13.f, 15.f,
+                                                                     9.f, 18.f };
     static_assert(corners.back() > 0.f, "every effect needs a corner radius; the last entry is still unset");
     const auto e = safeEffect(effect);
     const auto whole = area.toFloat().reduced(1);
@@ -4017,6 +4282,20 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
                 g.fillRect(header);
                 moltRule(g, face.getX(), face.getRight(), split);
                 moltRow(g, bottomBand.reduced(14, 1), random);
+                break;
+            case 29: // FERAL: rust flake under an ember header, its own rule and the coupled network.
+                metalFlake(g, body, colour, random, 2600);
+                verticalFill(g, header, Colour(0xff33150a), Colour(0xff150703));
+                g.fillRect(header);
+                feralRule(g, face.getX(), face.getRight(), split);
+                feralRow(g, bottomBand.reduced(14, 1), random);
+                break;
+            case 30: // ALLOY: steel flake under a navy header, its own rule and the interaction graph.
+                metalFlake(g, body, colour, random, 2600);
+                verticalFill(g, header, Colour(0xff14263a), Colour(0xff060c14));
+                g.fillRect(header);
+                alloyRule(g, face.getX(), face.getRight(), split);
+                alloyRow(g, bottomBand.reduced(14, 1), random);
                 break;
             case 24: // Moodring: plum flake under a near-black header, a glowing rule and the twelve classes.
                 metalFlake(g, body, colour, random, 2600);
@@ -4462,6 +4741,28 @@ void knob(juce::Graphics& g, Point c, float diameter, float angle, size_t effect
             matte(g, c, r - 1.5f, Colour(0xff175a4b));
             edgeLight(g, c, r);
             indexLine(g, c, angle, r * .6f, r * .92f, line, moltAmber);
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            break;
+        }
+        case 29: // FERAL: a hot rust skirt with an ember index under a polished chrome cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xffc06a3e));
+            matte(g, c, r - 1.5f, Colour(0xff6e2d14));
+            edgeLight(g, c, r);
+            indexLine(g, c, angle, r * .6f, r * .92f, line, feralEmber);
+            capShadow(g, c, r * .52f);
+            turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            break;
+        }
+        case 30: // ALLOY: a cold steel-blue skirt with a pale index under a polished chrome cap.
+        {
+            contactShadow(g, c, r);
+            chamfer(g, c, r, Colour(0xff6f9ec0));
+            matte(g, c, r - 1.5f, Colour(0xff2a4a66));
+            edgeLight(g, c, r);
+            indexLine(g, c, angle, r * .6f, r * .92f, line, alloySteel);
             capShadow(g, c, r * .52f);
             turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
             break;

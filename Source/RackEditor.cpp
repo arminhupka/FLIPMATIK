@@ -1647,7 +1647,9 @@ constexpr std::array<FeatureKnobs, editorModuleCount> featured {{
     {{ "borrow", "pressure", "repay", "mix" }},
     {{ "population", "speed", "collision", "mix" }},
     {{ "forget", "rearrange", "inherit", "mix" }},
-    {{ "mutation", "stages", "scatter", "mix" }}
+    {{ "mutation", "stages", "scatter", "mix" }},
+    {{ "obedience", "tension", "fracture", "mix" }},
+    {{ "reaction", "connections", "purity", "mix" }}
 }};
 static_assert(featured.back().knobs[0] != nullptr, "every card needs its four face knobs named");
 
@@ -2814,6 +2816,225 @@ private:
     }
 
     const juce::Colour shell { 0xff07231d }, amber { 0xffe4b94c };
+    const std::atomic<float>* active;
+    bool wasOn = true;
+    juce::VBlankAttachment frames { this, [this] { tick(); } };
+};
+
+// FERAL's face is the network itself: three nodes in a triangle, the coupling between them drawn as the lines
+// that actually carry it, and the pressure that decides the topology along the bottom with both of its
+// thresholds marked. A line that thins to nothing is an edge that has been let go; the two marks are where it
+// will be let go and where it will be taken back, which is the whole of the hysteresis made visible.
+class FeralScreen final : public juce::Component
+{
+public:
+    FeralScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : active(state.getRawParameterValue(prefix + "active")),
+          fracture(state.getRawParameterValue(prefix + "fracture"))
+    {
+        setComponentID(prefix + "screen");
+        setTitle("Coupled node network and pressure of the Feral card");
+        setInterceptsMouseClicks(false, false);
+    }
+
+    std::function<FeralPicture()> source;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        g.setColour(juce::Colours::white.withAlpha(.14f));
+        g.drawRoundedRectangle(area.translated(0, 1), 5, 1);
+        g.setColour(juce::Colour(0xff1d0c08));
+        g.fillRoundedRectangle(area, 5);
+        g.setGradientFill(juce::ColourGradient(ember.withAlpha(.10f), 0, area.getBottom(),
+                                               juce::Colours::transparentBlack, 0, area.getCentreY(), false));
+        g.fillRoundedRectangle(area, 5);
+        g.setColour(juce::Colours::black.withAlpha(.6f));
+        g.drawRoundedRectangle(area, 5, 1);
+
+        const auto alpha = on ? 1.f : .35f;
+        const auto picture = on && source ? source() : FeralPicture {};
+        auto body = area.reduced(9, 0).withTrimmedTop(15).withTrimmedBottom(3);
+        const auto pressure = body.removeFromBottom(7.f);
+
+        // The three nodes, lowest tuning at the left foot and rising clockwise.
+        const std::array<juce::Point<float>, 3> at {
+            juce::Point<float> { body.getX() + body.getWidth() * .16f, body.getBottom() - 3.f },
+            juce::Point<float> { body.getCentreX(), body.getY() + 4.f },
+            juce::Point<float> { body.getRight() - body.getWidth() * .16f, body.getBottom() - 3.f }
+        };
+        for (size_t i = 0; i < at.size(); ++i)
+            for (size_t j = i + 1; j < at.size(); ++j)
+            {
+                // The live coupling is the relaxed chain fading into the fractured graph, and the picture
+                // reports where the move has reached; the pair that the chain never links is the one that
+                // appears only while the triangle is in play.
+                const auto chained = j == i + 1 ? 1.f : 0.f;
+                const auto fractured = j == i + 1 ? (i == 0 ? .15f : 0.f) : 1.f;
+                const auto live = chained * (1.f - picture.transition) + fractured * picture.transition;
+                if (live <= .01f)
+                    continue;
+                g.setColour(ember.withAlpha((.18f + .5f * live) * alpha));
+                g.drawLine({ at[i], at[j] }, .6f + 2.2f * live);
+            }
+        for (size_t i = 0; i < at.size(); ++i)
+        {
+            const auto moved = juce::jlimit(0.f, 1.f, picture.node[i]);
+            const auto radius = 2.6f + 3.4f * moved;
+            g.setColour(ember.withAlpha((.25f + .7f * moved) * alpha));
+            g.fillEllipse(juce::Rectangle<float>(radius * 2, radius * 2).withCentre(at[i]));
+            g.setColour(juce::Colours::black.withAlpha(.45f * alpha));
+            g.drawEllipse(juce::Rectangle<float>(radius * 2, radius * 2).withCentre(at[i]), .8f);
+        }
+
+        // Pressure, with the two thresholds. They move with Fracture, so they are read from the parameter and
+        // put through the card's own mapping rather than copied into a second one that could drift from it.
+        const auto far = juce::jlimit(0.f, 1.f, fracture->load(std::memory_order_relaxed) * .01f);
+        const auto upper = rack::Feral::breakThreshold(far);
+        g.setColour(shell.brighter(.35f).withAlpha(.5f * alpha));
+        g.fillRoundedRectangle(pressure, 2);
+        g.setColour(ember.withAlpha(.6f * alpha));
+        g.fillRoundedRectangle(pressure.withWidth(juce::jmax(1.f, pressure.getWidth()
+                                                                     * juce::jlimit(0.f, 1.f, picture.pressure))),
+                               2);
+        for (const auto mark : { upper, rack::Feral::healThreshold(far) })
+        {
+            if (mark > 1.f)
+                continue;
+            const auto x = pressure.getX() + pressure.getWidth() * mark;
+            g.setColour(juce::Colours::white.withAlpha(.5f * alpha));
+            g.drawLine(x, pressure.getY(), x, pressure.getBottom(), 1.f);
+        }
+
+        const auto status = area.reduced(7, 3).removeFromTop(12);
+        g.setFont(readoutFont(10.5f));
+        g.setColour(ember.withAlpha(.85f * alpha));
+        g.drawText(picture.transition > .98f ? "FRACTURED"
+                                             : picture.transition < .02f
+                                                   ? (picture.forcing ? "STRAINED" : "AT REST")
+                                                   : juce::String(juce::roundToInt(picture.transition * 100))
+                                                         + "% OVER",
+                   status, juce::Justification::centredLeft);
+        g.setColour(ember.withAlpha(.6f * alpha));
+        g.drawText(juce::String(juce::roundToInt(picture.hz[0])) + " / "
+                       + juce::String(juce::roundToInt(picture.hz[1])) + " / "
+                       + juce::String(juce::roundToInt(picture.hz[2])) + " Hz",
+                   status, juce::Justification::centredRight);
+        retro::crtGlass(g, area, 5);
+    }
+
+private:
+    void tick()
+    {
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        if (on || wasOn)
+            repaint();
+        wasOn = on;
+    }
+
+    const juce::Colour shell { 0xff21100a }, ember { 0xffe8713a };
+    const std::atomic<float>* active;
+    const std::atomic<float>* fracture;
+    bool wasOn = true;
+    juce::VBlankAttachment frames { this, [this] { tick(); } };
+};
+
+// ALLOY's face is its graph: four bars for the four regions, with how much each one holds, and an arc between
+// every pair that is connected. The arc's weight is the edge in the live graph and its brightness is what that
+// pair is actually producing right now -- which is not the same thing, and the difference is the useful part:
+// an edge can be wide open and contributing nothing because one of its two bands is empty.
+class AlloyScreen final : public juce::Component
+{
+public:
+    AlloyScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : active(state.getRawParameterValue(prefix + "active"))
+    {
+        setComponentID(prefix + "screen");
+        setTitle("Band interaction graph of the Alloy card");
+        setInterceptsMouseClicks(false, false);
+    }
+
+    std::function<AlloyPicture()> source;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        g.setColour(juce::Colours::white.withAlpha(.14f));
+        g.drawRoundedRectangle(area.translated(0, 1), 5, 1);
+        g.setColour(juce::Colour(0xff0b1522));
+        g.fillRoundedRectangle(area, 5);
+        g.setGradientFill(juce::ColourGradient(steel.withAlpha(.10f), 0, area.getBottom(),
+                                               juce::Colours::transparentBlack, 0, area.getCentreY(), false));
+        g.fillRoundedRectangle(area, 5);
+        g.setColour(juce::Colours::black.withAlpha(.6f));
+        g.drawRoundedRectangle(area, 5, 1);
+
+        const auto alpha = on ? 1.f : .35f;
+        const auto picture = on && source ? source() : AlloyPicture {};
+        auto body = area.reduced(9, 0).withTrimmedTop(15).withTrimmedBottom(3);
+        const auto bars = body.removeFromBottom(body.getHeight() * .42f);
+
+        std::array<float, rack::alloyBands> centre {};
+        const auto step = bars.getWidth() / static_cast<float>(rack::alloyBands);
+        for (size_t b = 0; b < rack::alloyBands; ++b)
+        {
+            const auto held = juce::jlimit(0.f, 1.f, picture.band[b]);
+            auto slot = juce::Rectangle<float>(bars.getX() + step * static_cast<float>(b), bars.getY(),
+                                               step, bars.getHeight()).reduced(2.f, 0);
+            centre[b] = slot.getCentreX();
+            g.setColour(shell.brighter(.3f).withAlpha(.5f * alpha));
+            g.fillRoundedRectangle(slot, 1.5f);
+            const auto height = juce::jmax(1.f, slot.getHeight() * held);
+            g.setColour(steel.withAlpha((.35f + .5f * held) * alpha));
+            g.fillRoundedRectangle(slot.removeFromBottom(height), 1.5f);
+        }
+
+        // One arc per connected pair, rising from the two bands it joins. Height is set by how far apart the
+        // two bands are, so an Opposed graph draws tall arcs across the whole picture and an Adjacent one
+        // draws a row of small ones.
+        const auto all = rack::Alloy::pairs();
+        for (size_t e = 0; e < rack::alloyEdges; ++e)
+        {
+            const auto weight = juce::jlimit(0.f, 1.f, picture.weight[e]);
+            if (weight <= .02f)
+                continue;
+            const auto from = centre[static_cast<size_t>(all[e].first)];
+            const auto to = centre[static_cast<size_t>(all[e].second)];
+            const auto reach = std::abs(static_cast<float>(all[e].second - all[e].first))
+                             / static_cast<float>(rack::alloyBands - 1);
+            const auto top = body.getBottom() - body.getHeight() * (.25f + .7f * reach);
+            juce::Path arc;
+            arc.startNewSubPath(from, body.getBottom());
+            arc.quadraticTo((from + to) * .5f, top, to, body.getBottom());
+            const auto lit = juce::jlimit(0.f, 1.f, picture.edge[e]);
+            g.setColour(steel.withAlpha((.12f + .65f * lit) * alpha));
+            g.strokePath(arc, juce::PathStrokeType(.6f + 2.0f * weight));
+        }
+
+        const auto status = area.reduced(7, 3).removeFromTop(12);
+        g.setFont(readoutFont(10.5f));
+        g.setColour(steel.withAlpha(.85f * alpha));
+        g.drawText(! picture.supported ? "NO PAIR"
+                                       : rack::Alloy::familyNames()[picture.family].toUpperCase(),
+                   status, juce::Justification::centredLeft);
+        g.setColour(steel.withAlpha(.6f * alpha));
+        g.drawText(juce::String(juce::roundToInt(picture.interaction * 100)) + "%", status,
+                   juce::Justification::centredRight);
+        retro::crtGlass(g, area, 5);
+    }
+
+private:
+    void tick()
+    {
+        const auto on = active->load(std::memory_order_relaxed) >= .5f;
+        if (on || wasOn)
+            repaint();
+        wasOn = on;
+    }
+
+    const juce::Colour shell { 0xff0d1a2a }, steel { 0xff86c8e8 };
     const std::atomic<float>* active;
     bool wasOn = true;
     juce::VBlankAttachment frames { this, [this] { tick(); } };
@@ -4102,6 +4323,16 @@ public:
             moltingScreen = std::make_unique<MoltingScreen>(state, prefix);
             addAndMakeVisible(*moltingScreen);
         }
+        if (prefix.endsWith("feral_"))
+        {
+            feralScreen = std::make_unique<FeralScreen>(state, prefix);
+            addAndMakeVisible(*feralScreen);
+        }
+        if (prefix.endsWith("alloy_"))
+        {
+            alloyScreen = std::make_unique<AlloyScreen>(state, prefix);
+            addAndMakeVisible(*alloyScreen);
+        }
         patchKey = std::make_unique<PatchKey>(state, prefix);
         // The card's two levels, on the dock bar beside the patch key. Built unconditionally: every card has them.
         dryDot = std::make_unique<LevelDot>(state, prefix + "dry_dot", false, CartridgeImages::panelText(type));
@@ -4320,6 +4551,18 @@ public:
             moltingScreen->source = std::move(source);
     }
 
+    void setFeralSource(std::function<FeralPicture()> source)
+    {
+        if (feralScreen)
+            feralScreen->source = std::move(source);
+    }
+
+    void setAlloySource(std::function<AlloyPicture()> source)
+    {
+        if (alloyScreen)
+            alloyScreen->source = std::move(source);
+    }
+
     void setRicochetSource(std::function<RicochetPicture()> source)
     {
         if (ricochetScreen)
@@ -4446,6 +4689,10 @@ public:
             falseMemoryScreen->setBounds(retro::cardScreen(type));
         if (moltingScreen)
             moltingScreen->setBounds(retro::cardScreen(type));
+        if (feralScreen)
+            feralScreen->setBounds(retro::cardScreen(type));
+        if (alloyScreen)
+            alloyScreen->setBounds(retro::cardScreen(type));
         if (!tapeValues.empty())
             reels.setBounds(retro::tapeWindowBounds(getLocalBounds()).getSmallestIntegerContainer());
     }
@@ -4591,6 +4838,8 @@ private:
     std::unique_ptr<RicochetScreen> ricochetScreen;
     std::unique_ptr<FalseMemoryScreen> falseMemoryScreen;
     std::unique_ptr<MoltingScreen> moltingScreen;
+    std::unique_ptr<FeralScreen> feralScreen;
+    std::unique_ptr<AlloyScreen> alloyScreen;
     std::unique_ptr<ImpulseScreen> impulseScreen;
     std::unique_ptr<ResonatorScreen> resonatorScreen;
     std::unique_ptr<VocoderScreen> vocoderScreen;
@@ -11401,6 +11650,10 @@ private:
                         slot->drawer->setFalseMemorySource([this, instance] { return model.falseMemoryPicture(instance); });
                     if (juce::String(modules[type].prefix) == "molting")
                         slot->drawer->setMoltingSource([this, instance] { return model.moltingPicture(instance); });
+                    if (juce::String(modules[type].prefix) == "feral")
+                        slot->drawer->setFeralSource([this, instance] { return model.feralPicture(instance); });
+                    if (juce::String(modules[type].prefix) == "alloy")
+                        slot->drawer->setAlloySource([this, instance] { return model.alloyPicture(instance); });
                     if (juce::String(modules[type].prefix) == "cell")
                         slot->drawer->setCellSource([this, instance] { return model.cellPicture(instance); });
                     if (juce::String(modules[type].prefix) == "pigment")

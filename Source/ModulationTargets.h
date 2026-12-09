@@ -72,7 +72,13 @@ inline constexpr std::array<const char*, modTargetCount> modulationKnobs {
     // then knobs, for the same reason: the knobs would otherwise sit where modules 27 and 28 look for dots.
     "falsememory_dry_dot", "falsememory_wet_dot", "molting_dry_dot", "molting_wet_dot",
     "falsememory_forget", "falsememory_rearrange", "falsememory_inherit", "falsememory_mix",
-    "molting_mutation", "molting_stages", "molting_lifetime", "molting_scatter", "molting_mix" };
+    "molting_mutation", "molting_stages", "molting_lifetime", "molting_scatter", "molting_mix",
+    "falsememory_texture", "falsememory_tone", "falsememory_reverse",
+    // FERAL and ALLOY, in a fourth run of dot pairs (see rack::dottedInThirdRun). Dots first, then knobs.
+    "feral_dry_dot", "feral_wet_dot", "alloy_dry_dot", "alloy_wet_dot",
+    "feral_obedience", "feral_tension", "feral_fracture", "feral_body", "feral_mix", "feral_sense",
+    "alloy_reaction", "alloy_connections", "alloy_purity", "alloy_weight", "alloy_mix",
+    "alloy_asymmetry" };
 
 
 // modulationKnobs is sized by modTargetCount, so a target appended to ModTarget without a name appended here

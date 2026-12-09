@@ -99,6 +99,16 @@ enum ModTarget
     falseMemoryDryDotTarget, falseMemoryWetDotTarget, moltingDryDotTarget, moltingWetDotTarget,
     falseMemoryForgetTarget, falseMemoryRearrangeTarget, falseMemoryInheritTarget, falseMemoryMixTarget,
     moltingMutationTarget, moltingStagesTarget, moltingLifetimeTarget, moltingScatterTarget, moltingMixTarget,
+    // FALSE MEMORY's voicing controls, appended after the card's first audition. Range and Interval are choices
+    // and take no modulation, so only these three are here.
+    falseMemoryTextureTarget, falseMemoryToneTarget, falseMemoryReverseTarget,
+    // FERAL and ALLOY open a FOURTH run of dot pairs, for exactly the reason the third one exists: the third
+    // run was closed the moment the knob targets were appended after it. Dots first, then knobs.
+    feralDryDotTarget, feralWetDotTarget, alloyDryDotTarget, alloyWetDotTarget,
+    feralObedienceTarget, feralTensionTarget, feralFractureTarget, feralBodyTarget, feralMixTarget,
+    feralSenseTarget,
+    alloyReactionTarget, alloyConnectionsTarget, alloyPurityTarget, alloyWeightTarget, alloyMixTarget,
+    alloyAsymmetryTarget,
     modTargetCount
 };
 // A card's two dots, by module index. The pairs sit together at the end of ModTarget in Module order.
@@ -109,6 +119,9 @@ inline constexpr size_t dottedInRun = 23;
 // Where the second run of pairs gives way to the third. Modules 0 to 22 count along tapeDryDotTarget, 23 to 26
 // along paradoxDryDotTarget, and 27 and up along falseMemoryDryDotTarget.
 inline constexpr size_t dottedInSecondRun = 27;
+// And where the third gives way to the fourth. Modules 0 to 22 count along tapeDryDotTarget, 23 to 26 along
+// paradoxDryDotTarget, 27 and 28 along falseMemoryDryDotTarget, and 29 and up along feralDryDotTarget.
+inline constexpr size_t dottedInThirdRun = 29;
 inline constexpr ModTarget dryDotTarget(size_t module)
 {
     if (module < dottedInRun)
@@ -116,8 +129,11 @@ inline constexpr ModTarget dryDotTarget(size_t module)
     if (module < dottedInSecondRun)
         return static_cast<ModTarget>(static_cast<int>(paradoxDryDotTarget)
                                       + 2 * static_cast<int>(module - dottedInRun));
-    return static_cast<ModTarget>(static_cast<int>(falseMemoryDryDotTarget)
-                                  + 2 * static_cast<int>(module - dottedInSecondRun));
+    if (module < dottedInThirdRun)
+        return static_cast<ModTarget>(static_cast<int>(falseMemoryDryDotTarget)
+                                      + 2 * static_cast<int>(module - dottedInSecondRun));
+    return static_cast<ModTarget>(static_cast<int>(feralDryDotTarget)
+                                  + 2 * static_cast<int>(module - dottedInThirdRun));
 }
 inline constexpr ModTarget wetDotTarget(size_t module)
 {
@@ -140,6 +156,11 @@ static_assert(dryDotTarget(28) == moltingDryDotTarget && wetDotTarget(28) == mol
 static_assert(static_cast<int>(moltingWetDotTarget) - static_cast<int>(falseMemoryDryDotTarget) == 3,
               "The third run of dot pairs is no longer contiguous: a target was appended between them, and the "
               "two newest cards' dots now land on whatever was inserted.");
+static_assert(dryDotTarget(29) == feralDryDotTarget && wetDotTarget(29) == feralWetDotTarget);
+static_assert(dryDotTarget(30) == alloyDryDotTarget && wetDotTarget(30) == alloyWetDotTarget);
+static_assert(static_cast<int>(alloyWetDotTarget) - static_cast<int>(feralDryDotTarget) == 3,
+              "The fourth run of dot pairs is no longer contiguous: a target was appended between them, and "
+              "FERAL's and ALLOY's dots now land on whatever was inserted.");
 
 using ModOffsets = std::array<float, modTargetCount>;
 // A cable drives one copy of an effect (the first, second, ... cartridge of its type in the rack), so offsets are kept per copy.
@@ -584,6 +605,18 @@ private:
             names.add(juce::String("False Memory ") + knob);
         for (const auto* knob : { "Mutation", "Stages", "Lifetime", "Scatter", "Mix" })
             names.add(juce::String("Molting ") + knob);
+        // FALSE MEMORY's voicing controls, appended after the card's first audition.
+        for (const auto* knob : { "Texture", "Tone", "Reverse" })
+            names.add(juce::String("False Memory ") + knob);
+        // The fourth run of dots, then their knobs, in the order the targets are declared in.
+        names.add("Feral Dry Level");
+        names.add("Feral Wet Level");
+        names.add("Alloy Dry Level");
+        names.add("Alloy Wet Level");
+        for (const auto* knob : { "Obedience", "Tension", "Fracture", "Body", "Mix", "Sensitivity" })
+            names.add(juce::String("Feral ") + knob);
+        for (const auto* knob : { "Reaction", "Connections", "Purity", "Weight", "Mix", "Asymmetry" })
+            names.add(juce::String("Alloy ") + knob);
         // One name per target, or a cable lands on the wrong knob. The editor's own test walks every target and
         // checks each name against the parameter it is meant to drive; this catches the count on the spot.
         jassert(names.size() == static_cast<int>(modTargetCount));

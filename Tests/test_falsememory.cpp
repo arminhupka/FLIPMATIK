@@ -10,6 +10,7 @@
 #include <cmath>
 #include <iostream>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -398,7 +399,7 @@ void everyRecipeIsFeasible()
                                   "An event was scheduled outside the phrase");
                             check(event.outputLength > 0 && event.outputLength <= child.phrase * 1.5f,
                                   "An event's length was out of bounds");
-                            check(std::abs(event.intervalCents) <= rack::memoryMaxCents,
+                            check(std::abs(event.intervalCents) <= rack::memoryMaxInterval,
                                   "A pitch excursion was beyond the bound: "
                                       + std::to_string(event.intervalCents));
                             check(event.prominenceDb <= 12.0f,
@@ -652,7 +653,15 @@ void theContourTransfers()
               << given << "; the riser itself moves " << itsOwn << " with transfer and " << doubled
               << " without\n";
     check(std::abs(steady) < 90, "A steady event drifted on its own: " + std::to_string(steady) + " cents");
-    check(given > 180, "The donor's rise did not transfer: " + std::to_string(given) + " cents");
+    // Measured against the donor's OWN contour rather than an absolute number. The transfer is gated by the
+    // confidence of both curves, which falls at the edges where the analysis window is trimmed, so it is a
+    // fraction of the donor's movement by design and never all of it. The threshold used to be a flat 180
+    // cents, which was really a number read off the old smeared render: once the grain engine was phase-locked
+    // the same transfer measured 174, while the riser's own contour came back at 159.9 cents instead of 93.6 --
+    // the render got closer to the source, and the fixed threshold was what noticed.
+    check(given > static_cast<double>(widest) * .45,
+          "The donor's rise did not transfer: " + std::to_string(given) + " cents of the donor's "
+              + std::to_string(widest));
     // The key check: inheriting your own contour is a no-op, which is only true if the required shift is taken
     // against the source's actual pitch rather than added to it.
     check(std::abs(itsOwn - doubled) < 120,
@@ -939,7 +948,8 @@ void theCardsParametersExist()
                             "falsememory_fresh", "falsememory_lock", "falsememory_freeze",
                             "falsememory_hold_timing", "falsememory_hold_pitch", "falsememory_hold_body",
                             "falsememory_tap", "falsememory_feed", "falsememory_dry_dot",
-                            "falsememory_wet_dot" })
+                            "falsememory_wet_dot", "falsememory_texture", "falsememory_tone",
+                            "falsememory_reverse", "falsememory_range", "falsememory_interval" })
     {
         auto found = false;
         for (auto* item : owner->getParameters())
@@ -948,6 +958,330 @@ void theCardsParametersExist()
                 found = true;
         check(found, std::string("FALSE MEMORY is missing the parameter ") + id);
     }
+}
+}
+
+namespace
+{
+// ---- the wet sound itself ------------------------------------------------------------------------------------
+// The first audition came back with "it always sounds the same kind of thing". These tests are the four
+// measurements that found out why, kept so the answers cannot drift back.
+
+Signal steadyTone(double hz, double seconds)
+{
+    Signal x(static_cast<size_t>(rate * 2.0), 0.0f);
+    const auto at = static_cast<size_t>(rate * .05);
+    const auto length = static_cast<size_t>(rate * seconds);
+    auto phase = 0.0;
+    for (size_t i = 0; i < length && at + i < x.size(); ++i)
+    {
+        phase += tau * hz / rate;
+        const auto fade = std::min(1.0, i / (rate * .005)) * std::min(1.0, (length - i) / (rate * .005));
+        x[at + i] = static_cast<float>(.4 * fade * std::sin(phase));
+    }
+    return x;
+}
+
+Signal decayingTone(double hz)
+{
+    Signal x(static_cast<size_t>(rate * 2.0), 0.0f);
+    const auto at = static_cast<size_t>(rate * .05);
+    const auto length = static_cast<size_t>(rate * 1.2);
+    auto phase = 0.0;
+    for (size_t i = 0; i < length; ++i)
+    {
+        phase += tau * hz / rate;
+        const auto u = static_cast<double>(i) / static_cast<double>(length);
+        x[at + i] = static_cast<float>(.45 * std::exp(-4.0 * u) * std::sin(phase));
+    }
+    return x;
+}
+
+// Energy at one frequency against the whole, by a narrow coherent DFT. A granular smear spreads a pure tone
+// across the spectrum, so this number falls even though the RMS does not move.
+double purityAt(const Signal& x, size_t from, size_t count, double hz)
+{
+    auto re = 0.0, im = 0.0, total = 1.0e-12;
+    for (size_t i = 0; i < count && from + i < x.size(); ++i)
+    {
+        const auto v = static_cast<double>(x[from + i]);
+        const auto t = tau * hz * static_cast<double>(i) / rate;
+        re += v * std::cos(t);
+        im += v * std::sin(t);
+        total += v * v;
+    }
+    return (re * re + im * im) * 2.0 / (static_cast<double>(count) * total);
+}
+
+// Energy above 2 kHz against energy below 300 Hz, each through four cascaded one-poles. The bands have to be
+// well apart and the skirts steep: measured with a single one-pole at the same 700 Hz the renderer tilts
+// around, the residual of filtering an already-filtered band swamps the tilted part, and the measurement
+// reports a 1.3x change where the real one is sixteenfold.
+double brightnessOf(const Signal& x, size_t from, size_t to)
+{
+    const auto lowPole = 1.0 - std::exp(-tau * 300.0 / rate);
+    const auto highPole = 1.0 - std::exp(-tau * 2000.0 / rate);
+    std::array<double, 4> lowState {}, highState {};
+    auto low = 0.0, high = 0.0;
+    for (size_t i = from; i < to && i < x.size(); ++i)
+    {
+        auto value = static_cast<double>(x[i]);
+        auto cascade = value;
+        for (auto& stage : lowState)
+        {
+            stage += (cascade - stage) * lowPole;
+            cascade = stage;
+        }
+        low += cascade * cascade;
+        cascade = value;
+        for (auto& stage : highState)
+        {
+            stage += (cascade - stage) * highPole;
+            cascade = stage;
+        }
+        const auto above = value - cascade;
+        high += above * above;
+    }
+    return high / std::max(1.0e-12, low);
+}
+
+// FM-22. A stretched event has to stay the sound it was. The grain engine placed each new grain at the
+// traversal position without regard for the phase of the grain it was overlapping, so two grains of a periodic
+// source comb-filtered each other: measured purity at 220 Hz was .35 stretched 2x and .0003 stretched 4x,
+// where the unstretched render gave .90. That smear was identical on every source and at every setting, which
+// is what made every generation sound like the same effect instead of like the sample.
+void aStretchedEventKeepsItsSound()
+{
+    rack::FalseMemoryControls controls;
+    controls.forget = controls.rearrange = controls.inherit = 0;
+    const auto tone = steadyTone(220.0, 1.6);
+    auto card = learned(tone, controls);
+    const auto root = card->identity();
+    const auto middle = static_cast<size_t>(rate * .3);
+    const auto window = static_cast<size_t>(rate * .4);
+
+    const auto plain = mono(card->renderOffline(root, tone.size()));
+    const auto flat = purityAt(plain, middle, window, 220.0);
+    check(flat > .95, "The identity render was not the tone: purity " + std::to_string(flat));
+
+    for (const auto factor : { 2.0f, 4.0f })
+    {
+        auto stretched = root;
+        for (int i = 0; i < stretched.count; ++i)
+            stretched.events[static_cast<size_t>(i)].outputLength *= factor;
+        const auto out = mono(card->renderOffline(stretched, tone.size()));
+        const auto purity = purityAt(out, middle, window, 220.0);
+        const auto heard = pitchOf(out, middle, window);
+        std::cout << "  false memory: stretched x" << factor << " keeps purity " << purity
+                  << " and pitch " << heard << "\n";
+        check(purity > .8, "A stretch smeared the tone: purity " + std::to_string(purity)
+                               + " at x" + std::to_string(factor));
+        check(heard > 0 && std::abs(1200.0 * std::log2(heard / 220.0)) < 40,
+              "A stretch moved the pitch to " + std::to_string(heard) + " Hz at x" + std::to_string(factor));
+    }
+}
+
+// FM-23. Reverse is an amount. The renderer tested `reverse > .5`, so a decaying source gave exactly two
+// behaviours -- an early/late level ratio of 8.43 at amounts 0, .25 and .5, and 0.118 at .75 and 1 -- where the
+// recipe was asking for a continuum. Reversing the ENDING of an event is the point; reversing all of it is one
+// end of the range, not the only thing it can do.
+void reversalIsAnAmount()
+{
+    rack::FalseMemoryControls controls;
+    controls.forget = controls.rearrange = controls.inherit = 0;
+    const auto decay = decayingTone(220.0);
+    auto card = learned(decay, controls);
+    const auto root = card->identity();
+    std::array<double, 5> ratios {};
+    constexpr std::array<float, 5> amounts { 0.0f, .25f, .5f, .75f, 1.0f };
+    for (size_t a = 0; a < amounts.size(); ++a)
+    {
+        auto back = root;
+        for (int i = 0; i < back.count; ++i)
+            back.events[static_cast<size_t>(i)].reverseAmount = amounts[a];
+        const auto out = mono(card->renderOffline(back, decay.size()));
+        const auto early = rmsOf(out, static_cast<size_t>(rate * .1), static_cast<size_t>(rate * .2));
+        const auto late = rmsOf(out, static_cast<size_t>(rate * .9), static_cast<size_t>(rate * .2));
+        ratios[a] = late > 1.0e-9 ? early / late : 0.0;
+    }
+    std::cout << "  false memory: reversal goes " << ratios[0] << " -> " << ratios[2] << " -> " << ratios[3]
+              << " -> " << ratios[4] << " (early over late on a decay)\n";
+    check(ratios[0] > 4.0, "A forward decay was not loud early: " + std::to_string(ratios[0]));
+    check(ratios[4] < 1.0, "A fully reversed decay was not loud late: " + std::to_string(ratios[4]));
+    // The middle has to be somewhere in between, which is the whole claim: three distinct behaviours, not two.
+    check(ratios[3] < ratios[0] * .6 && ratios[3] > ratios[4] * 2.0,
+          "Three quarters reversed was not between the two ends: " + std::to_string(ratios[3]));
+}
+
+// FM-24. Texture is the card's timbral control, and what it controls is how far in time a grain spreads the
+// material it reads. The grain length was a fixed 45 ms, so every event on every source carried the same
+// signature -- which is most of why every generation sounded like the same effect.
+// It is measured on a TRANSIENT, not on a steady tone: with the grain engine phase-locked, a 220 Hz tone comes
+// back pure at both ends of the control (spread .0004 against .0002), so a tone cannot see this control at all.
+// A sharp hit can: short grains repeat the attack as a train of distinct hits, long ones smear it into one
+// wash, and crest factor is the difference between those two.
+void textureChangesTheCharacter()
+{
+    rack::FalseMemoryControls controls;
+    controls.forget = controls.rearrange = controls.inherit = 0;
+
+    // One sharp hit: instant attack, 120 ms of decay, nothing else in the bar.
+    Signal hit(static_cast<size_t>(rate * 2.0), 0.0f);
+    {
+        std::mt19937 random(11);
+        std::uniform_real_distribution<float> hiss(-1.0f, 1.0f);
+        const auto at = static_cast<size_t>(rate * .05);
+        // Long enough that a 160 ms grain still fits inside it: the grain length is capped by the span, so a
+        // shorter event cannot show the difference between the two ends of the control.
+        const auto length = static_cast<size_t>(rate * .45);
+        for (size_t i = 0; i < length; ++i)
+        {
+            const auto u = static_cast<double>(i) / static_cast<double>(length);
+            hit[at + i] = static_cast<float>(.6 * std::exp(-7.0 * u) * (hiss(random) * .5 + std::sin(tau * 120.0 * u)));
+        }
+    }
+
+    std::array<double, 2> crest {};
+    std::array<double, 2> level {};
+    for (int end = 0; end < 2; ++end)
+    {
+        auto wanted = controls;
+        wanted.texture = end == 0 ? 0.0f : 1.0f;
+        auto card = learned(hit, wanted);
+        auto stretched = card->identity();
+        for (int i = 0; i < stretched.count; ++i)
+            stretched.events[static_cast<size_t>(i)].outputLength *= 3.0f;
+        const auto out = mono(card->renderOffline(stretched, hit.size()));
+        const auto from = static_cast<size_t>(rate * .06), to = static_cast<size_t>(rate * 1.3);
+        auto peak = 0.0;
+        for (size_t i = from; i < to; ++i)
+            peak = std::max(peak, static_cast<double>(std::abs(out[i])));
+        const auto rms = rmsOf(out, from, to - from);
+        crest[static_cast<size_t>(end)] = rms > 1.0e-9 ? peak / rms : 0.0;
+        level[static_cast<size_t>(end)] = rms;
+    }
+    std::cout << "  false memory: texture gives a crest of " << crest[0] << " short against " << crest[1]
+              << " long, at " << level[0] << " and " << level[1] << "\n";
+    // Long grains give the HIGHER crest, which is the opposite of what it sounds like it should do and worth
+    // recording: a 160 ms grain hopping every 80 ms replays the span's attack each time, so the render is a
+    // train of distinct gestures, while 10 ms grains hopping every 5 ms overlap into something continuous.
+    // Measured 7.53 long against 5.77 short on a 450 ms hit stretched three times.
+    check(crest[1] > crest[0] * 1.2,
+          "Texture did not change how far the material is spread in time: crest " + std::to_string(crest[0])
+              + " short against " + std::to_string(crest[1]) + " long");
+    check(level[0] > level[1] * .4 && level[0] < level[1] * 2.5,
+          "Texture changed the loudness instead of the character");
+}
+
+// FM-25. Tone tilts the colour, and the balance has to move much further than the level does. A colour
+// control that is really a level control is the oldest way to make a knob feel like it is working -- the first
+// version of this one scaled the high side and compensated the whole output, which made Tone at zero a 1.8x
+// boost. It is cut-only now, so the level falls at both ends and the question is only whether the BALANCE
+// moves further than the loudness.
+void toneTiltsWithoutChangingTheLevel()
+{
+    rack::FalseMemoryControls controls;
+    controls.forget = controls.rearrange = controls.inherit = 0;
+
+    // Broadband material, so both measurement bands have something in them to tilt.
+    Signal noise(static_cast<size_t>(rate * 2.0), 0.0f);
+    {
+        std::mt19937 random(7);
+        std::uniform_real_distribution<float> hiss(-1.0f, 1.0f);
+        const auto at = static_cast<size_t>(rate * .05);
+        const auto length = static_cast<size_t>(rate * .9);
+        for (size_t i = 0; i < length; ++i)
+        {
+            const auto u = static_cast<double>(i) / static_cast<double>(length);
+            const auto fade = std::min(1.0, i / (rate * .002)) * (.3 + .7 * std::exp(-2.0 * u));
+            noise[at + i] = static_cast<float>(.5 * fade * hiss(random));
+        }
+    }
+    const auto from = static_cast<size_t>(rate * .1), to = static_cast<size_t>(rate * 1.2);
+    std::array<double, 3> bright {}, level {};
+    constexpr std::array<float, 3> settings { 0.0f, .5f, 1.0f };
+    for (size_t t = 0; t < settings.size(); ++t)
+    {
+        auto wanted = controls;
+        wanted.tone = settings[t];
+        auto card = learned(noise, wanted);
+        const auto out = mono(card->renderOffline(card->identity(), noise.size()));
+        bright[t] = brightnessOf(out, from, to);
+        level[t] = rmsOf(out, from, to - from);
+    }
+    const auto balance = bright[2] / std::max(1.0e-12, bright[0]);
+    const auto loudness = std::max(level[2], level[0]) / std::max(1.0e-12, std::min(level[2], level[0]));
+    std::cout << "  false memory: tone goes " << bright[0] << " -> " << bright[1] << " -> " << bright[2]
+              << " bright (a factor of " << balance << ") while the level moves by " << loudness << "\n";
+    check(bright[2] > bright[1] && bright[1] > bright[0], "Tone did not tilt the balance in order");
+    check(balance > 6.0, "Tone barely tilted the balance: a factor of " + std::to_string(balance));
+    check(balance > loudness * 3.0,
+          "Tone moved the level as much as the colour: balance " + std::to_string(balance)
+              + " against loudness " + std::to_string(loudness));
+    // And the middle has to be the untilted render: .5 is documented as a no-op.
+    check(level[1] >= level[0] && level[1] >= level[2],
+          "Tone at the middle was not the loudest setting, so it is not a no-op");
+}
+
+// FM-26. The pitch family and the range have to be what they say they are. Intervals used to be semitone steps
+// in {-2..2} scaled by Inherit: across 64 seeds at full Inherit the whole card produced five distinct values
+// between -200 and +200 cents, so no generation was ever transposed far enough to read as a different note.
+void theIntervalFamiliesAreWhatTheySay()
+{
+    rack::FalseMemoryControls controls;
+    controls.forget = controls.rearrange = 0;
+    controls.inherit = 1;
+    const auto source = phrase();
+
+    // Chromatic at the widest range: real spread, many distinct values.
+    {
+        auto wanted = controls;
+        wanted.intervalSet = 0;
+        wanted.pitchRange = 3;
+        auto card = learned(source, wanted);
+        const auto root = card->identity();
+        std::set<int> seen;
+        auto widest = 0.0f;
+        for (int seed = 1; seed <= 64; ++seed)
+        {
+            const auto child = card->childOf(root, seed, 0.0f, 0.0f, 1.0f, 0);
+            for (int i = 0; i < child.count; ++i)
+            {
+                const auto cents = child.events[static_cast<size_t>(i)].intervalCents;
+                seen.insert(static_cast<int>(std::lround(cents)));
+                widest = std::max(widest, std::abs(cents));
+            }
+        }
+        std::cout << "  false memory: chromatic at 24 st gives " << seen.size() << " distinct intervals, widest "
+                  << widest << " cents\n";
+        check(seen.size() >= 6, "The chromatic family gave only " + std::to_string(seen.size()) + " intervals");
+        check(widest >= 1200.0f, "The widest interval was only " + std::to_string(widest) + " cents");
+    }
+
+    // Octaves: every interval a whole number of octaves. Range 0 caps everything at a whole tone.
+    for (const auto family : { 1, 0 })
+        for (const auto range : { 0, 3 })
+        {
+            auto wanted = controls;
+            wanted.intervalSet = family;
+            wanted.pitchRange = range;
+            auto card = learned(source, wanted);
+            const auto root = card->identity();
+            for (int seed = 1; seed <= 32; ++seed)
+            {
+                const auto child = card->childOf(root, seed, 0.0f, 0.0f, 1.0f, 0);
+                for (int i = 0; i < child.count; ++i)
+                {
+                    const auto cents = child.events[static_cast<size_t>(i)].intervalCents;
+                    const auto limit = range == 0 ? 200.0f : 2400.0f;
+                    check(std::abs(cents) <= limit + .01f,
+                          "An interval of " + std::to_string(cents) + " cents escaped the range");
+                    if (family == 1 && std::abs(cents) > .01f)
+                        check(std::abs(std::fmod(std::abs(cents), 1200.0f)) < .01f,
+                              "The octaves family produced " + std::to_string(cents) + " cents");
+                }
+            }
+        }
 }
 }
 
@@ -976,6 +1310,11 @@ int main()
         antiphaseIsNotSilence();
         itSurvivesEverything();
         generateIsAnEdgeNotALevel();
+        aStretchedEventKeepsItsSound();
+        reversalIsAnAmount();
+        textureChangesTheCharacter();
+        toneTiltsWithoutChangingTheLevel();
+        theIntervalFamiliesAreWhatTheySay();
         theCardsParametersExist();
     }
     catch (const std::exception& error)

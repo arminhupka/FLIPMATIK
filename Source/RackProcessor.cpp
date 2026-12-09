@@ -27,6 +27,8 @@
 #include "Paradox.h"
 #include "Moodring.h"
 #include "TimeDebt.h"
+#include "Alloy.h"
+#include "Feral.h"
 #include "Ricochet.h"
 #include "FalseMemory.h"
 #include "Molting.h"
@@ -151,6 +153,19 @@ enum Parameter
     moltingActive, moltingMutation, moltingStages, moltingLifetime, moltingScatter, moltingMix,
     moltingCapture, moltingSeed, moltingRange, moltingFamily, moltingRetrigger, moltingProtect,
     moltingLock, moltingFreeze, moltingTap, moltingFeed, moltingDryDot, moltingWetDot,
+    // Appended after the first FALSE MEMORY audition: every generation came back sounding like the same
+    // granular smear, with intervals that never left a whole tone. These five are the flexibility that was
+    // missing. Appended at the END of the whole list, not beside the card's other parameters, because the
+    // index a host and a saved session see is the registration order.
+    falseMemoryTexture, falseMemoryTone, falseMemoryReverse, falseMemoryRange, falseMemoryInterval,
+    // FERAL and ALLOY. Appended at the end for the same reason as everything above: the index a host automates
+    // and a saved session stores is the registration order, so nothing may be inserted mid-list.
+    feralActive, feralObedience, feralTension, feralFracture, feralBody, feralMix,
+    feralRoot, feralFamily, feralInTrim, feralOutTrim, feralSense, feralProtect,
+    feralTap, feralFeed, feralDryDot, feralWetDot,
+    alloyActive, alloyReaction, alloyConnections, alloyPurity, alloyWeight, alloyMix,
+    alloyAsymmetry, alloyInTrim, alloyOutTrim, alloyProtect,
+    alloyTap, alloyFeed, alloyDryDot, alloyWetDot,
     parameterCount
 };
 
@@ -254,7 +269,15 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "molting_active", "molting_mutation", "molting_stages", "molting_lifetime", "molting_scatter",
     "molting_mix", "molting_capture", "molting_seed", "molting_range", "molting_family",
     "molting_retrigger", "molting_protect", "molting_lock", "molting_freeze", "molting_tap",
-    "molting_feed", "molting_dry_dot", "molting_wet_dot"
+    "molting_feed", "molting_dry_dot", "molting_wet_dot",
+    "falsememory_texture", "falsememory_tone", "falsememory_reverse", "falsememory_range",
+    "falsememory_interval",
+    "feral_active", "feral_obedience", "feral_tension", "feral_fracture", "feral_body", "feral_mix",
+    "feral_root", "feral_family", "feral_in_trim", "feral_out_trim", "feral_sense", "feral_protect",
+    "feral_tap", "feral_feed", "feral_dry_dot", "feral_wet_dot",
+    "alloy_active", "alloy_reaction", "alloy_connections", "alloy_purity", "alloy_weight", "alloy_mix",
+    "alloy_asymmetry", "alloy_in_trim", "alloy_out_trim", "alloy_protect",
+    "alloy_tap", "alloy_feed", "alloy_dry_dot", "alloy_wet_dot"
 };
 
 enum Module
@@ -263,7 +286,7 @@ enum Module
     reverseModule, reverbModule, stretchModule, vhsModule, grainModule, spectralModule, convolutionModule, resonatorModule,
     vocoderModule, pitchModule, destructorModule, tonewheelModule, slurryModule, compressorModule, pigmentModule,
     cellModule, riptideModule, paradoxModule, moodringModule, timeDebtModule, ricochetModule,
-    falseMemoryModule, moltingModule, moduleCount
+    falseMemoryModule, moltingModule, feralModule, alloyModule, moduleCount
 };
 using ChainOrder = std::array<Module, moduleCount>;
 // The chain as it runs. A custom rack holds at most cartridgeSlots cards, but a preset's fixed rack runs every effect
@@ -275,7 +298,7 @@ constexpr std::array cartridgePrefixes { "tape_", "tremolo_", "saturation_", "re
                                          "convolution_", "resonator_", "vocoder_", "pitch_", "distortion_",
                                          "tonewheel_", "slurry_", "compressor_", "pigment_", "cell_",
                                          "riptide_", "paradox_", "moodring_", "timedebt_", "ricochet_",
-                                         "falsememory_", "molting_" };
+                                         "falsememory_", "molting_", "feral_", "alloy_" };
 // The modules that existed when the patch buses were added. Their Tap and Feed were registered in one loop; a
 // module appended after them registers its own pair in its own block, so no earlier parameter ever moves.
 constexpr size_t patchedModules = compressorModule + 1;
@@ -285,13 +308,13 @@ constexpr std::array<Parameter, moduleCount> tapParameters {
     reverseTap, reverbTap, stretchTap, vhsTap, grainTap, spectralTap,
     convolutionTap, resonatorTap, vocoderTap, pitchTap, distortionTap, tonewheelTap,
     slurryTap, compressorTap, pigmentTap, cellTap, riptideTap, paradoxTap, moodringTap,
-    timeDebtTap, ricochetTap, falseMemoryTap, moltingTap };
+    timeDebtTap, ricochetTap, falseMemoryTap, moltingTap, feralTap, alloyTap };
 constexpr std::array<Parameter, moduleCount> feedParameters {
     tapeFeed, tremoloFeed, saturationFeed, resamplerFeed, chorusFeed, delayFeed,
     reverseFeed, reverbFeed, stretchFeed, vhsFeed, grainFeed, spectralFeed,
     convolutionFeed, resonatorFeed, vocoderFeed, pitchFeed, distortionFeed, tonewheelFeed,
     slurryFeed, compressorFeed, pigmentFeed, cellFeed, riptideFeed, paradoxFeed, moodringFeed,
-    timeDebtFeed, ricochetFeed, falseMemoryFeed, moltingFeed };
+    timeDebtFeed, ricochetFeed, falseMemoryFeed, moltingFeed, feralFeed, alloyFeed };
 
 // The dry and wet level of each module, in Module order, so the chain can read them by index.
 constexpr std::array<Parameter, moduleCount> dryParameters {
@@ -301,7 +324,7 @@ constexpr std::array<Parameter, moduleCount> dryParameters {
     convolutionDryDot, resonatorDryDot, vocoderDryDot, pitchDryDot,
     distortionDryDot, tonewheelDryDot, slurryDryDot, compressorDryDot,
     pigmentDryDot, cellDryDot, riptideDryDot, paradoxDryDot, moodringDryDot,
-    timeDebtDryDot, ricochetDryDot, falseMemoryDryDot, moltingDryDot };
+    timeDebtDryDot, ricochetDryDot, falseMemoryDryDot, moltingDryDot, feralDryDot, alloyDryDot };
 constexpr std::array<Parameter, moduleCount> wetParameters {
     tapeWetDot, tremoloWetDot, saturationWetDot, resamplerWetDot,
     chorusWetDot, delayWetDot, reverseWetDot, reverbWetDot,
@@ -309,7 +332,7 @@ constexpr std::array<Parameter, moduleCount> wetParameters {
     convolutionWetDot, resonatorWetDot, vocoderWetDot, pitchWetDot,
     distortionWetDot, tonewheelWetDot, slurryWetDot, compressorWetDot,
     pigmentWetDot, cellWetDot, riptideWetDot, paradoxWetDot, moodringWetDot,
-    timeDebtWetDot, ricochetWetDot, falseMemoryWetDot, moltingWetDot };
+    timeDebtWetDot, ricochetWetDot, falseMemoryWetDot, moltingWetDot, feralWetDot, alloyWetDot };
 
 // Each card's own Mix, in Module order, so the rack can recover what the card actually added rather than
 // guessing at it. `parameterCount` means the card has no Mix of its own: its output IS its effect, with no
@@ -321,7 +344,7 @@ constexpr std::array<Parameter, moduleCount> mixParameters {
     convolutionMix, resonatorMix, vocoderMix, pitchMix,
     distortionMix, parameterCount, slurryMix, compressorMix,
     pigmentMix, cellMix, riptideMix, paradoxMix, moodringMix,
-    timeDebtMix, ricochetMix, falseMemoryMix, moltingMix };
+    timeDebtMix, ricochetMix, falseMemoryMix, moltingMix, feralMix, alloyMix };
 
 constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationActive, resamplerActive,
                                         chorusActive, delayActive, reverseActive, reverbActive, stretchActive,
@@ -329,7 +352,8 @@ constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationAc
                                         resonatorActive, vocoderActive, pitchActive, distortionActive,
                                         tonewheelActive, slurryActive, compressorActive, pigmentActive,
                                         cellActive, riptideActive, paradoxActive, moodringActive,
-                                        timeDebtActive, ricochetActive, falseMemoryActive, moltingActive };
+                                        timeDebtActive, ricochetActive, falseMemoryActive, moltingActive,
+                                        feralActive, alloyActive };
 // Sessions saved before version 11 packed a custom rack of up to 12 cards into one 64-bit word: 5 bits per slot
 // (instance + 2; 0 ends the list, 1 is an empty slot), with the top bit marking the rack as custom.
 constexpr uint64_t legacyCustomRack = uint64_t{1} << 63;
@@ -485,6 +509,8 @@ struct EffectBank
     rack::Ricochet ricochetEffect;
     rack::FalseMemory falseMemoryEffect;
     rack::Molting moltingEffect;
+    rack::Feral feralEffect;
+    rack::Alloy alloyEffect;
     rack::AnalogMotion analogMotion;
     std::array<juce::SmoothedValue<float>, moduleCount> moduleWet;
     // A cartridge just put into the rack swells in from silence while its card drops out of the dock, instead of
@@ -1097,6 +1123,51 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(moltingDryDot, "Molting Dry Level", "%", 0, 100, .1f, 100);
     number(moltingWetDot, "Molting Wet Level", "%", 0, 100, .1f, 100);
 
+    // FALSE MEMORY's voicing controls. Texture and Tone are render-time: they change the generation already
+    // selected, so a knob move is audible without regenerating. Reverse, Range and Interval are recipe-time
+    // and take effect on the next generation.
+    number(falseMemoryTexture, "False Memory Texture", "%", 0, 100, .1f, 50);
+    number(falseMemoryTone, "False Memory Tone", "%", 0, 100, .1f, 50);
+    number(falseMemoryReverse, "False Memory Reverse", "%", 0, 100, .1f, 35);
+    choice(falseMemoryRange, "False Memory Range", rack::FalseMemory::rangeNames(), 2);
+    choice(falseMemoryInterval, "False Memory Interval", rack::FalseMemory::intervalNames(), 0);
+
+    // FERAL. See Source/Dsp/Feral.h. Obedience is the source's insistence against the network's own ring;
+    // the Inspector holds the tuning, the trims and the pressure sensitivity.
+    toggle(feralActive, "Feral Active", false);
+    number(feralObedience, "Feral Obedience", "%", 0, 100, .1f, 55);
+    number(feralTension, "Feral Tension", "%", 0, 100, .1f, 45);
+    number(feralFracture, "Feral Fracture", "%", 0, 100, .1f, 30);
+    number(feralBody, "Feral Body", "%", 0, 100, .1f, 50);
+    number(feralMix, "Feral Mix", "%", 0, 100, .1f, 100);
+    choice(feralRoot, "Feral Root", rack::Feral::rootNames(), 3);
+    choice(feralFamily, "Feral Family", rack::Feral::familyNames(), 0);
+    number(feralInTrim, "Feral In Trim", "%", 0, 100, .1f, 50);
+    number(feralOutTrim, "Feral Out Trim", "%", 0, 100, .1f, 50);
+    number(feralSense, "Feral Sensitivity", "%", 0, 100, .1f, 50);
+    toggle(feralProtect, "Feral Protect", true);
+    choice(feralTap, "Feral Tap", { "Off", "A", "B" }, 0);
+    choice(feralFeed, "Feral Feed", { "Main", "A", "B" }, 0);
+    number(feralDryDot, "Feral Dry Level", "%", 0, 100, .1f, 100);
+    number(feralWetDot, "Feral Wet Level", "%", 0, 100, .1f, 100);
+
+    // ALLOY. See Source/Dsp/Alloy.h. Purity is the card's internal composition -- the untouched original
+    // against the extracted interaction -- and Mix stays the rack's bypass blend.
+    toggle(alloyActive, "Alloy Active", false);
+    number(alloyReaction, "Alloy Reaction", "%", 0, 100, .1f, 60);
+    number(alloyConnections, "Alloy Connections", "%", 0, 100, .1f, 0);
+    number(alloyPurity, "Alloy Purity", "%", 0, 100, .1f, 65);
+    number(alloyWeight, "Alloy Weight", "%", 0, 100, .1f, 50);
+    number(alloyMix, "Alloy Mix", "%", 0, 100, .1f, 100);
+    number(alloyAsymmetry, "Alloy Asymmetry", "%", 0, 100, .1f, 35);
+    number(alloyInTrim, "Alloy In Trim", "%", 0, 100, .1f, 50);
+    number(alloyOutTrim, "Alloy Out Trim", "%", 0, 100, .1f, 50);
+    toggle(alloyProtect, "Alloy Protect", true);
+    choice(alloyTap, "Alloy Tap", { "Off", "A", "B" }, 0);
+    choice(alloyFeed, "Alloy Feed", { "Main", "A", "B" }, 0);
+    number(alloyDryDot, "Alloy Dry Level", "%", 0, 100, .1f, 100);
+    number(alloyWetDot, "Alloy Wet Level", "%", 0, 100, .1f, 100);
+
     number(spectralLow, "Prism Low", "Hz", 20, 2000, 1, 20, 300);
     number(spectralHigh, "Prism High", "Hz", 500, 20000, 1, 20000, 2000);
     // A bus carries the wet of every card that taps it, so where it lands in the stereo field is a mix decision
@@ -1194,6 +1265,8 @@ public:
             bank.ricochetEffect.prepare(sampleRate, ricochetControls(routed, layer));
             bank.falseMemoryEffect.prepare(sampleRate, falseMemoryControls(routed, layer));
             bank.moltingEffect.prepare(sampleRate, moltingControls(routed, layer));
+            bank.feralEffect.prepare(sampleRate, feralControls(routed, layer));
+            bank.alloyEffect.prepare(sampleRate, alloyControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 rack::initialise(bank.moduleWet[i], sampleRate, value(enabledParameters[i], layer), powerSeconds);
@@ -1349,6 +1422,8 @@ public:
             bank.ricochetEffect.beginBlock(ricochetControls(routed, layer), playHead);
             bank.falseMemoryEffect.beginBlock(falseMemoryControls(routed, layer), playHead);
             bank.moltingEffect.beginBlock(moltingControls(routed, layer), playHead);
+            bank.feralEffect.beginBlock(feralControls(routed, layer), playHead);
+            bank.alloyEffect.beginBlock(alloyControls(routed, layer), playHead);
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 bank.moduleWet[i].setTargetValue(value(enabledParameters[i], layer));
@@ -1559,7 +1634,7 @@ public:
     void getStateInformation(juce::MemoryBlock& output) override
     {
         auto updated = state.copyState();
-        updated.setProperty("stateVersion", 27, nullptr);
+        updated.setProperty("stateVersion", 28, nullptr);
         if (const auto [order, custom] = layout.load(); custom)
             updated.setProperty("cartridges", cartridgeList(order), nullptr);
         updated.setProperty("shapeCurve", shapeCurve(0).toText(), nullptr);
@@ -1641,7 +1716,7 @@ private:
             // The newest version this build knows how to read. It MUST rise with the version written in
             // getStateInformation: left behind, it rejects every session the running build has just saved --
             // restoreState returns false, nothing is restored, and the user's rack opens empty.
-            if (version < 1 || version > 27)
+            if (version < 1 || version > 28)
                 return false;
 
             rackGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -1882,7 +1957,8 @@ private:
         return updateSpectralPresence(immediately) + updateConvolutionPresence(immediately)
              + updatePitchPresence(immediately) + updateCellPresence(immediately)
              + updateMoodringPresence(immediately) + updateRicochetPresence(immediately)
-             + updateFalseMemoryPresence(immediately) + updateMoltingPresence(immediately);
+             + updateFalseMemoryPresence(immediately) + updateMoltingPresence(immediately)
+             + updateFeralPresence(immediately) + updateAlloyPresence(immediately);
     }
 
     // RICOCHET adds no latency, so this contributes nothing to the sum. It is here because the card has to be
@@ -1929,6 +2005,36 @@ private:
             const auto present = inOrder && (custom || value(moltingActive, layer) > .5f
                                              || banks[layer].moduleWet[moltingModule].getCurrentValue() > .001f);
             banks[layer].moltingEffect.setPresent(present, immediately);
+        }
+        return 0;
+    }
+
+    // FERAL and ALLOY both run continuously and both cost real work -- a bounded Newton solve per substep and
+    // ten evaluations of one curve per substep -- so being absent from the rack is what stops them.
+    int updateFeralPresence(bool immediately = false)
+    {
+        const auto custom = layout.isCustom();
+        for (int layer = 0; layer < rack::cartridgeCopies; ++layer)
+        {
+            const auto instance = layer * moduleCount + feralModule;
+            const auto inOrder = std::find(activeOrder.begin(), activeOrder.end(), instance) != activeOrder.end();
+            const auto present = inOrder && (custom || value(feralActive, layer) > .5f
+                                             || banks[layer].moduleWet[feralModule].getCurrentValue() > .001f);
+            banks[layer].feralEffect.setPresent(present, immediately);
+        }
+        return 0;
+    }
+
+    int updateAlloyPresence(bool immediately = false)
+    {
+        const auto custom = layout.isCustom();
+        for (int layer = 0; layer < rack::cartridgeCopies; ++layer)
+        {
+            const auto instance = layer * moduleCount + alloyModule;
+            const auto inOrder = std::find(activeOrder.begin(), activeOrder.end(), instance) != activeOrder.end();
+            const auto present = inOrder && (custom || value(alloyActive, layer) > .5f
+                                             || banks[layer].moduleWet[alloyModule].getCurrentValue() > .001f);
+            banks[layer].alloyEffect.setPresent(present, immediately);
         }
         return 0;
     }
@@ -2194,6 +2300,16 @@ private:
         return banks[instance / moduleCount].falseMemoryEffect.picture();
     }
 
+    rack::FeralPicture feralPicture(int instance) const override
+    {
+        return banks[instance / moduleCount].feralEffect.picture();
+    }
+
+    rack::AlloyPicture alloyPicture(int instance) const override
+    {
+        return banks[instance / moduleCount].alloyEffect.picture();
+    }
+
     rack::MoltingPicture moltingPicture(int instance) const override
     {
         return banks[instance / moduleCount].moltingEffect.picture();
@@ -2415,6 +2531,8 @@ private:
                 case ricochetModule: bank.ricochetEffect.process(frame, channelCount, wet); break;
                 case falseMemoryModule: bank.falseMemoryEffect.process(frame, channelCount, wet); break;
                 case moltingModule: bank.moltingEffect.process(frame, channelCount, wet); break;
+                case feralModule: bank.feralEffect.process(frame, channelCount, wet); break;
+                case alloyModule: bank.alloyEffect.process(frame, channelCount, wet); break;
                 case moduleCount: jassertfalse; break;
             }
             // The card's dry and its wet, told apart properly.
@@ -2554,6 +2672,8 @@ private:
         bank.ricochetEffect.setTargets(ricochetControls(routed, layer));
         bank.falseMemoryEffect.setTargets(falseMemoryControls(routed, layer));
         bank.moltingEffect.setTargets(moltingControls(routed, layer));
+        bank.feralEffect.setTargets(feralControls(routed, layer));
+        bank.alloyEffect.setTargets(alloyControls(routed, layer));
     }
     float globalPitchAmount() const { return value(globalPitch) + .01f * value(globalDetune); }
 
@@ -2608,6 +2728,8 @@ private:
         result[ricochetModule] = ricochetModule;
         result[falseMemoryModule] = falseMemoryModule;
         result[moltingModule] = moltingModule;
+        result[feralModule] = feralModule;
+        result[alloyModule] = alloyModule;
         return result;
     }
 
@@ -2922,6 +3044,12 @@ private:
         c.freeze = value(falseMemoryFreeze, layer) > .5f;
         // The three Hold switches pin one attribute of every event, so a generation can keep the rhythm it
         // found while the pitches go on moving (or the reverse). They are bits of one mask, not a mode.
+        c.texture = route(percent(falseMemoryTexture, layer), m, rack::falseMemoryTextureTarget, 0, 1);
+        c.tone = route(percent(falseMemoryTone, layer), m, rack::falseMemoryToneTarget, 0, 1);
+        c.reverseUse = route(percent(falseMemoryReverse, layer), m, rack::falseMemoryReverseTarget, 0, 1);
+        c.pitchRange = juce::jlimit(0, rack::FalseMemory::rangeNames().size() - 1, option(falseMemoryRange, layer));
+        c.intervalSet = juce::jlimit(0, rack::FalseMemory::intervalNames().size() - 1,
+                                     option(falseMemoryInterval, layer));
         c.lockMask = (value(falseMemoryHoldTiming, layer) > .5f ? rack::memoryLockTiming : 0)
                    | (value(falseMemoryHoldPitch, layer) > .5f ? rack::memoryLockPitch : 0)
                    | (value(falseMemoryHoldBody, layer) > .5f ? rack::memoryLockBody : 0);
@@ -2944,6 +3072,38 @@ private:
         c.protect = percent(moltingProtect, layer);
         c.lock = value(moltingLock, layer) > .5f;
         c.freeze = value(moltingFreeze, layer) > .5f;
+        return c;
+    }
+
+    rack::FeralControls feralControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::FeralControls c;
+        c.obedience = route(percent(feralObedience, layer), m, rack::feralObedienceTarget, 0, 1);
+        c.tension = route(percent(feralTension, layer), m, rack::feralTensionTarget, 0, 1);
+        c.fracture = route(percent(feralFracture, layer), m, rack::feralFractureTarget, 0, 1);
+        c.body = route(percent(feralBody, layer), m, rack::feralBodyTarget, 0, 1);
+        c.mix = route(percent(feralMix, layer), m, rack::feralMixTarget, 0, 1);
+        c.root = juce::jlimit(0, rack::Feral::rootNames().size() - 1, option(feralRoot, layer));
+        c.family = juce::jlimit(0, rack::Feral::familyNames().size() - 1, option(feralFamily, layer));
+        c.inputTrim = percent(feralInTrim, layer);
+        c.outputTrim = percent(feralOutTrim, layer);
+        c.sensitivity = route(percent(feralSense, layer), m, rack::feralSenseTarget, 0, 1);
+        c.protect = value(feralProtect, layer) > .5f;
+        return c;
+    }
+
+    rack::AlloyControls alloyControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::AlloyControls c;
+        c.reaction = route(percent(alloyReaction, layer), m, rack::alloyReactionTarget, 0, 1);
+        c.connections = route(percent(alloyConnections, layer), m, rack::alloyConnectionsTarget, 0, 1);
+        c.purity = route(percent(alloyPurity, layer), m, rack::alloyPurityTarget, 0, 1);
+        c.weight = route(percent(alloyWeight, layer), m, rack::alloyWeightTarget, 0, 1);
+        c.mix = route(percent(alloyMix, layer), m, rack::alloyMixTarget, 0, 1);
+        c.asymmetry = route(percent(alloyAsymmetry, layer), m, rack::alloyAsymmetryTarget, 0, 1);
+        c.inputTrim = percent(alloyInTrim, layer);
+        c.outputTrim = percent(alloyOutTrim, layer);
+        c.protectLow = value(alloyProtect, layer) > .5f;
         return c;
     }
 

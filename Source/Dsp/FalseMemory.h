@@ -74,6 +74,12 @@ inline constexpr float memoryMaxReuse = 4;     // times one source may supply a 
 inline constexpr float memoryMinRatio = .25f;  // slowest traversal of a source span
 inline constexpr float memoryMaxRatio = 4.0f;  // fastest
 inline constexpr float memoryMaxCents = captureMaxCents;
+// How far a generation's deliberate interval may move, which is NOT the same thing as how far a measured
+// contour may be reported (memoryMaxCents). An octave-up transposition is an ordinary musical request; the
+// analysis range has no business capping it.
+inline constexpr float memoryMaxInterval = 2400;
+inline constexpr double memoryShortGrain = .010;   // seconds, at Texture 0
+inline constexpr double memoryLongGrain = .160;    // seconds, at Texture 1
 
 
 // Which attributes of an output event a lock pins. A locked attribute is never moved by mutation or by repair.
@@ -100,6 +106,15 @@ struct FalseMemoryControls
     bool lock = false;       // lock the selected generation: no mutation at all until cleared
     bool freeze = false;     // keep the captured bank; stop listening for a new phrase
     int lockMask = 0;        // MemoryLock bits applied to every event of a candidate
+    // The five below were added after the first audition, where every generation came back sounding like the
+    // same granular smear whatever the source or the settings. Three of them are recipe-time (they decide what
+    // a new generation asks for) and two are render-time (they change how the generation already selected is
+    // played, so a knob move is audible without regenerating).
+    float texture = .5f;     // 0 to 1: grain length, 10 ms of shards to 160 ms of smear
+    float tone = .5f;        // 0 to 1: tilt on the wet, .5 is flat
+    float reverseUse = .35f; // 0 to 1: how much reversal a generation may use, independent of Inherit
+    int pitchRange = 2;      // see rangeNames(): how far an interval may move
+    int intervalSet = 0;     // see intervalNames(): which intervals it may use
 };
 
 struct FalseMemoryPicture
@@ -166,6 +181,8 @@ class FalseMemory
 {
 public:
     static juce::StringArray captureNames() { return { "1 Beat", "2 Beats", "1 Bar", "2 Bars" }; }
+    static juce::StringArray rangeNames() { return { "2 st", "7 st", "12 st", "24 st" }; }
+    static juce::StringArray intervalNames() { return { "Chromatic", "Octaves", "Fifths", "Triad" }; }
 
     void prepare(double rate, FalseMemoryControls controls)
     {
@@ -185,6 +202,10 @@ public:
         initialise(rearrange, sampleRate, juce::jlimit(0.0f, 1.0f, controls.rearrange), .05);
         initialise(inherit, sampleRate, juce::jlimit(0.0f, 1.0f, controls.inherit), .05);
         initialise(mix, sampleRate, juce::jlimit(0.0f, 1.0f, controls.mix), .02);
+        initialise(texture, sampleRate, juce::jlimit(0.0f, 1.0f, controls.texture), .05);
+        initialise(tone, sampleRate, juce::jlimit(0.0f, 1.0f, controls.tone), .05);
+        textureNow = juce::jlimit(0.0f, 1.0f, controls.texture);
+        toneNow = juce::jlimit(0.0f, 1.0f, controls.tone);
         initialise(ready, sampleRate, present ? 1.0f : 0.0f, .02);
         setTargets(controls);
     }
@@ -222,12 +243,17 @@ public:
         rearrange.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.rearrange));
         inherit.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.inherit));
         mix.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.mix));
+        texture.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.texture));
+        tone.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.tone));
         ready.setTargetValue(present ? 1.0f : 0.0f);
         captureChoice = juce::jlimit(0, captureNames().size() - 1, controls.capture);
         seedChoice = juce::jlimit(1, 64, controls.seed);
         frozen = controls.freeze;
         lockedGeneration = controls.lock;
         lockBits = controls.lockMask;
+        rangeChoice = juce::jlimit(0, rangeNames().size() - 1, controls.pitchRange);
+        intervalChoice = juce::jlimit(0, intervalNames().size() - 1, controls.intervalSet);
+        reverseUse = juce::jlimit(0.0f, 1.0f, controls.reverseUse);
     }
 
     void setPresent(bool value, bool immediately = false)
@@ -307,6 +333,8 @@ public:
         const auto inheriting = inherit.getNextValue();
         const auto blend = mix.getNextValue() * juce::jlimit(0.0f, 1.0f, wet);
         const auto gate = ready.getNextValue();
+        textureNow = texture.getNextValue();
+        toneNow = tone.getNextValue();
         juce::ignoreUnused(forgetting, rearranging, inheriting);
 
         const auto left = samples[0], right = samples[static_cast<size_t>(channelCount > 1 ? 1 : 0)];
@@ -392,6 +420,32 @@ private:
         return static_cast<uint32_t>(x >> 32);
     }
     static float unit(uint32_t value) { return static_cast<float>(value & 0xffffffu) / 16777215.0f; }
+
+    // Which interval a generation transposes an event by, in cents. The family is a musical choice and the
+    // range caps it; NEITHER is scaled by Inherit. Scaling the interval by a knob is what kept every
+    // generation inside a whole tone of the original: the measured range across 64 seeds at full Inherit was
+    // -200 to +200 cents and took five distinct values, so nothing the card made was ever transposed far
+    // enough to read as a different note. Inherit now decides only WHETHER an event is transposed.
+    float intervalFor(int family, int range, uint32_t roll) const
+    {
+        static constexpr std::array<int, 4> reach { 2, 7, 12, 24 };
+        static constexpr std::array<std::array<int, 12>, 4> families {{
+            { -12, -7, -5, -3, -2, -1, 1, 2, 3, 5, 7, 12 },        // Chromatic: any step
+            { -24, -12, -24, -12, -12, 12, 12, 24, 12, 24, -12, 12 },  // Octaves only
+            { -19, -12, -7, -5, -7, 5, 7, 12, 7, 19, -12, 12 },    // Fifths and fourths, with octaves
+            { -12, -9, -8, -5, -4, -3, 3, 4, 5, 8, 9, 12 }         // Triad degrees
+        }};
+        const auto limit = reach[static_cast<size_t>(juce::jlimit(0, 3, range))];
+        // Bounded: twelve candidates, no allocation, no search that can grow with the material.
+        std::array<int, 12> usable {};
+        auto count = 0;
+        for (const auto step : families[static_cast<size_t>(juce::jlimit(0, 3, family))])
+            if (std::abs(step) <= limit)
+                usable[static_cast<size_t>(count++)] = step;
+        if (count == 0)
+            return 0;
+        return 100.0f * static_cast<float>(usable[roll % static_cast<uint32_t>(count)]);
+    }
 
     static float curveAt(const std::array<float, memoryCurve>& curve, float u)
     {
@@ -521,10 +575,14 @@ private:
                         event.pitchDonor = event.bodySource;
                         event.pitchInherit = 0;
                     }
-                    const auto steps = static_cast<int>(unit(draw(candidate.bank, seed, parent.number, attempt,
-                                                                 5, slot)) * 5.0f) - 2;
-                    event.intervalCents = juce::jlimit(-memoryMaxCents, memoryMaxCents,
-                                                       100.0f * static_cast<float>(steps) * inheriting);
+                    // Inherit decides whether this event moves; the family and the range decide where to.
+                    const auto moves = unit(draw(candidate.bank, seed, parent.number, attempt, 5, slot))
+                                     < inheriting * .8f;
+                    event.intervalCents = moves
+                        ? juce::jlimit(-memoryMaxInterval, memoryMaxInterval,
+                                       intervalFor(intervalChoice, rangeChoice,
+                                                   draw(candidate.bank, seed, parent.number, attempt, 30, slot)))
+                        : 0.0f;
                     event.changed = juce::jmax(event.changed, inheriting);
                     ++touched;
                 }
@@ -554,12 +612,18 @@ private:
             }
 
             // ---- 6.4 Reverse a body or tail --------------------------------------------------------------
-            if (! (pins & memoryLockBody) && inheriting > .2f)
+            // Reversal has its own control. It used to ride on Inherit, which also governs body substitution
+            // and contour transfer, so "less reversed, more transposed" was not a request the card could take
+            // -- and at Inherit above .5 every reversed event was reversed whole, which is the repetitive
+            // backwards character the first audition heard on everything.
+            if (! (pins & memoryLockBody) && reverseUse > .01f)
             {
                 const auto roll = unit(draw(candidate.bank, seed, parent.number, attempt, 11, slot));
-                // Only the span the recipe names is reversed; the attack keeps its scheduled position, which is
-                // the whole point of reversing an ending rather than an event.
-                event.reverseAmount = roll < inheriting * .35f ? juce::jlimit(0.0f, 1.0f, inheriting) : 0.0f;
+                // An AMOUNT, not a switch: how much of the event's ending is read backwards. The attack keeps
+                // its scheduled position, which is the whole point of reversing an ending rather than an event.
+                const auto depth = unit(draw(candidate.bank, seed, parent.number, attempt, 31, slot));
+                event.reverseAmount = roll < reverseUse * .7f
+                    ? juce::jlimit(.12f, 1.0f, reverseUse * (.35f + .65f * depth)) : 0.0f;
                 if (event.reverseAmount > 0)
                 {
                     event.changed = juce::jmax(event.changed, inheriting * .7f);
@@ -705,7 +769,7 @@ private:
                 return false;
             if (event.outputLength <= 0 || event.outputLength > candidate.phrase * 1.5f)
                 return false;
-            if (std::abs(event.intervalCents) > memoryMaxCents)
+            if (std::abs(event.intervalCents) > memoryMaxInterval)
                 return false;
             if (event.prominenceDb > 12.0f)
                 return false;
@@ -833,6 +897,9 @@ private:
         float pitchInherit = 0, envelopeInherit = 0, intervalCents = 0;
         std::array<Grain, memoryGrains> grains {};
         int sinceSpawn = 0;
+        int lastGrain = 0;        // which grain was spawned most recently: the phase reference for the next
+        bool hasReference = false;
+        bool wasBackwards = false;
     };
 
     // The playback layer, kept apart from the recipe and the bank. Both the live path and the offline harness
@@ -842,6 +909,7 @@ private:
         std::array<Voice, memoryVoices> voices {};
         double playhead = 0;
         float share = 1;
+        std::array<float, 2> tilt {};   // the one-pole the Tone control tilts against
     };
 
     void renderInto(const MemoryRecipe& recipe, Playback& state, std::array<float, 2>& out) const
@@ -877,9 +945,22 @@ private:
         // is a level policy and not a compressor, and it never normalises an individual event's articulation.
         const auto wanted = voiced > 0 ? 1.0f / std::sqrt(static_cast<float>(voiced)) : 1.0f;
         state.share += (wanted - state.share) * .0006f;
+
+        // Tone: a tilt around a 700 Hz split. It only ever CUTS -- brightening attenuates the low side and
+        // darkening the high side -- so the knob can never make the card louder than its own render. The first
+        // version scaled the high side and then compensated the whole output, which turned Tone at zero into a
+        // 1.8x level boost: a colour control that is really a gain control is the oldest way to make a knob
+        // feel like it is working.
+        const auto brighter = juce::jlimit(0.0f, 1.0f, (toneNow - .5f) * 2.0f);
+        const auto darker = juce::jlimit(0.0f, 1.0f, (.5f - toneNow) * 2.0f);
+        const auto lowGain = 1.0f - .88f * brighter;
+        const auto highGain = 1.0f - .88f * darker;
+        const auto pole = static_cast<float>(1.0 - std::exp(-6.283185307179586 * 700.0 / sampleRate));
         for (size_t c = 0; c < 2; ++c)
         {
             out[c] *= state.share;
+            state.tilt[c] += (out[c] - state.tilt[c]) * pole;
+            out[c] = state.tilt[c] * lowGain + (out[c] - state.tilt[c]) * highGain;
             // A guard, not the character. If this is what makes the card sound controlled, the card is wrong.
             const auto magnitude = std::abs(out[c]);
             if (magnitude > 1.4f)
@@ -935,8 +1016,30 @@ private:
         chosen->envelopeDonor = juce::jlimit(0, juce::jmax(0, capture.count() - 1), event.envelopeDonor);
         chosen->pitchInherit = juce::jlimit(0.0f, 1.0f, event.pitchInherit);
         chosen->envelopeInherit = juce::jlimit(0.0f, 1.0f, event.envelopeInherit);
-        chosen->intervalCents = juce::jlimit(-memoryMaxCents, memoryMaxCents, event.intervalCents);
+        chosen->intervalCents = juce::jlimit(-memoryMaxInterval, memoryMaxInterval, event.intervalCents);
         chosen->sinceSpawn = 1 << 20;
+    }
+
+    // Where a new grain should start so it is in phase with the grain it is about to overlap. Without this,
+    // two grains of a periodic source land at an arbitrary relative phase and comb-filter each other: a steady
+    // 220 Hz tone stretched 2x came back with 35 % of its energy at 220 (90 % unstretched), and at 4x with
+    // 0.03 % and a measured pitch of 230.8 Hz. That smear was the same on every source and every setting,
+    // which is why every generation sounded like the same effect rather than like the sample.
+    // The reference is the RUNNING grain's current cursor, not the span start: the grain already playing has
+    // read on by a whole hop, so snapping to the span start leaves the two a half period apart.
+    double grainStart(const Voice& voice, double plain, float hz, int life) const
+    {
+        if (hz <= 20.0f || ! voice.hasReference)
+            return plain;
+        const auto period = sampleRate / static_cast<double>(hz);
+        // A grain shorter than two periods cannot hold a period, and snapping it would move it further than it
+        // is long. Below that the plain position is the honest answer.
+        if (period * 2.0 > static_cast<double>(life))
+            return plain;
+        const auto& running = voice.grains[static_cast<size_t>(voice.lastGrain)];
+        if (! running.running)
+            return plain;
+        return running.cursor + std::round((plain - running.cursor) / period) * period;
     }
 
     void advance(Voice& voice, std::array<float, 2>& out) const
@@ -962,26 +1065,63 @@ private:
         const auto envelope = 1.0f + (juce::jlimit(.25f, 4.0f, theirLevel / mine) - 1.0f) * voice.envelopeInherit;
 
         // Grain spawning: at the TRAVERSAL position, while each grain advances at the PITCH ratio. That split is
-        // what makes time and pitch independent here.
-        const auto life = static_cast<int>(sampleRate * .045);
+        // what makes time and pitch independent here. Texture sets the grain length, which is the card's main
+        // timbral control: 10 ms reads as brittle shards, 160 ms as a smooth smear, and the old fixed 45 ms
+        // (Texture around .5) is in between. It was fixed before, so every event on every source carried the
+        // same signature.
+        const auto asked = static_cast<int>(sampleRate * memoryShortGrain
+                                            * std::pow(memoryLongGrain / memoryShortGrain,
+                                                       static_cast<double>(juce::jlimit(0.0f, 1.0f, textureNow))));
+        // A grain may not be longer than the material it is reading. Without this cap a 160 ms grain on a 120 ms
+        // span spends most of its window past the end of its own span -- reading whatever the bank holds next,
+        // or silence. Measured on a 120 ms hit stretched five times: the long-grain render came back 19 dB below
+        // the short-grain one (RMS .0029 against .0259), which is a grain reading nothing, not a texture.
+        const auto reach = static_cast<int>(voice.sourceLength / juce::jmax(.05, std::abs(static_cast<double>(ratio))));
+        const auto life = juce::jlimit(static_cast<int>(sampleRate * .002), juce::jmax(1, asked), juce::jmax(1, reach));
         const auto interval = juce::jmax(1, life / 2);
+
+        // Reversal is an amount: the event reads forward until its turn point and then plays the rest of its
+        // span backwards from the span's end, finishing where the forward part stopped. At 1 the whole event is
+        // backwards; at 0 none of it is. The renderer used to test `reverse > .5`, so a decaying source gave an
+        // early/late level ratio of 8.43 at amounts 0, .25 and .5 and 0.118 at .75 and 1 -- two behaviours
+        // where the recipe was asking for a continuum.
+        const auto total = voice.length * voice.traversal;
+        const auto turn = 1.0f - juce::jlimit(0.0f, 1.0f, voice.reverse);
+        const auto turnAt = static_cast<double>(turn) * total;
+        const auto walked = voice.played * voice.traversal;
+        const auto backwards = u >= turn && voice.reverse > .001f;
+        if (backwards != voice.wasBackwards)
+        {
+            // The turn is a deliberate articulation, not a continuation: the phase reference from before it
+            // would snap new grains onto material the event has already left.
+            voice.hasReference = false;
+            voice.wasBackwards = backwards;
+        }
         if (++voice.sinceSpawn >= interval)
         {
             voice.sinceSpawn = 0;
-            for (auto& grain : voice.grains)
-                if (! grain.running)
-                {
-                    const auto walked = voice.played * voice.traversal;
-                    const auto forward = voice.sourceFrom + walked;
-                    const auto backward = voice.reverseFrom - walked;
-                    grain.cursor = voice.reverse > .5f ? backward : forward;
-                    grain.step = voice.reverse > .5f ? -static_cast<double>(ratio) : static_cast<double>(ratio);
-                    grain.age = 0;
-                    grain.life = life;
-                    grain.running = true;
-                    grain.gain = 1.0f;
-                    break;
-                }
+            for (size_t g = 0; g < voice.grains.size(); ++g)
+            {
+                auto& grain = voice.grains[g];
+                if (grain.running)
+                    continue;
+                const auto plain = backwards ? voice.sourceFrom + total - (walked - turnAt)
+                                             : voice.sourceFrom + walked;
+                // The period to lock to is the source's LOCAL period at the read position, not the event's
+                // single anchor: a source that glides 400 cents across its life is a quarter off its anchor at
+                // the ends, and locking to the wrong period injects the phase error it was meant to remove.
+                // Measured: locking to the anchor cost 6 cents of a transferred 180-cent contour.
+                const auto localHz = body.anchorHz * std::pow(2.0f, own / 1200.0f);
+                grain.cursor = grainStart(voice, plain, localHz, life);
+                grain.step = backwards ? -static_cast<double>(ratio) : static_cast<double>(ratio);
+                grain.age = 0;
+                grain.life = life;
+                grain.running = true;
+                grain.gain = 1.0f;
+                voice.lastGrain = static_cast<int>(g);
+                voice.hasReference = true;
+                break;
+            }
         }
 
         auto sum = std::array<float, 2> { 0.0f, 0.0f };
@@ -1032,8 +1172,13 @@ private:
 
     Playback live {};
 
-    juce::SmoothedValue<float> forget, rearrange, inherit, mix, ready;
+    juce::SmoothedValue<float> forget, rearrange, inherit, mix, ready, texture, tone;
+    // The render-time pair, held as plain values because the renderer is const and the offline harness has to
+    // see exactly what the live path is using.
+    float textureNow = .5f, toneNow = .5f;
     int captureChoice = 2, seedChoice = 1, lockBits = 0;
+    int rangeChoice = 2, intervalChoice = 0;
+    float reverseUse = .35f;
     bool present = false, frozen = false, lockedGeneration = false;
     bool wasGenerate = false, wasFresh = false;
 };

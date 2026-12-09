@@ -84,7 +84,7 @@ struct CartridgeIds
     const char* active;
 };
 
-inline constexpr std::array<CartridgeIds, 29> cartridgeIds {{
+inline constexpr std::array<CartridgeIds, 31> cartridgeIds {{
     { "tape", "tape_active" }, { "tremolo", "tremolo_active" }, { "saturation", "saturation_active" },
     { "resampler", "resampler_active" }, { "chorus", "chorus_active" }, { "delay", "delay_active" },
     { "reverse", "reverse_active" }, { "reverb", "reverb_active" }, { "stretch", "stretch_active" },
@@ -96,7 +96,8 @@ inline constexpr std::array<CartridgeIds, 29> cartridgeIds {{
     { "cell", "cell_active" }, { "riptide", "riptide_active" },
     { "paradox", "paradox_active" }, { "moodring", "moodring_active" },
     { "timedebt", "timedebt_active" }, { "ricochet", "ricochet_active" },
-    { "falsememory", "falsememory_active" }, { "molting", "molting_active" } }};
+    { "falsememory", "falsememory_active" }, { "molting", "molting_active" },
+    { "feral", "feral_active" }, { "alloy", "alloy_active" } }};
 
 inline std::string cartridgeOf(const char* id)
 {
@@ -140,9 +141,9 @@ inline float impulseIndex(const char* name)
 
 // Settings for the cartridges no factory preset uses, so Generate can reach every effect in the rack. They are not
 // listed in the preset menu.
-inline const std::array<Preset, 49>& generatorExtras()
+inline const std::array<Preset, 59>& generatorExtras()
 {
-    static const std::array<Preset, 49> extras {{
+    static const std::array<Preset, 59> extras {{
         { "Stretch Swell", 2, {{ "stretch_active", 1 }, { "stretch_engine", 0 }, { "stretch_length", 2 },
             { "stretch_shape", 3 }, { "stretch_ratio", 3, 1 }, { "stretch_start", 0 }, { "stretch_land", 70, 15 },
             { "stretch_mix", 55, 10 }} },
@@ -333,7 +334,51 @@ inline const std::array<Preset, 49>& generatorExtras()
         { "Molting One-Shot Creature", 4, {{ "molting_active", 1 }, { "molting_mutation", 90, 8 },
             { "molting_stages", 70, 12 }, { "molting_lifetime", 85, 8 }, { "molting_scatter", 85, 8 },
             { "molting_capture", 1 }, { "molting_range", 2 }, { "molting_family", 1 },
-            { "molting_protect", 20, 10 }, { "molting_retrigger", 2 }, { "molting_mix", 100 }} }
+            { "molting_protect", 20, 10 }, { "molting_retrigger", 2 }, { "molting_mix", 100 }} },
+        // FERAL. Obedience decides whether the source is driving the network or the network is ringing on its
+        // own, so each of these picks a different side of that argument.
+        // Strained Wire: obedient and tense -- the source still leads, but every note arrives bent.
+        { "Feral Strained Wire", 2, {{ "feral_active", 1 }, { "feral_obedience", 75, 10 },
+            { "feral_tension", 70, 10 }, { "feral_fracture", 15, 10 }, { "feral_body", 35, 12 },
+            { "feral_root", 5 }, { "feral_family", 1 }, { "feral_mix", 100 }} },
+        // Feral Low: the network left to speak for itself, tuned low and heavy.
+        { "Feral Low", 1, {{ "feral_active", 1 }, { "feral_obedience", 25, 10 },
+            { "feral_tension", 45, 12 }, { "feral_fracture", 35, 12 }, { "feral_body", 80, 10 },
+            { "feral_root", 1 }, { "feral_family", 0 }, { "feral_mix", 100 }} },
+        // Bent Chrome: inharmonic and hollow, with the couplings ready to break under any real push.
+        { "Feral Bent Chrome", 4, {{ "feral_active", 1 }, { "feral_obedience", 55, 12 },
+            { "feral_tension", 60, 12 }, { "feral_fracture", 75, 10 }, { "feral_body", 40, 12 },
+            { "feral_root", 6 }, { "feral_family", 3 }, { "feral_sense", 70, 10 }, { "feral_mix", 100 }} },
+        // Pressure Voice: sensitive enough that the transients do the breaking, so the card answers playing.
+        { "Feral Pressure Voice", 2, {{ "feral_active", 1 }, { "feral_obedience", 65, 10 },
+            { "feral_tension", 35, 12 }, { "feral_fracture", 55, 12 }, { "feral_body", 60, 12 },
+            { "feral_root", 3 }, { "feral_family", 2 }, { "feral_sense", 85, 8 }, { "feral_mix", 100 }} },
+        // Feral Rest: barely driven, tuned high, so the card adds a thin unstable ring over the source.
+        { "Feral Thin Ring", 1, {{ "feral_active", 1 }, { "feral_obedience", 40, 12 },
+            { "feral_tension", 20, 10 }, { "feral_fracture", 10, 8 }, { "feral_body", 25, 10 },
+            { "feral_root", 8 }, { "feral_family", 1 }, { "feral_mix", 85, 10 }} },
+        // ALLOY. Connections picks which regions are allowed to interact, and that choice is most of the
+        // card's character, so these spread across all three graphs.
+        // Black Keys: adjacent pairs only -- the interaction sits close to the notes that made it.
+        { "Alloy Black Keys", 2, {{ "alloy_active", 1 }, { "alloy_reaction", 55, 10 },
+            { "alloy_connections", 0 }, { "alloy_purity", 60, 12 }, { "alloy_weight", 45, 12 },
+            { "alloy_asymmetry", 25, 12 }, { "alloy_mix", 100 }} },
+        // Broken Bell: opposed pairs, hard reaction -- low against high, which is where the metal comes from.
+        { "Alloy Broken Bell", 1, {{ "alloy_active", 1 }, { "alloy_reaction", 85, 8 },
+            { "alloy_connections", 50 }, { "alloy_purity", 80, 10 }, { "alloy_weight", 35, 12 },
+            { "alloy_asymmetry", 55, 12 }, { "alloy_mix", 100 }} },
+        // Throat Circuit: biased hard, so the difference tones come through and the result sits under the note.
+        { "Alloy Throat Circuit", 4, {{ "alloy_active", 1 }, { "alloy_reaction", 70, 10 },
+            { "alloy_connections", 100 }, { "alloy_purity", 70, 12 }, { "alloy_weight", 70, 10 },
+            { "alloy_asymmetry", 95, 6 }, { "alloy_mix", 100 }} },
+        // Chrome Dust: light reaction held mostly behind the original, for a sheen rather than a transformation.
+        { "Alloy Chrome Dust", 2, {{ "alloy_active", 1 }, { "alloy_reaction", 30, 12 },
+            { "alloy_connections", 0 }, { "alloy_purity", 35, 12 }, { "alloy_weight", 25, 10 },
+            { "alloy_asymmetry", 15, 10 }, { "alloy_mix", 100 }} },
+        // Undertone: opposed and biased, weighted down, so what is added is mostly below what played.
+        { "Alloy Undertone", 1, {{ "alloy_active", 1 }, { "alloy_reaction", 60, 12 },
+            { "alloy_connections", 50 }, { "alloy_purity", 90, 8 }, { "alloy_weight", 90, 8 },
+            { "alloy_asymmetry", 80, 10 }, { "alloy_mix", 100 }} }
     }};
     return extras;
 }

@@ -9,11 +9,14 @@ add_executable(FLIPMATIKTimeDebtTest test_timedebt.cpp)
 add_executable(FLIPMATIKRicochetTest test_ricochet.cpp)
 add_executable(FLIPMATIKFalseMemoryTest test_falsememory.cpp)
 add_executable(FLIPMATIKMoltingTest test_molting.cpp)
+add_executable(FLIPMATIKFeralTest test_feral.cpp)
+add_executable(FLIPMATIKAlloyTest test_alloy.cpp)
 
 foreach(test_target IN ITEMS FLIPMATIKTransportTest FLIPMATIKEditorTest FLIPMATIKSpectralTest
                              FLIPMATIKVoicesTest FLIPMATIKPigmentTest
                              FLIPMATIKParadoxTest FLIPMATIKMoodringTest FLIPMATIKTimeDebtTest FLIPMATIKRicochetTest
-                             FLIPMATIKFalseMemoryTest FLIPMATIKMoltingTest)
+                             FLIPMATIKFalseMemoryTest FLIPMATIKMoltingTest FLIPMATIKFeralTest
+                             FLIPMATIKAlloyTest)
     target_compile_features(${test_target} PRIVATE cxx_std_20)
     target_include_directories(${test_target} PRIVATE
         "${PROJECT_SOURCE_DIR}/Source"
@@ -32,6 +35,8 @@ add_test(NAME FLIPMATIK.TimeDebt COMMAND FLIPMATIKTimeDebtTest)
 add_test(NAME FLIPMATIK.Ricochet COMMAND FLIPMATIKRicochetTest)
 add_test(NAME FLIPMATIK.FalseMemory COMMAND FLIPMATIKFalseMemoryTest)
 add_test(NAME FLIPMATIK.Molting COMMAND FLIPMATIKMoltingTest)
+add_test(NAME FLIPMATIK.Feral COMMAND FLIPMATIKFeralTest)
+add_test(NAME FLIPMATIK.Alloy COMMAND FLIPMATIKAlloyTest)
 add_test(NAME FLIPMATIK.Spectral COMMAND FLIPMATIKSpectralTest
     "${PROJECT_SOURCE_DIR}/Resources/Presets/004 BASIC FX/REVERSE/-OCTAVE 1-2.vstpreset")
 add_test(NAME FLIPMATIK.Editor COMMAND FLIPMATIKEditorTest
