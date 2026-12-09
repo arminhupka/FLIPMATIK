@@ -115,6 +115,12 @@ struct FalseMemoryControls
     float reverseUse = .35f; // 0 to 1: how much reversal a generation may use, independent of Inherit
     int pitchRange = 2;      // see rangeNames(): how far an interval may move
     int intervalSet = 0;     // see intervalNames(): which intervals it may use
+    // How much of the phrase's own silence survives. The recipe places every event where its attack belongs
+    // and plays it for as long as it lasted, so the gaps between the source's events are reproduced too -- and
+    // a forgotten event leaves a hole where it was. At 1 that is exactly what happens, which is what the card
+    // did before this control existed. Below 1 each event is held on towards the next attack, so at 0 nothing
+    // in the phrase is empty. Render-time: it changes the generation already playing.
+    float space = 1.0f;      // 0 to 1: 0 leaves no silence, 1 keeps all of it
 };
 
 struct FalseMemoryPicture
@@ -204,8 +210,10 @@ public:
         initialise(mix, sampleRate, juce::jlimit(0.0f, 1.0f, controls.mix), .02);
         initialise(texture, sampleRate, juce::jlimit(0.0f, 1.0f, controls.texture), .05);
         initialise(tone, sampleRate, juce::jlimit(0.0f, 1.0f, controls.tone), .05);
+        initialise(space, sampleRate, juce::jlimit(0.0f, 1.0f, controls.space), .05);
         textureNow = juce::jlimit(0.0f, 1.0f, controls.texture);
         toneNow = juce::jlimit(0.0f, 1.0f, controls.tone);
+        spaceNow = juce::jlimit(0.0f, 1.0f, controls.space);
         initialise(ready, sampleRate, present ? 1.0f : 0.0f, .02);
         setTargets(controls);
     }
@@ -245,6 +253,7 @@ public:
         mix.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.mix));
         texture.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.texture));
         tone.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.tone));
+        space.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.space));
         ready.setTargetValue(present ? 1.0f : 0.0f);
         captureChoice = juce::jlimit(0, captureNames().size() - 1, controls.capture);
         seedChoice = juce::jlimit(1, 64, controls.seed);
@@ -335,6 +344,7 @@ public:
         const auto gate = ready.getNextValue();
         textureNow = texture.getNextValue();
         toneNow = tone.getNextValue();
+        spaceNow = space.getNextValue();
         juce::ignoreUnused(forgetting, rearranging, inheriting);
 
         const auto left = samples[0], right = samples[static_cast<size_t>(channelCount > 1 ? 1 : 0)];
@@ -917,7 +927,7 @@ private:
         if (! recipe.valid || recipe.phrase <= 0)
             return;
 
-        // Start any event whose output position has arrived.
+        // Start any event whose output position has arrived, and decide there and then how long it is to hold.
         for (int i = 0; i < recipe.count; ++i)
         {
             const auto& event = recipe.events[static_cast<size_t>(i)];
@@ -926,9 +936,20 @@ private:
             const auto at = static_cast<double>(event.outputFrom);
             if (state.playhead < at || state.playhead >= at + 1.0)
                 continue;
-            start(event, i, state.voices);
+            // Space interpolates between the remembered length and the whole room up to the next attack. The
+            // attack itself never moves, which is the card's premise: this fills the silence after an event,
+            // it does not re-time the phrase.
+            const auto remembered = static_cast<double>(event.outputLength);
+            const auto filled = juce::jmax(remembered, roomFor(recipe, i));
+            const auto wanted = filled + (remembered - filled) * static_cast<double>(spaceNow);
+            start(event, i, state.voices, wanted);
         }
 
+        // Re-articulate a slot whose fill window is still open but which has stopped sounding. A voice cannot
+        // simply be made longer without limit -- the traversal is clamped at memoryMinRatio, so past about four
+        // times its own span a voice spends the difference reading nothing -- so a long gap is covered by
+        // playing the event again rather than by stretching it into silence. At Space 1 no window is ever
+        // longer than the event itself and this loop does nothing.
         auto voiced = 0;
         for (auto& voice : state.voices)
         {
@@ -975,7 +996,45 @@ private:
         }
     }
 
-    void start(const RememberedEvent& event, int slot, std::array<Voice, memoryVoices>& pool) const
+    // The room an event has before the next attack lands: what Space is given to fill. Measured from this
+    // event's own start, so an event already longer than its room keeps its length and overlaps as it did.
+    double roomFor(const MemoryRecipe& recipe, int slot) const
+    {
+        const auto from = static_cast<double>(recipe.events[static_cast<size_t>(slot)].outputFrom);
+        auto next = static_cast<double>(recipe.phrase);
+        for (int i = 0; i < recipe.count; ++i)
+        {
+            if (i == slot)
+                continue;
+            const auto& other = recipe.events[static_cast<size_t>(i)];
+            if (! other.active)
+                continue;
+            // An event with almost no material of its own does not hold a gap open. The fixture that found
+            // this has a noise tick whose detected body is 13 ms: asked to cover the 380 ms until the next
+            // attack it looped that tick thirty times, which measured 25 dB below everything around it --
+            // audibly still a hole. Space steps over such an event and lets the last event with real material
+            // carry through underneath it. The tick itself still plays, at its own attack, untouched.
+            if (materialOf(other) < sampleRate * .06
+                && static_cast<double>(other.outputLength) < sampleRate * .06)
+                continue;
+            const auto at = static_cast<double>(other.outputFrom);
+            if (at > from && at < next)
+                next = at;
+        }
+        return juce::jmax(0.0, next - from);
+    }
+
+    // How much recorded material an event actually has to play, in samples: the span the renderer will read.
+    double materialOf(const RememberedEvent& event) const
+    {
+        const auto which = juce::jlimit(0, juce::jmax(0, capture.count() - 1), event.bodySource);
+        const auto span = promotedSpan(capture.at(which), event.promoted);
+        return juce::jmax(0.0, static_cast<double>(span.length)
+                                   * static_cast<double>(event.bodyEnd - event.bodyStart));
+    }
+
+    void start(const RememberedEvent& event, int slot, std::array<Voice, memoryVoices>& pool,
+               double wantLength = 0.0) const
     {
         auto* chosen = static_cast<Voice*>(nullptr);
         for (auto& voice : pool)
@@ -1002,7 +1061,16 @@ private:
         *chosen = {};
         chosen->slot = slot;
         chosen->active = true;
-        chosen->length = juce::jmax(1.0, static_cast<double>(event.outputLength));
+        // Spawn the first grain on the voice's first sample. The counter used to start at zero and the spawn
+        // test is `++sinceSpawn >= life / 2`, so every event began with half a grain of nothing: 22 ms at the
+        // default Texture and 80 ms at the top of it. On a card whose premise is that an event keeps its attack
+        // where it was, that is the attack arriving late -- and the longer the Texture, the later.
+        chosen->sinceSpawn = 1 << 24;
+        // The length asked for. It may be far longer than the material -- that is what Space does -- and the
+        // read position wraps inside the span to cover it (see advance). What it may not be is unbounded: a
+        // phrase and a half is the same ceiling the recipe validity check puts on an event.
+        const auto asked = wantLength > 0.0 ? wantLength : static_cast<double>(event.outputLength);
+        chosen->length = juce::jlimit(1.0, static_cast<double>(sampleRate) * 60.0, asked);
         chosen->sourceFrom = from;
         chosen->sourceLength = length;
         // Independent time: the traversal is source samples per output sample, clamped to the declared bounds.
@@ -1105,8 +1173,17 @@ private:
                 auto& grain = voice.grains[g];
                 if (grain.running)
                     continue;
-                const auto plain = backwards ? voice.sourceFrom + total - (walked - turnAt)
-                                             : voice.sourceFrom + walked;
+                // The read position, wrapped inside the voice's own span. A voice asked to last longer than
+                // its material -- which is exactly what Space does when it fills a gap -- reads the span again
+                // rather than running off its end. At Space 1 no voice outlasts its material and the wrap
+                // never fires. The seam is covered the same way every other grain boundary is: the next grain
+                // is phase-aligned to the source's local period by grainStart, so a wrap sounds like a loop
+                // point, not like a click.
+                const auto reading = backwards ? voice.sourceFrom + total - (walked - turnAt)
+                                               : voice.sourceFrom + walked;
+                const auto span = juce::jmax(1.0, voice.sourceLength);
+                const auto offset = reading - voice.sourceFrom;
+                const auto plain = voice.sourceFrom + (offset - std::floor(offset / span) * span);
                 // The period to lock to is the source's LOCAL period at the read position, not the event's
                 // single anchor: a source that glides 400 cents across its life is a quarter off its anchor at
                 // the ends, and locking to the wrong period injects the phase error it was meant to remove.
@@ -1172,10 +1249,10 @@ private:
 
     Playback live {};
 
-    juce::SmoothedValue<float> forget, rearrange, inherit, mix, ready, texture, tone;
+    juce::SmoothedValue<float> forget, rearrange, inherit, mix, ready, texture, tone, space;
     // The render-time pair, held as plain values because the renderer is const and the offline harness has to
     // see exactly what the live path is using.
-    float textureNow = .5f, toneNow = .5f;
+    float textureNow = .5f, toneNow = .5f, spaceNow = 1.0f;
     int captureChoice = 2, seedChoice = 1, lockBits = 0;
     int rangeChoice = 2, intervalChoice = 0;
     float reverseUse = .35f;

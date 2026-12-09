@@ -789,6 +789,68 @@ void obedienceIsNotADryWet()
 // what it actually delays. The reported latency is zero by construction -- the band limits are minimum phase,
 // so the card trades phase rotation for having nothing to compensate -- and that claim is checked here against
 // the card's own report rather than asserted in a comment.
+// FER-18. The question a listener asks: is there any of the dry signal in what this card puts out? Not "does it
+// correlate" -- a card driven by the input must correlate with it -- but "is a scaled copy of the input sitting
+// inside the output". Measured by fitting the gain that best cancels the input against the output and
+// reporting what is left: a card with a dry path at g would null almost completely at that g.
+void thereIsNoDryPath()
+{
+    const auto input = pluck(220.0, .6, .35);
+    const auto shareOf = [&input](const Signal& out)
+    {
+    auto cross = 0.0, energy = 0.0;
+    for (size_t i = 0; i < input.size(); ++i)
+    {
+        cross += static_cast<double>(out[i]) * static_cast<double>(input[i]);
+        energy += static_cast<double>(input[i]) * static_cast<double>(input[i]);
+    }
+    const auto best = energy > 1.0e-12 ? cross / energy : 0.0;
+    auto left = 0.0, whole = 0.0;
+    for (size_t i = 0; i < input.size(); ++i)
+    {
+        const auto residue = static_cast<double>(out[i]) - best * static_cast<double>(input[i]);
+        left += residue * residue;
+        whole += static_cast<double>(out[i]) * static_cast<double>(out[i]);
+    }
+        return std::pair { best, whole > 1.0e-12 ? std::sqrt(left / whole) : 0.0 };
+    };
+    const auto rendered = [&input](float body)
+    {
+        auto controls = baseline();
+        controls.mix = 1.0f;
+        controls.body = body;
+        rack::Feral card;
+        return run(card, input, controls, 256);
+    };
+
+    // Reported at both ends of Body, because that is the control that moves it. A driven resonator below its
+    // own resonance follows its forcing -- x is about F/omega^2 there -- so some of the input genuinely comes
+    // back out as a scaled copy of itself, and the card's output is displacement against velocity. Velocity is
+    // the derivative, so it carries far less of the drive: Body is the handle on how much of the source's own
+    // shape survives in the card's voice. None of this is a bypass path, and the number is what says so -- a
+    // dry blend at gain g nulls almost completely at g.
+    const auto edgy = shareOf(rendered(0.0f));
+    const auto bodied = shareOf(rendered(1.0f));
+    std::cout << "  feral: cancelling the input leaves " << 100.0 * edgy.second << " % of the output with Body "
+              << "down (best gain " << edgy.first << ") and " << 100.0 * bodied.second << " % with Body up ("
+              << bodied.first << ")\n";
+    // There is no dry path in the signal flow: the output is built from the network's own state, never from
+    // the sample that arrived. What is left after cancelling is therefore not a bypass but the forced response
+    // -- a driven resonator follows its forcing, and some of the source's shape genuinely survives in the
+    // card's voice.
+    //
+    // What makes that more than an assertion is the GAIN. A dry blend's best-fit gain is a property of the
+    // blend, so a control that only re-weights the state could not move it. Body moves it from 0.65 to 3.05,
+    // nearly five times, because displacement and velocity follow the drive differently. A bypass path cannot
+    // do that.
+    const auto moved = std::max(edgy.first, bodied.first) / std::max(1.0e-9, std::min(edgy.first, bodied.first));
+    check(moved > 2.0, "The gain that best cancels the input barely moved with Body (" + std::to_string(moved)
+                           + "x), which is what a dry path would do");
+    check(edgy.second > .5 && bodied.second > .5,
+          "More than half of FERAL's output is a scaled copy of its input: " + std::to_string(edgy.second)
+              + " and " + std::to_string(bodied.second));
+}
+
 void theCostIsMeasured()
 {
     check(rack::Feral().latencySamples() == 0, "FERAL reported a latency it does not compensate for");
@@ -866,6 +928,7 @@ int main()
         { "every control is audible", everyControlIsAudible },
         { "the output is usable without the trim", theOutputIsUsableWithoutTheTrim },
         { "obedience is not a dry/wet", obedienceIsNotADryWet },
+        { "there is no dry path", thereIsNoDryPath },
         { "the cost is measured", theCostIsMeasured },
         { "the card's parameters exist", theCardsParametersExist },
     };

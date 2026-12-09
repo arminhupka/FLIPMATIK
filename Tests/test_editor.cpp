@@ -1199,6 +1199,254 @@ void checkEveryKnobPatches()
     }
 }
 
+// The other direction, and the one nothing was checking: every continuous control a CARD registers has a
+// modulation target, so every knob the user can see has a port beside it.
+//
+// checkEveryTargetNamesItsKnob walks the targets and finds their knobs. Nothing walked the knobs and looked for
+// their targets, and forty continuous parameters had quietly grown without one. Fourteen of them were real card
+// controls -- all five of Postcard's, Clutch's Knee, Pigment's Resonance, Sonic Cell's Bass Anchor, Molting's
+// Protect and both trims on FERAL and on ALLOY -- and the only way to find out was to look for the port and not
+// see it.
+//
+// A float parameter on a card is a knob unless it is one of these, which pick a thing rather than set an amount:
+// a cable sweeping between two seeds or two generations would smear through everything in between, and the event
+// count and the voice count are sizes of a structure rather than levels.
+// A patched knob in a card's open panel shows the same depth ring the rack draws on the card's face, and the
+// wheel on the lead's tip sets the depth, as it does on the rack.
+//
+// The panel had the lead and nothing else: no range arc, no live marker, and no way to set the depth, because
+// the rack's rings and its wheel are clipped off the open panel's plate. Patching SHAPE to a card's Wet and
+// drawing a shape moved the sound with nothing on screen to say so. Proved here by painting the editor twice,
+// once with the route at zero depth and once at eighty: the pixels around the knob have to change.
+void checkPanelRings()
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto opened = openEditor(processor);
+    auto& editor = *opened;
+    click(editor, "next_preset");
+    check(presetName(editor) == "Initialize", "Could not reset the rack before the panel ring check");
+    drag(editor, "delay_cartridge", centre(editor, "add_slot"));
+    dispatch();
+    click(editor, "delay_controls");
+    for (int i = 0; i < 30; ++i)
+        dispatch();
+    auto* panel = find(editor, "effects_inspector");
+    check(panel != nullptr, "The Delay controls window did not open");
+    auto* knob = panel != nullptr ? dynamic_cast<juce::Slider*>(find(*panel, "delay_feedback")) : nullptr;
+    check(knob != nullptr, "The Delay controls window has no Feedback knob");
+    if (panel == nullptr || knob == nullptr)
+        return;
+    auto& cables = control<juce::Component>(editor, "patch_cables");
+    const auto spot = editor.getLocalPoint(knob, juce::Point<int>(knob->getWidth() / 2, (knob->getHeight() - 28) / 2));
+    dragWithin(cables, cables.getLocalPoint(&editor, centre(editor, "lfo_1_jack")).toFloat(),
+               cables.getLocalPoint(&editor, spot).toFloat());
+    check(juce::roundToInt(value(processor, "lfo_1_target_1")) == static_cast<int>(rack::delayFeedbackTarget),
+          "A cable dropped on the panel's Feedback knob did not patch it");
+
+    const auto paintEditor = [&editor]
+    {
+        juce::Image shot(juce::Image::ARGB, editor.getWidth(), editor.getHeight(), true);
+        juce::Graphics g(shot);
+        editor.paintEntireComponent(g, true);
+        return shot;
+    };
+    const auto around = juce::Rectangle<int>(spot.x - 40, spot.y - 40, 80, 80)
+                            .getIntersection(editor.getLocalBounds());
+    const auto differences = [&around](const juce::Image& a, const juce::Image& b)
+    {
+        auto count = 0;
+        for (auto y = around.getY(); y < around.getBottom(); ++y)
+            for (auto x = around.getX(); x < around.getRight(); ++x)
+                if (a.getPixelAt(x, y) != b.getPixelAt(x, y))
+                    ++count;
+        return count;
+    };
+    set(processor, "lfo_1_depth_1", 0);
+    for (int i = 0; i < 6; ++i)
+        dispatch();
+    const auto quiet = paintEditor();
+    set(processor, "lfo_1_depth_1", 80);
+    for (int i = 0; i < 6; ++i)
+        dispatch();
+    const auto ringed = paintEditor();
+    const auto moved = differences(quiet, ringed);
+    std::cout << "  editor: the panel's depth ring changes " << moved << " pixels around its knob\n";
+    check(moved > 60, ("A route at 80 % depth drew nothing around its knob in the panel: " + juce::String(moved)
+                       + " pixels changed").toRawUTF8());
+
+    // The wheel on the lead's tip, which is where the rack puts it too.
+    auto& tips = control<juce::Component>(editor, "lead_tips");
+    std::optional<juce::Point<int>> tip;
+    for (auto y = 0; y < tips.getHeight() && !tip; y += 2)
+        for (auto x = 0; x < tips.getWidth() && !tip; x += 2)
+            if (tips.hitTest(x, y))
+                tip = juce::Point<int>(x, y);
+    check(tip.has_value(), "The panel's lead has no tip to set the depth on");
+    if (tip)
+    {
+        const auto before = value(processor, "lfo_1_depth_1");
+        const auto now = juce::Time::getCurrentTime();
+        const auto mouse = juce::Desktop::getInstance().getMainMouseSource();
+        const auto at = tip->toFloat();
+        juce::MouseWheelDetails wheel;
+        wheel.deltaY = -.5f;
+        tips.mouseWheelMove(juce::MouseEvent(mouse, at, juce::ModifierKeys(), 0.f, 0.f, 0.f, 0.f, 0.f,
+                                             &tips, &tips, now, at, now, 1, false), wheel);
+        for (int i = 0; i < 4; ++i)
+            dispatch();
+        const auto after = value(processor, "lfo_1_depth_1");
+        std::cout << "  editor: the wheel on the panel's lead moved its depth from " << before << " to " << after
+                  << "\n";
+        check(after < before - 5.f, ("The wheel on the panel's lead did not set the depth: " + juce::String(before)
+                                     + " to " + juce::String(after)).toRawUTF8());
+    }
+    set(processor, "lfo_1_target_1", 0);
+    set(processor, "lfo_1_depth_1", 0);
+    processor.releaseResources();
+}
+
+// The Dry dot says so when it has nothing to pass.
+//
+// out = aligned * dry * (1 - mix * wet) + wetOnly * wet. With the card's own Mix and its Wet dot both at full
+// the card leaves no dry signal standing, so the Dry dot has nothing to scale and turning it does nothing at
+// all. It is the honest arithmetic -- both dots at full have to give the card back exactly as it was before the
+// dots existed -- but on screen it read as a broken knob, which is what it was reported as. It goes dim instead.
+void checkDryDotSaysWhenItIsIdle()
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto opened = openEditor(processor);
+    auto& editor = *opened;
+    click(editor, "next_preset");
+    check(presetName(editor) == "Initialize", "Could not reset the rack before the dry dot check");
+    drag(editor, "delay_cartridge", centre(editor, "add_slot"));
+    dispatch();
+    auto& dot = control<juce::Slider>(editor, "delay_dry_dot");
+    const auto settle = [&] { for (int i = 0; i < 6; ++i) dispatch(); };
+    set(processor, "delay_mix", 100);
+    set(processor, "delay_wet_dot", 100);
+    settle();
+    const auto idle = dot.getAlpha();
+    set(processor, "delay_mix", 50);
+    settle();
+    const auto working = dot.getAlpha();
+    std::cout << "  editor: the Dry dot sits at " << idle << " with the card's Mix at full and " << working
+              << " with it at half\n";
+    check(idle < .7f, ("The Dry dot stayed lit with nothing to pass: alpha " + juce::String(idle)).toRawUTF8());
+    check(working > .99f, ("The Dry dot stayed dim with dry to pass: alpha " + juce::String(working)).toRawUTF8());
+    // The Wet dot never dims: it always has the card's wet to scale.
+    set(processor, "delay_mix", 100);
+    set(processor, "delay_wet_dot", 0);
+    settle();
+    check(control<juce::Slider>(editor, "delay_wet_dot").getAlpha() > .99f, "The Wet dot dimmed");
+    check(dot.getAlpha() > .99f, "The Dry dot stayed dim with the Wet dot shut");
+    processor.releaseResources();
+}
+
+// The white lead between two cards on the same bus follows them, and the deck knows when it has moved.
+//
+// It used to be drawn straight out of host.patchLinks() inside paint, with no state on the cable layer at all,
+// so nothing ever marked the deck dirty for it: seating a card between two linked ones left the old lead
+// painted across the new gap until a scroll or a moving modulator happened to repaint the deck. It is a rope
+// now, stepped with the others, so it travels with its cards and settles.
+void checkPatchLinkFollowsItsCards()
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto opened = openEditor(processor);
+    auto& editor = *opened;
+    click(editor, "next_preset");
+    check(presetName(editor) == "Initialize", "Could not reset the rack before the patch link check");
+    for (const auto* card : { "tape_cartridge", "delay_cartridge", "reverb_cartridge" })
+    {
+        drag(editor, card, centre(editor, "add_slot"));
+        dispatch();
+    }
+    // Delay taps bus A; Reverb feeds from it. That is the lead.
+    set(processor, "delay_tap", 1);
+    set(processor, "reverb_feed", 1);
+    for (int i = 0; i < 10; ++i)
+        dispatch();
+    auto& cables = control<juce::Component>(editor, "patch_cables");
+    constexpr int step = 0x4d535702;
+    const auto moving = [&cables] { return static_cast<bool>(cables.getProperties()["moving"]); };
+    const auto count = [&cables] { return static_cast<int>(cables.getProperties()["patch_links"]); };
+    const auto mid = [&cables]
+    {
+        return juce::Point<float>(static_cast<float>(double(cables.getProperties()["patch_mid_x"])),
+                                  static_cast<float>(double(cables.getProperties()["patch_mid_y"])));
+    };
+    for (int i = 0; i < 600 && (i == 0 || moving()); ++i)
+        cables.handleCommandMessage(step);
+    check(count() == 1, ("Two cards on one bus did not make a lead: " + juce::String(count())).toRawUTF8());
+    check(!moving(), "The signal lead never settled");
+    const auto before = mid();
+
+    // The card in front of them leaves, so both ends travel. The lead has to follow, without a scroll and
+    // without anything else on the deck being touched.
+    click(editor, "eject_0");
+    auto noticed = false;
+    for (int i = 0; i < 60; ++i)
+    {
+        dispatch();
+        cables.handleCommandMessage(step);
+        noticed = noticed || moving();
+    }
+    check(noticed, "The deck never noticed that the cards under the signal lead had moved");
+    for (int i = 0; i < 600 && moving(); ++i)
+        cables.handleCommandMessage(step);
+    check(count() == 1, ("The lead went missing after the cards moved: " + juce::String(count())).toRawUTF8());
+    const auto after = mid();
+    std::cout << "  editor: the signal lead's middle moved " << after.getDistanceFrom(before)
+              << " px when the card in front of its two cards was ejected\n";
+    check(after.getDistanceFrom(before) > 8.f,
+          ("The signal lead stayed where it was: " + juce::String(after.getDistanceFrom(before))
+           + " px").toRawUTF8());
+    processor.releaseResources();
+}
+
+void checkEveryCardKnobHasATarget()
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    static constexpr std::array<const char*, 9> picks { "_seed", "_generation", "cell_memory",
+                                                        "moodring_voices", "global_generations",
+                                                        "_impulse", "_slot",
+                                                        // The Motion pedal's own depth for a card: it carries
+                                                        // the card's prefix but it belongs to the modulation
+                                                        // system, lives in the Motion panel rather than on the
+                                                        // card's face, and is already a modulation amount.
+                                                        "_drift", "_unstable" };
+    std::vector<juce::String> missing;
+    for (const auto* parameter : owner->getParameters())
+    {
+        const auto* withId = dynamic_cast<const juce::AudioProcessorParameterWithID*>(parameter);
+        if (withId == nullptr || dynamic_cast<const juce::AudioParameterFloat*>(parameter) == nullptr)
+            continue;
+        const auto id = withId->paramID;
+        // Cards only. The global strip, the buses and the transport are not cartridges and their parameters
+        // are not per-copy, which is what a modulation layer is indexed by.
+        const auto onACard = std::any_of(rack::cartridgeIds.begin(), rack::cartridgeIds.end(),
+                                         [&id](const rack::CartridgeIds& card)
+                                         { return id.startsWith(juce::String(card.name) + "_"); });
+        if (! onACard || rack::copyOfId(id) != 0)
+            continue;
+        if (std::any_of(picks.begin(), picks.end(), [&id](const char* tail) { return id.contains(tail); }))
+            continue;
+        const auto found = std::any_of(rack::modulationKnobs.begin(), rack::modulationKnobs.end(),
+                                       [&id](const char* target)
+                                       { return target != nullptr && id == target; });
+        if (! found)
+            missing.push_back(id);
+    }
+    std::cout << "  editor: every card knob has a modulation target (" << missing.size() << " without one)\n";
+    check(missing.empty(), ("These card controls have no modulation target, so no cable can reach them: "
+                            + juce::StringArray(juce::Array<juce::String>(missing.data(),
+                                                                          static_cast<int>(missing.size())))
+                                  .joinIntoString(", "))
+                               .toRawUTF8());
+}
+
 // Every modulation target names the knob it drives, and names it in the host's own target list at the same index.
 //
 // These are two separate tables: the ids the editor drops cables on (rack::modulationKnobs) and the names the
@@ -2422,6 +2670,10 @@ int main(int argc, char** argv)
         checkCablesWhileScrolling(argc, argv);
         checkCablesSway();
         checkEffectNames();
+        checkEveryCardKnobHasATarget();
+        checkPanelRings();
+        checkDryDotSaysWhenItIsIdle();
+        checkPatchLinkFollowsItsCards();
         checkEveryTargetNamesItsKnob();
         checkEveryKnobPatches();
         checkCardDotsTakeCables();

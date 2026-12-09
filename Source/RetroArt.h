@@ -103,6 +103,9 @@ std::array<CardTile, 4> cardLayout(size_t effect);
 Area cardScreen(size_t effect);
 // Cards with a quick selector keep a header strip for it; the others give their whole face to the controls.
 bool cardHasHeader(size_t effect);
+// Which ink this card's captions are printed in, decided from its own panel colour and asserted readable at
+// build time. Never hard-code a card into a list of light panels: ask this.
+juce::Colour panelInk(size_t effect);
 void inspectorPlate(juce::Graphics&, Area, size_t effect);
 void seatedCartridge(juce::Graphics&, Area, size_t effect, float opacity);
 void shelfCartridge(juce::Graphics&, Area, size_t effect, float opacity);

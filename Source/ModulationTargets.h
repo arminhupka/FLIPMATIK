@@ -78,7 +78,16 @@ inline constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "feral_dry_dot", "feral_wet_dot", "alloy_dry_dot", "alloy_wet_dot",
     "feral_obedience", "feral_tension", "feral_fracture", "feral_body", "feral_mix", "feral_sense",
     "alloy_reaction", "alloy_connections", "alloy_purity", "alloy_weight", "alloy_mix",
-    "alloy_asymmetry" };
+    "alloy_asymmetry",
+    "falsememory_space",
+    "convolution_size", "convolution_decay", "convolution_pre_delay", "convolution_low_cut",
+    "convolution_high_cut",
+    "compressor_knee",
+    "pigment_resonance",
+    "cell_bass_freq",
+    "molting_protect",
+    "feral_in_trim", "feral_out_trim",
+    "alloy_in_trim", "alloy_out_trim" };
 
 
 // modulationKnobs is sized by modTargetCount, so a target appended to ModTarget without a name appended here

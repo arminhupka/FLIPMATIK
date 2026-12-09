@@ -42,6 +42,49 @@ constexpr std::array<juce::uint32, 31> faceColours {
     0xff1a2742, 0xff2f7f99,
     0xff6a5a7a, 0xff1d6b5a,
     0xff5a2414, 0xff20405c };
+// Which ink a card's captions are printed in, and the proof that they can be read. A card's panel colour is
+// chosen for the card; the ink is then chosen for the panel, and getting that second choice wrong does not
+// crash anything or fail any test -- it just leaves every caption on the card a shade off its own background.
+// It has happened three times now: Moodring's plum, then TIME DEBT's midnight and RICOCHET's steel, then
+// FERAL's rust and ALLOY's navy. So the choice is made from the panel colour rather than remembered, and the
+// contrast is asserted for every card at BUILD time.
+//
+// Perceived brightness is BT.601 on the gamma-encoded values, which is the cheap integer form and good enough
+// for a yes/no decision about two fixed colours.
+constexpr int brightnessOf(juce::uint32 argb)
+{
+    const auto r = static_cast<int>((argb >> 16) & 0xff);
+    const auto g = static_cast<int>((argb >> 8) & 0xff);
+    const auto b = static_cast<int>(argb & 0xff);
+    return (299 * r + 587 * g + 114 * b) / 1000;
+}
+constexpr juce::uint32 creamArgb = 0xfff6ddb4, inkArgb = 0xff162631;
+// std::abs is not usable in a constant expression before C++23, and this check has to run at build time.
+constexpr int apart(int a, int b) { return a > b ? a - b : b - a; }
+// Which of the two inks each card prints its captions in. It is a design choice and not purely a calculation
+// -- Ember and Chorus are mid-browns that read either way and have always been on the dark ink -- so the
+// choice is written down, and what the build checks is that the choice is READABLE.
+constexpr std::array<bool, faceColours.size()> creamInk {
+    false, true,  false, true,  false, true,  true,  true,  true,
+    true,  true,  true,  true,  false, true,  true,  true,  true,  true,
+    true,  true,  true,  false, false, true,  true,  true,
+    true,  true,
+    true,  true };
+constexpr int inkContrast(size_t card)
+{
+    return apart(brightnessOf(faceColours[card]), brightnessOf(creamInk[card] ? creamArgb : inkArgb));
+}
+constexpr bool everyCardCanBeRead()
+{
+    for (size_t i = 0; i < faceColours.size(); ++i)
+        if (inkContrast(i) < 70)
+            return false;
+    return true;
+}
+static_assert(everyCardCanBeRead(),
+              "A card's captions cannot be read on its own panel. Either flip its entry in creamInk, or pick "
+              "a lighter or darker panel for it in faceColours.");
+
 constexpr std::array<juce::uint32, 31> inspectorColours {
     0xff4c443f, 0xff4d393a, 0xff4a3c31, 0xff384044, 0xff4f3e30, 0xff403742, 0xff3e4238, 0xff2f4044, 0xff2c2a42,
     0xff2a2d31, 0xff233a32, 0xff29284a, 0xff3e2a22, 0xff4a4237, 0xff22343c, 0xff3a2233, 0xff2a2224, 0xff33221a, 0xff1d2a14,
@@ -3770,6 +3813,11 @@ void knobScale(juce::Graphics& g, Point centre, float radius, float start, float
         g.drawLine(juce::Line<float>(polar(centre, radius, a), polar(centre, radius + (major ? 4.5f : 3.f), a)),
                    major ? 1.5f : 1.f);
     }
+}
+
+juce::Colour panelInk(size_t effect)
+{
+    return juce::Colour(creamInk[safeEffect(effect)] ? creamArgb : inkArgb);
 }
 
 bool cardHasHeader(size_t effect)

@@ -483,6 +483,11 @@ void blockSizeAndBlendsAreExact()
     auto drift = 0.0;
     for (size_t i = 0; i < input.size(); ++i)
         drift = std::max(drift, std::abs(static_cast<double>(passed[i] - input[i])));
+    // Mix is the ONLY path back to the input on this card. Purity used to be a second one -- the untouched
+    // original against the interaction -- which meant a third of what the rack measured as this card's wet at
+    // the default setting was the dry signal. Both ends of Purity are now processed: the bands' own saturation
+    // at zero, the pair residuals at one. So the test is the opposite of what it was: Purity at zero must NOT
+    // be the input, and the two ends must be within reach of each other in level, or the knob is a fader.
     controls.mix = 1.0f;
     controls.purity = 0.0f;
     rack::Alloy original;
@@ -490,11 +495,20 @@ void blockSizeAndBlendsAreExact()
     auto pureDrift = 0.0;
     for (size_t i = 0; i < input.size(); ++i)
         pureDrift = std::max(pureDrift, std::abs(static_cast<double>(plain[i] - input[i])));
+    controls.purity = 1.0f;
+    rack::Alloy residualOnly;
+    const auto residual = run(residualOnly, input, controls, 256);
+    const auto selfLevel = rmsOf(plain), residualLevel = rmsOf(residual);
+    const auto ratio = std::max(selfLevel, residualLevel) / std::max(1.0e-9, std::min(selfLevel, residualLevel));
     std::cout << "  alloy: " << worst << " of difference across block sizes of 16, 240 and 1024, " << drift
-              << " from the input at mix zero and " << pureDrift << " at purity zero\n";
+              << " from the input at mix zero; purity zero sits " << pureDrift
+              << " away from the input and the two ends measure " << selfLevel << " and " << residualLevel
+              << " (" << ratio << "x)\n";
     check(worst < 1.0e-6, "Block size changed the output by " + std::to_string(worst));
     check(drift == 0.0, "Mix at zero is not the input");
-    check(pureDrift < 1.0e-6, "Purity at zero is not the input");
+    check(pureDrift > .05, "Purity at zero is a path back to the dry input: " + std::to_string(pureDrift));
+    check(ratio < 2.5, "Purity is mostly a fader: the two ends measure " + std::to_string(selfLevel) + " and "
+                           + std::to_string(residualLevel));
 }
 
 // ALY-12. Everything that should not break it, including automation while it runs.
@@ -662,6 +676,40 @@ void stereoStaysSeparate()
 
 // What the card costs and what it delays, measured rather than claimed. Zero reported latency is the whole
 // reason the crossover and the band limits are minimum phase instead of linear phase, so the report is checked.
+// ALY-14. The question a listener asks: is there any of the dry signal in what this card puts out? Not "does it
+// correlate" -- a card driven by the input must correlate with it -- but "is a scaled copy of the input sitting
+// inside the output". Measured by fitting the gain that best cancels the input against the output and
+// reporting what is left: a card with a dry path at g would null almost completely at that g.
+void thereIsNoDryPath()
+{
+    const auto input = chord(.6);
+    auto controls = baseline();
+    controls.mix = 1.0f;
+    controls.purity = .65f;
+    rack::Alloy card;
+    const auto out = run(card, input, controls, 256);
+
+    auto cross = 0.0, energy = 0.0;
+    for (size_t i = 0; i < input.size(); ++i)
+    {
+        cross += static_cast<double>(out[i]) * static_cast<double>(input[i]);
+        energy += static_cast<double>(input[i]) * static_cast<double>(input[i]);
+    }
+    const auto best = energy > 1.0e-12 ? cross / energy : 0.0;
+    auto left = 0.0, whole = 0.0;
+    for (size_t i = 0; i < input.size(); ++i)
+    {
+        const auto residue = static_cast<double>(out[i]) - best * static_cast<double>(input[i]);
+        left += residue * residue;
+        whole += static_cast<double>(out[i]) * static_cast<double>(out[i]);
+    }
+    const auto share = whole > 1.0e-12 ? std::sqrt(left / whole) : 0.0;
+    std::cout << "  alloy: the input cancels best at a gain of " << best << ", and " << 100.0 * share
+              << " % of the output is still there afterwards\n";
+    check(share > .7, "ALLOY is passing the dry signal through: only " + std::to_string(100.0 * share)
+                          + " % of its output survives cancelling the input");
+}
+
 void theCostIsMeasured()
 {
     check(rack::Alloy().latencySamples() == 0, "ALLOY reported a latency it does not compensate for");
@@ -729,6 +777,7 @@ int main()
         { "it survives everything", itSurvivesEverything },
         { "every control is audible", everyControlIsAudible },
         { "stereo stays separate", stereoStaysSeparate },
+        { "there is no dry path", thereIsNoDryPath },
         { "the cost is measured", theCostIsMeasured },
         { "the card's parameters exist", theCardsParametersExist },
     };

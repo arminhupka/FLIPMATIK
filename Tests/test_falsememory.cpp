@@ -948,7 +948,7 @@ void theCardsParametersExist()
                             "falsememory_fresh", "falsememory_lock", "falsememory_freeze",
                             "falsememory_hold_timing", "falsememory_hold_pitch", "falsememory_hold_body",
                             "falsememory_tap", "falsememory_feed", "falsememory_dry_dot",
-                            "falsememory_wet_dot", "falsememory_texture", "falsememory_tone",
+                            "falsememory_wet_dot", "falsememory_space", "falsememory_texture", "falsememory_tone",
                             "falsememory_reverse", "falsememory_range", "falsememory_interval" })
     {
         auto found = false;
@@ -1166,7 +1166,12 @@ void textureChangesTheCharacter()
     // recording: a 160 ms grain hopping every 80 ms replays the span's attack each time, so the render is a
     // train of distinct gestures, while 10 ms grains hopping every 5 ms overlap into something continuous.
     // Measured 7.53 long against 5.77 short on a 450 ms hit stretched three times.
-    check(crest[1] > crest[0] * 1.2,
+    // The bound was 1.2 when a voice's first grain arrived half a grain late (sinceSpawn started at zero, and
+    // the spawn test is `++sinceSpawn >= life / 2`): the long-grain render got its gestures 80 ms apart AND
+    // its first one 80 ms late, which exaggerated the crest. Spawning the first grain on the voice's first
+    // sample -- an event's attack belongs at its attack -- moved the measurement from 5.77/7.53 to 5.57/6.51.
+    // The mechanism is unchanged; the bound now reflects what it is worth without the late attack helping it.
+    check(crest[1] > crest[0] * 1.12,
           "Texture did not change how far the material is spread in time: crest " + std::to_string(crest[0])
               + " short against " + std::to_string(crest[1]) + " long");
     check(level[0] > level[1] * .4 && level[0] < level[1] * 2.5,
@@ -1226,6 +1231,66 @@ void toneTiltsWithoutChangingTheLevel()
 // FM-26. The pitch family and the range have to be what they say they are. Intervals used to be semitone steps
 // in {-2..2} scaled by Inherit: across 64 seeds at full Inherit the whole card produced five distinct values
 // between -200 and +200 cents, so no generation was ever transposed far enough to read as a different note.
+// FM-26. Space decides how much of the phrase's own silence survives. The card places every event where its
+// attack belongs and plays it for as long as it lasted, so the gaps between the source's events come back too
+// -- and a forgotten event leaves a hole. At the top of the knob that is exactly what happens, which is what
+// the card did before the control existed. At the bottom nothing in the phrase is empty.
+//
+// Measured as the longest run of near-silence in the render, which is the thing being complained about, and
+// not as an RMS: a card can be continuously quiet and still have no holes in it.
+void spaceControlsTheSilence()
+{
+    rack::FalseMemoryControls controls;
+    controls.forget = controls.rearrange = controls.inherit = 0;
+    const auto source = phrase();
+
+    // A hole is a stretch where the LOCAL energy has fallen away, measured against the render's own overall
+    // level. Against the peak instead -- which is what this measured first -- filling the gaps moves the
+    // reference: more voices sounding together raises the peak, the floor rises with it, and the metric
+    // reports more silence for a render that has less. The local window is 10 ms, short enough to see a hole
+    // between two events and long enough not to count the zero crossings of a sine.
+    const auto longestQuiet = [](const Signal& out)
+    {
+        const auto window = static_cast<size_t>(rate * .01);
+        const auto overall = rmsOf(out, 0, out.size());
+        const auto floor = overall * .12;
+        size_t run = 0, worst = 0;
+        for (size_t i = 0; i + window < out.size(); i += window / 4)
+        {
+            if (rmsOf(out, i, window) < floor)
+                worst = std::max(worst, ++run);
+            else
+                run = 0;
+        }
+        return static_cast<double>(worst) * static_cast<double>(window / 4) / rate;
+    };
+
+    std::array<double, 3> quiet {};
+    std::array<double, 3> level {};
+    const std::array<float, 3> amounts { 1.0f, .5f, 0.0f };
+    for (size_t i = 0; i < amounts.size(); ++i)
+    {
+        auto wanted = controls;
+        wanted.space = amounts[i];
+        auto card = learned(source, wanted);
+        const auto out = mono(card->renderOffline(card->identity(), static_cast<int>(rate * 2.0)));
+        quiet[i] = longestQuiet(out);
+        level[i] = rmsOf(out, 0, out.size());
+    }
+    std::cout << "  false memory: the longest silence is " << quiet[0] << " s at full Space, " << quiet[1]
+              << " s at half and " << quiet[2] << " s at zero, with levels " << level[0] << ", " << level[1]
+              << " and " << level[2] << "\n";
+    check(quiet[0] > .05, "The fixture has no silence to fill: " + std::to_string(quiet[0]) + " s");
+    check(quiet[2] < .02, "Space at zero still left " + std::to_string(quiet[2]) + " s of silence");
+    check(quiet[1] < quiet[0] && quiet[1] > quiet[2],
+          "Space is not a continuum: " + std::to_string(quiet[0]) + " / " + std::to_string(quiet[1]) + " / "
+              + std::to_string(quiet[2]));
+    // Filling the gaps necessarily makes the card louder in RMS -- there is more of it sounding -- but it must
+    // not be a gain stage: the peak is what the guard watches and the level may not run away.
+    check(level[2] < level[0] * 4.0,
+          "Space at zero is a gain control: " + std::to_string(level[2]) + " against " + std::to_string(level[0]));
+}
+
 void theIntervalFamiliesAreWhatTheySay()
 {
     rack::FalseMemoryControls controls;
@@ -1314,6 +1379,7 @@ int main()
         reversalIsAnAmount();
         textureChangesTheCharacter();
         toneTiltsWithoutChangingTheLevel();
+        spaceControlsTheSilence();
         theIntervalFamiliesAreWhatTheySay();
         theCardsParametersExist();
     }

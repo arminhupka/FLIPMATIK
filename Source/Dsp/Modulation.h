@@ -109,6 +109,21 @@ enum ModTarget
     feralSenseTarget,
     alloyReactionTarget, alloyConnectionsTarget, alloyPurityTarget, alloyWeightTarget, alloyMixTarget,
     alloyAsymmetryTarget,
+    // FALSE MEMORY's Space, appended after its second audition.
+    falseMemorySpaceTarget,
+    // Fourteen continuous card controls that had no cable. Found by auditing every parameter the rack
+    // registers as a number against the target list: a knob the user can see and turn, with no port beside it,
+    // is a knob the modulation system cannot reach, and there was no check that the two lists agreed. There is
+    // one now, in the editor suite. Seeds, the generation index and the event count stay off the list on
+    // purpose -- they pick a thing rather than set an amount, and a cable would smear between two of them.
+    convolutionSizeTarget, convolutionDecayTarget, convolutionPreDelayTarget, convolutionLowCutTarget,
+    convolutionHighCutTarget,
+    compressorKneeTarget,
+    pigmentResonanceTarget,
+    cellBassFreqTarget,
+    moltingProtectTarget,
+    feralInTrimTarget, feralOutTrimTarget,
+    alloyInTrimTarget, alloyOutTrimTarget,
     modTargetCount
 };
 // A card's two dots, by module index. The pairs sit together at the end of ModTarget in Module order.
@@ -617,6 +632,17 @@ private:
             names.add(juce::String("Feral ") + knob);
         for (const auto* knob : { "Reaction", "Connections", "Purity", "Weight", "Mix", "Asymmetry" })
             names.add(juce::String("Alloy ") + knob);
+        names.add("False Memory Space");
+        for (const auto* knob : { "Size", "Decay", "Pre Delay", "Low Cut", "High Cut" })
+            names.add(juce::String("Postcard ") + knob);
+        names.add("Clutch Knee");
+        names.add("Pigment Resonance");
+        names.add("Sonic Cell Bass Anchor");
+        names.add("Molting Protect");
+        names.add("Feral In Trim");
+        names.add("Feral Out Trim");
+        names.add("Alloy In Trim");
+        names.add("Alloy Out Trim");
         // One name per target, or a cable lands on the wrong knob. The editor's own test walks every target and
         // checks each name against the parameter it is meant to drive; this catches the count on the spot.
         jassert(names.size() == static_cast<int>(modTargetCount));

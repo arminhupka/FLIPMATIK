@@ -118,6 +118,9 @@ public:
         highSplit.designCrossover(splits[2], sampleRate, false);
         highRest.designCrossover(splits[2], sampleRate, true);
         decimation.design(8, 15000.0, sampleRate * static_cast<double>(alloySubsteps));
+        // The self path is the same nonlinearity at the same oversampled rate, so it needs the same band
+        // limit -- on its own state, or the two paths would filter each other's history.
+        selfDecimation.design(8, 15000.0, sampleRate * static_cast<double>(alloySubsteps));
         interactionDc.design(2, 24.0, sampleRate, true);
         interactionLow.design(2, 70.0, sampleRate, true);
         tilt.design(2, 700.0, sampleRate);
@@ -210,7 +213,7 @@ public:
                 envelope += (size - envelope) * (size > envelope ? supportRise : supportFall);
             }
 
-            auto decimated = 0.0;
+            auto decimated = 0.0, decimatedSelf = 0.0;
             for (int s = 0; s < alloySubsteps; ++s)
             {
                 // Linear interpolation across the substeps rather than a held value: a staircase of a 9 kHz
@@ -223,7 +226,9 @@ public:
                     now[b] = previous[c][b] * (1.0 - u) + band[b] * u;
                     shaped[b] = shape(now[b], drive, bias);
                 }
-                auto sum = 0.0;
+                auto sum = 0.0, selves = 0.0;
+                for (size_t b = 0; b < alloyBands; ++b)
+                    selves += shaped[b];
                 const auto all = pairs();
                 for (size_t e = 0; e < alloyEdges; ++e)
                 {
@@ -240,30 +245,41 @@ public:
                         edgeLevel[e] += std::abs(residual) * static_cast<double>(gain);
                 }
                 decimated = decimation.process(sum * normal, c);
+                decimatedSelf = selfDecimation.process(selves * selfNormal(drive), c);
             }
             previous[c] = band;
 
-            auto interaction = interactionDc.process(decimated, c);
-            if (strictLow)
-                interaction = interactionLow.process(interaction, c);
+            auto interaction = decimated;
 
             // Weight is a cut-only tilt, so moving it cannot turn into a gain: one side or the other is
             // attenuated and neither is boosted. A tilt that compensates its own output level is a volume
             // control with a tone control's name.
             const auto brighter = juce::jlimit(0.0f, 1.0f, (balance - .5f) * 2.0f);
             const auto darker = juce::jlimit(0.0f, 1.0f, (.5f - balance) * 2.0f);
-            const auto lowPart = tilt.process(interaction, c);
-            const auto highPart = interaction - lowPart;
-            interaction = lowPart * static_cast<double>(1.0f - .9f * brighter)
-                        + highPart * static_cast<double>(1.0f - .9f * darker);
 
             interactionHeard += (static_cast<float>(std::abs(interaction)) - interactionHeard) * .002f;
-            // Purity is the card's internal composition: the untouched original against the extracted
-            // interaction. The rack's Mix is the bypass blend and stays separate.
-            const auto blended = dry * static_cast<double>(1.0f - pure)
-                               + interaction * static_cast<double>(pure) * interactionGain
-                                     * static_cast<double>(outGain);
-            out[c] = static_cast<float>(blended);
+            // Purity is what the card is made of, and it is NOT a dry/wet. It used to be: the untouched input
+            // against the interaction, which put a second bypass blend on a card that already has the rack's
+            // Mix and both level dots. At the default 65 % a third of what the rack measured as this card's
+            // WET was the dry signal, which is exactly what it sounded like.
+            //
+            // What it blends now are the two things the same nonlinearity produces. At zero, each band's own
+            // saturation summed back together: ordinary multiband drive, the part a conventional distortion
+            // keeps. At one, only the pair residuals: what no band produces alone. Both ends are processed, so
+            // neither is a path back to the input, and the rack's Mix is the only dry blend on the card.
+            const auto made = decimatedSelf * static_cast<double>(1.0f - pure)
+                            + interaction * static_cast<double>(pure) * interactionGain;
+            juce::ignoreUnused(dry);
+            // The DC block, the strict low cut and the Weight tilt sit AFTER the blend, so they apply to
+            // whatever the card is currently made of rather than only to the residual half of it.
+            auto shapedOut = interactionDc.process(made, c);
+            if (strictLow)
+                shapedOut = interactionLow.process(shapedOut, c);
+            const auto lowPart = tilt.process(shapedOut, c);
+            const auto highPart = shapedOut - lowPart;
+            shapedOut = lowPart * static_cast<double>(1.0f - .9f * brighter)
+                      + highPart * static_cast<double>(1.0f - .9f * darker);
+            out[c] = static_cast<float>(shapedOut * static_cast<double>(outGain));
         }
 
         for (size_t e = 0; e < alloyEdges; ++e)
@@ -383,6 +399,7 @@ private:
         highSplit.reset();
         highRest.reset();
         decimation.reset();
+        selfDecimation.reset();
         interactionDc.reset();
         interactionLow.reset();
         tilt.reset();
@@ -404,9 +421,14 @@ private:
     // is less to hear.
     static constexpr double interactionGain = 1.2;
 
+    // The self path's make-up. At low drive the sum of the bands' own curves is about `drive` times the input
+    // (tanh(dx) ~ dx), and at high drive it is four clipped bands summed, so a single constant cannot serve
+    // both ends. This is the declared static form, calibrated by measuring the level at both ends of Purity.
+    static double selfNormal(double drive) { return 1.0 / (0.55 + 2.5 * drive); }
+
     double sampleRate = 48000;
-    Cascade limit, lowSplit, lowRest, midSplit, midRest, highSplit, highRest, decimation, interactionDc,
-        interactionLow, tilt;
+    Cascade limit, lowSplit, lowRest, midSplit, midRest, highSplit, highRest, decimation, selfDecimation,
+        interactionDc, interactionLow, tilt;
     std::array<std::array<double, alloyBands>, 2> previous {};
     std::array<std::array<float, alloyBands>, 2> support {};
     std::array<float, alloyEdges> live {}, heardEdge {};

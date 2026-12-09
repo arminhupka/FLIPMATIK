@@ -165,6 +165,36 @@ constexpr std::array<const char*, 9> sourcePrefixes { "lfo_1_", "lfo_2_", "macro
 constexpr std::array<juce::uint32, 9> sourceColours { 0xffe0473c, 0xfff0b030, 0xff3c98e6, 0xff4fd18b, 0xffb07cf0,
                                                       0xffe6c15a, 0xff8ff5c4, 0xffff6fae, 0xff5ad0e6 };
 
+// The envelope follower and the two SHAPEs only ever go up (0..1); the other sources swing from -1 to 1.
+inline bool sourceIsUnipolar(size_t source) { return source == 3 || source == 7 || source == 8; }
+
+// What a source is putting out right now, for the live marker on a patched knob's ring. SHAPE 2 used to fall
+// into the same branch as SHAPE, so every ring patched from SHAPE 2 followed SHAPE 1's marker instead of its own.
+inline float sourceNow(const ModulationActivity& shown, size_t source)
+{
+    switch (source)
+    {
+        case 0: return shown.lfo1;
+        case 1: return shown.lfo2;
+        case 2: return shown.macro;
+        case 3: return shown.envelope;
+        case 4: return shown.sequence;
+        case 5: return shown.x;
+        case 6: return shown.y;
+        case 7: return shown.shape;
+        default: return shown.shape2;
+    }
+}
+
+// The swing a route of this depth and polarity gives a knob, as a share of the knob's travel: the two ends of
+// the ring drawn round it. Bipolar reaches both ways from the knob's setting, Positive and Negative one way.
+inline std::pair<float, float> routeSwing(float depthPercent, int polarity)
+{
+    const auto unit = depthPercent * .005f;
+    const auto first = unit * polarised(-1.f, polarity, false), second = unit * polarised(1.f, polarity, false);
+    return { juce::jmin(first, second), juce::jmax(first, second) };
+}
+
 // A patch socket set into a panel: a chrome nut round a dark hole, larger than a knob's input.
 void paintPanelSocket(juce::Graphics& g, juce::Point<float> centre, float size, float opacity, bool hot)
 {
@@ -978,44 +1008,11 @@ public:
         retro::inspectorSwitch(g, inspectorSwitchBounds(area), on, opacity);
     }
 
-    static juce::Colour panelText(size_t effect)
-    {
-        switch (effect)
-        {
-            case 1: // Tremolo
-            case 3: // Resampler
-            case 5: // Delay
-            case 6: // Reverse
-            case 7: // Reverb
-            case 8: // Stretch
-            case 9: // VHS
-            case 10: // Grain
-            case 11: // Spectral
-            case 12: // Convolution
-            case 14: // Vocoder
-            case 15: // Pitch
-            case 16: // Destructor
-            case 17: // Tonewheel
-            case 18: // Slurry
-            case 19: // Clutch
-            case 20: // Pigment
-            case 21: // Sonic Cell
-            // Moodring's body is a saturated plum, dark enough that the dark ink below it left every caption on
-            // the panel -- Flip, Grip, Body, Sift, Voices, both dots -- barely a shade off its own background.
-            // Riptide's sea foam and Paradox's acid are both pale, so those two keep the dark ink.
-            case 24: // Moodring
-            // TIME DEBT's midnight blue and RICOCHET's steel cyan are both dark enough to swallow the dark ink,
-            // the same reason Moodring is on this list.
-            case 25: // TIME DEBT
-            case 26: // RICOCHET
-            // FALSE MEMORY's dusty violet and MOLTING's chitin green, for the same reason.
-            case 27: // FALSE MEMORY
-            case 28: // MOLTING
-                return cream;
-            default:
-                return metalInk;
-        }
-    }
+    // The ink this card's captions are printed in. The choice and the proof that it can be read both live in
+    // RetroArt beside the panel colours themselves, where a new card cannot be given an unreadable pairing
+    // without failing the build. This used to be a hand-kept list of light panels here, and it was missed
+    // three times: Moodring, then TIME DEBT and RICOCHET, then FERAL and ALLOY.
+    static juce::Colour panelText(size_t effect) { return retro::panelInk(effect); }
 
     void drawAdd(juce::Graphics& g, Area area, float opacity) const { retro::addFrame(g, area, opacity); }
     void drawPreset(juce::Graphics& g, Area area) const { retro::presetHousing(g, area); }
@@ -4108,6 +4105,23 @@ public:
         setTooltip(juce::String(isWet ? "Wet" : "Dry") + " level of this card. Drop a modulator on it.");
     }
 
+    // The Dry dot is a level on the dry this card's own Mix leaves standing, which is what keeps both dots at
+    // full identical to the card before the dots existed. With Mix and Wet both at full the card leaves no dry
+    // at all, so the dot has nothing to scale and turning it does nothing -- which reads as a dead knob unless
+    // the knob says so. It goes dim and its tooltip explains where the dry went.
+    void follow(float cardMix, float wetLevel)
+    {
+        const auto spare = 1.f - cardMix * wetLevel;
+        const auto idle = !wet && spare < .001f;
+        if (std::exchange(sleeping, idle) == idle)
+            return;
+        setAlpha(idle ? .4f : 1.f);
+        setTooltip(idle ? "Dry level: nothing to pass. This card's Mix is at full, so it leaves no dry signal. "
+                          "Lower the card's Mix, or this card's Wet level, to hear it."
+                        : juce::String(wet ? "Wet" : "Dry") + " level of this card. Drop a modulator on it.");
+        repaint();
+    }
+
     // Only the ring takes the mouse. The socket beside it belongs to the cable layer: a drag there is a plug
     // being pulled out, not the level being turned.
     bool hitTest(int x, int y) override
@@ -4116,6 +4130,8 @@ public:
     }
 
     juce::Rectangle<float> ring() const { return knobArea(*this, getLocalBounds()); }
+
+    bool asleep() const { return sleeping; }
 
     void paint(juce::Graphics& g) override
     {
@@ -4154,6 +4170,7 @@ public:
 private:
     bool wet;
     juce::Colour colour;
+    bool sleeping = false;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> link;
 };
 
@@ -4237,7 +4254,10 @@ class CartridgeDrawer final : public juce::Component
 public:
     CartridgeDrawer(const CartridgeImages& images, juce::AudioProcessorValueTreeState& state, int instance)
         : art(images), type(static_cast<size_t>(instance) % modules.size()),
-          active(state.getRawParameterValue(effectPrefix(instance) + "active"))
+          active(state.getRawParameterValue(effectPrefix(instance) + "active")),
+          // Not every card has a Mix of its own; one that has none passes all of its wet, which is the same as
+          // a Mix at full for the purpose of knowing whether the Dry dot has anything left to scale.
+          cardMix(state.getRawParameterValue(effectPrefix(instance) + "mix"))
     {
         const auto prefix = effectPrefix(instance);
         // The cartridge label already names the effect, so the panel carries no title. Its power lamp and the
@@ -4480,6 +4500,12 @@ public:
     {
         const auto engaged = active->load(std::memory_order_relaxed) >= .5f;
         power.setToggleState(engaged, juce::dontSendNotification);
+        if (dryDot && wetDot)
+        {
+            const auto reading = [](const std::atomic<float>* value, float absent)
+            { return value != nullptr ? value->load(std::memory_order_relaxed) * .01f : absent; };
+            dryDot->follow(reading(cardMix, 1.f), static_cast<float>(wetDot->getValue()) * .01f);
+        }
         if (note != nullptr)
             division.setButtonText(sync->get() ? divisionName(note->getIndex(), timing->getIndex()) : "Free");
         if (stretchSource)
@@ -4702,6 +4728,7 @@ public:
     std::unique_ptr<PatchKey> patchKey;
     // The card's two levels. Public, like the patch key, because the slot mounts them on its dock bar.
     std::unique_ptr<LevelDot> dryDot, wetDot;
+    const std::atomic<float>* cardMix = nullptr;
 
     // Power-on sequence, played once the drawer has dropped into place: the lamp stutters before it holds,
     // the controls rise in one after another and every knob sweeps to its end stop before settling.
@@ -6006,6 +6033,9 @@ private:
 class CartridgeInspector final : public juce::Component
 {
 public:
+    // A live route that reaches a knob in this window: which source and route slot it is, to pull it out again.
+    struct Lead { juce::Slider* knob; juce::Colour colour; size_t source; int slot; };
+
     CartridgeInspector(juce::AudioProcessor& processor, juce::AudioProcessorValueTreeState& state,
                        juce::String title, juce::String prefix, bool global, const CartridgeImages& artwork,
                        int delay, int stretch = -1, int pigment = -1)
@@ -6158,8 +6188,10 @@ public:
         const auto window = view.getBounds().toFloat();
         std::map<juce::Slider*, int> seen;
         const auto now = juce::Time::getMillisecondCounterHiRes();
-        for (const auto& [slider, colour] : routedKnobs())
+        for (const auto& patch : leads())
         {
+            auto* const slider = patch.knob;
+            const auto colour = patch.colour;
             // A lead patched while the window is open waits for the rack's cable to settle, then runs out of IN.
             const auto birth = leadBirth.find({ slider, colour.getARGB() });
             // One the window has not taken in yet (patched since the last refresh) waits for it.
@@ -6205,9 +6237,96 @@ public:
                 g.setColour(juce::Colours::white.withAlpha(.5f));
                 g.fillEllipse(juce::Rectangle<float>(2.f, 2.f).withCentre(tip.translated(-1.f, -1.f)));
             }
+            if (shown && reach >= 1.f)
+                paintRing(g, patch, getLocalArea(tile, knob));
         }
         if (fading)
             g.endTransparencyLayer();
+    }
+
+    // The modulation range around a patched knob, drawn the same way the rack draws it on the card's face: an
+    // arc in the source's colour from the knob's setting to where the route can push it, with a marker on it
+    // where the source is pushing it right now.
+    //
+    // This window had the lead but not the ring. A knob here showed a cable running to it and nothing else --
+    // no range, no movement, and no way to set the depth, because the rack's own rings and its scroll wheel are
+    // clipped off the open panel's plate (see PatchCables::paint). Patching SHAPE to a card's Wet and drawing a
+    // shape moved the sound with nothing on screen to say so.
+    void paintRing(juce::Graphics& g, const Lead& lead, juce::Rectangle<float> area) const
+    {
+        const auto depth = routeDepth(lead);
+        if (std::abs(depth) < .05f)
+            return;
+        const auto rotary = lead.knob->getRotaryParameters();
+        const auto start = rotary.startAngleRadians, end = rotary.endAngleRadians;
+        const auto set = start + (end - start)
+                       * static_cast<float>(lead.knob->valueToProportionOfLength(lead.knob->getValue()));
+        const auto swing = routeSwing(depth, routePolarity(lead));
+        const auto radius = area.getWidth() * .47f - 1.8f;
+        const auto centre = area.getCentre();
+        juce::Path arc;
+        arc.addCentredArc(centre.x, centre.y, radius, radius, 0,
+                          juce::jlimit(start, end, set + swing.first * (end - start)),
+                          juce::jlimit(start, end, set + swing.second * (end - start)), true);
+        g.setColour(juce::Colours::black.withAlpha(.6f));
+        g.strokePath(arc, juce::PathStrokeType(4.f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour(lead.colour.withAlpha(.95f));
+        g.strokePath(arc, juce::PathStrokeType(2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        const auto at = juce::jlimit(start, end, set + (end - start) * liveOffset(lead));
+        const juce::Point<float> marker(centre.x + radius * std::sin(at), centre.y - radius * std::cos(at));
+        g.setColour(juce::Colours::black.withAlpha(.85f));
+        g.fillEllipse(juce::Rectangle<float>(7.f, 7.f).withCentre(marker));
+        g.setColour(juce::Colours::white);
+        g.fillEllipse(juce::Rectangle<float>(4.6f, 4.6f).withCentre(marker));
+        g.setColour(lead.colour);
+        g.fillEllipse(juce::Rectangle<float>(2.6f, 2.6f).withCentre(marker));
+        // The depth in figures while the pointer is on the lead's tip, which is also where the wheel sets it.
+        if (hovered && hovered->knob == lead.knob && hovered->source == lead.source && hovered->slot == lead.slot)
+        {
+            const auto text = (depth > 0 ? "+" : "") + juce::String(juce::roundToInt(depth)) + "%";
+            const auto typeface = readoutFont(10.5f);
+            const auto width = juce::GlyphArrangement::getStringWidth(typeface, text) + 10.f;
+            const juce::Rectangle<float> tag(centre.x + radius + 6.f, centre.y - radius - 14.f, width, 16.f);
+            g.setColour(juce::Colour(0xf00b0d10));
+            g.fillRoundedRectangle(tag, 4);
+            g.setColour(lead.colour.withAlpha(.9f));
+            g.setFont(typeface);
+            g.drawText(text, tag, juce::Justification::centred);
+        }
+    }
+
+    float routeDepth(const Lead& lead) const
+    {
+        const auto* depth = routes.getRawParameterValue(juce::String(sourcePrefixes[lead.source]) + "depth_"
+                                                        + juce::String(lead.slot));
+        return depth != nullptr ? depth->load(std::memory_order_relaxed) : 0.f;
+    }
+
+    int routePolarity(const Lead& lead) const
+    {
+        const auto* polarity = routes.getRawParameterValue(juce::String(sourcePrefixes[lead.source]) + "polarity_"
+                                                            + juce::String(lead.slot));
+        return polarity != nullptr ? juce::roundToInt(polarity->load(std::memory_order_relaxed)) : 0;
+    }
+
+    // How far this route is pushing its knob right now, as a share of the knob's travel.
+    float liveOffset(const Lead& lead) const
+    {
+        return routeDepth(lead) * .005f
+             * polarised(sourceNow(live, lead.source), routePolarity(lead), sourceIsUnipolar(lead.source));
+    }
+
+    // Turns the wheel on a lead's tip into depth, as it does on the rack's own rings.
+    void nudgeDepth(const Lead& lead, float by)
+    {
+        if (auto* parameter = routes.getParameter(juce::String(sourcePrefixes[lead.source]) + "depth_"
+                                                   + juce::String(lead.slot)))
+        {
+            const auto wanted = juce::jlimit(-100.f, 100.f, routeDepth(lead) + by);
+            parameter->beginChangeGesture();
+            parameter->setValueNotifyingHost(parameter->convertTo0to1(wanted));
+            parameter->endChangeGesture();
+        }
     }
 
     // Where the header's input socket sits, left of the nameplate.
@@ -6363,9 +6482,17 @@ public:
         // Pigment's picture stands in a column of its own (see below), so its controls get a fixed five across
         // the room that leaves -- fourteen tiles in three rows, which is what lets the panel open without a
         // scrollbar. Left to the general rule it would have asked for six narrow columns beside the picture.
-        const auto columns = !arranged.empty() ? customColumns
-                           : pigmentInstance >= 0 ? 5
-                           : count > 18 ? juce::jlimit(6, 8, (count + 2) / 3) : juce::jlimit(3, 6, (count + 1) / 2);
+        auto columns = !arranged.empty() ? customColumns
+                     : pigmentInstance >= 0 ? 5
+                     : count > 18 ? juce::jlimit(6, 8, (count + 2) / 3) : juce::jlimit(3, 6, (count + 1) / 2);
+        // No row of one. A panel whose tile count is one past a full row leaves its last control stranded on a
+        // line of its own, and since a card's last two tiles are its Dry and Wet levels, that is exactly where
+        // it lands: FERAL's thirteen tiles came out six, six and then Wet by itself under Dry. One column
+        // narrower is enough to fix every such case (thirteen becomes five, five and three), and a count that
+        // is one past a full row at one width cannot be one past a full row at the next width down unless the
+        // row is two wide, which the floor of three prevents. Cards with a layout of their own keep it.
+        if (arranged.empty() && pigmentInstance < 0 && count > columns && count % columns == 1 && columns > 3)
+            --columns;
         const auto rows = (count + columns - 1) / columns;
         // Three rows (Tonewheel) sit a little closer so the panel still fits without scrolling.
         const auto dense = arranged.size() > 10;
@@ -6493,8 +6620,36 @@ public:
         photograph->onDna = std::move(dropped);
     }
 
+    void setHovered(std::optional<Lead> lead)
+    {
+        const auto same = (!hovered && !lead)
+                       || (hovered && lead && hovered->knob == lead->knob && hovered->slot == lead->slot
+                           && hovered->source == lead->source);
+        if (same)
+            return;
+        hovered = lead;
+        repaint();
+    }
+
     void refresh(EditorModel& model)
     {
+        live = model.modulationActivity();
+        // Only the rings whose marker actually moved are redrawn: a panel full of tiles repainted every frame
+        // for a marker that has not moved is the kind of cost that shows up as a sluggish editor.
+        {
+            std::map<std::pair<juce::Slider*, int>, float> moved;
+            for (const auto& lead : leads())
+            {
+                const std::pair key { lead.knob, lead.slot };
+                const auto at = liveOffset(lead);
+                moved[key] = at;
+                const auto was = markers.find(key);
+                if (was == markers.end() || std::abs(was->second - at) > .002f)
+                    if (const auto* tile = lead.knob->getParentComponent())
+                        repaint(getLocalArea(tile, tile->getLocalBounds().toFloat()).getSmallestIntegerContainer());
+            }
+            markers = std::move(moved);
+        }
         // Leads present when the window opens are simply there; one that appears while it is open is timed in.
         {
             std::map<std::pair<juce::Slider*, juce::uint32>, double> next;
@@ -6542,9 +6697,6 @@ public:
 
 private:
     enum class Phase { idle, opening, closing };
-
-    // A live route that reaches a knob in this window: which source and route slot it is, to pull it out again.
-    struct Lead { juce::Slider* knob; juce::Colour colour; size_t source; int slot; };
 
     std::vector<std::pair<juce::Slider*, juce::Colour>> routedKnobs() const
     {
@@ -6624,7 +6776,18 @@ private:
 
         void mouseMove(const juce::MouseEvent& event) override
         {
-            setMouseCursor(tipAt(event.position) ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+            const auto lead = tipAt(event.position);
+            setMouseCursor(lead ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+            inspector.setHovered(lead);
+        }
+
+        void mouseExit(const juce::MouseEvent&) override { inspector.setHovered(std::nullopt); }
+
+        // The wheel on a tip sets that route's depth, which is how the two ends of the knob's ring are moved.
+        void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& wheel) override
+        {
+            if (const auto lead = tipAt(event.position))
+                inspector.nudgeDepth(*lead, wheel.deltaY * 40.f);
         }
 
         void mouseDoubleClick(const juce::MouseEvent& event) override
@@ -6753,6 +6916,11 @@ private:
     // When each lead in the window started to run out (0 for leads that are simply there).
     std::map<std::pair<juce::Slider*, juce::uint32>, double> leadBirth;
     bool knownLeads = false;
+    // What the sources are doing now, for the live markers on the rings, and the lead whose tip the pointer is on.
+    ModulationActivity live;
+    std::optional<Lead> hovered;
+    // Where each live marker sat when it was last drawn, so a ring is redrawn only when its own marker moves.
+    std::map<std::pair<juce::Slider*, int>, float> markers;
     static constexpr double leadDelay = .45, leadRun = .3;
     const size_t type;
     const int delayInstance, stretchInstance, pigmentInstance;
@@ -9919,15 +10087,19 @@ public:
 
     // A signal patch: a heavier lead than a modulation rope, sagging between the two dock bars, with a plug at
     // each end. It is drawn rather than dragged, because the routing is set in the patch bay.
-    void paintPatchLink(juce::Graphics& g, const PatchLink& link) const
+    void paintPatchLink(juce::Graphics& g, const PatchLink& link, const cord::Rope& rope) const
     {
         const auto colour = patchBusColour(link.bus);
-        const auto from = link.from, to = link.to;
-        const auto sag = juce::jmax(26.f, std::abs(to.x - from.x) * .22f);
-        const auto c1 = from.translated(0, sag), c2 = to.translated(0, sag);
-        juce::Path lead;
-        lead.startNewSubPath(from);
-        lead.cubicTo(c1, c2, to);
+        const auto from = rope.ready ? rope.now.front() : link.from;
+        const auto to = rope.ready ? rope.now.back() : link.to;
+        const auto lead = rope.ready ? ropePath(rope) : [&]
+        {
+            const auto sag = juce::jmax(26.f, std::abs(to.x - from.x) * .22f);
+            juce::Path drawn;
+            drawn.startNewSubPath(from);
+            drawn.cubicTo(from.translated(0, sag), to.translated(0, sag), to);
+            return drawn;
+        }();
         g.setColour(juce::Colours::black.withAlpha(.55f));
         g.strokePath(lead, juce::PathStrokeType(5.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         g.setColour(colour.withAlpha(.9f));
@@ -9963,9 +10135,8 @@ public:
             for (const auto& cable : cables)
                 paintCable(g, cable);
             // Signal patches go over the modulation ropes: they carry audio, so they read as the heavier lead.
-            if (host.patchLinks)
-                for (const auto& link : host.patchLinks())
-                    paintPatchLink(g, link);
+            for (size_t i = 0; i < links.size() && i < patchRopes.size(); ++i)
+                paintPatchLink(g, links[i], patchRopes[i]);
         }
         // While a cable is carried, every free input it can reach glows in its colour, the controls window's
         // included; the one under the hand most.
@@ -10069,23 +10240,9 @@ private:
         wake();
     }
 
-    // The envelope follower and SHAPE only ever go up (0..1); the other sources swing from -1 to 1.
-    static bool isUnipolar(size_t source) { return source == 3 || source == 7 || source == 8; }
+    static bool isUnipolar(size_t source) { return sourceIsUnipolar(source); }
 
-    float sourceValue(size_t source) const
-    {
-        switch (source)
-        {
-            case 0: return shown.lfo1;
-            case 1: return shown.lfo2;
-            case 2: return shown.macro;
-            case 3: return shown.envelope;
-            case 4: return shown.sequence;
-            case 5: return shown.x;
-            case 6: return shown.y;
-            default: return shown.shape;
-        }
-    }
+    float sourceValue(size_t source) const { return sourceNow(shown, source); }
 
     // How far a route moves its knob right now, as a share of the knob's range (the audio side's own arithmetic).
     float liveOffset(const Cable& cable) const
@@ -10307,6 +10464,31 @@ private:
                            floor, simulate) || changed;
         changed = changed || next.size() != cables.size();
         cables = std::move(next);
+
+        // The signal patches are ropes too. They used to be drawn straight from host.patchLinks() inside paint,
+        // with no state here at all, so nothing ever asked this layer to repaint them: seating a card between
+        // two linked ones left the old lead painted across the new gap until something else -- a scroll, a
+        // modulator moving -- happened to repaint the deck. Stepped here they follow their cards as they slide
+        // into place, sag, sway with the window and settle, like every other cable on the deck.
+        auto nextLinks = host.patchLinks ? host.patchLinks() : std::vector<PatchLink> {};
+        if (nextLinks.size() != links.size())
+        {
+            patchRopes.resize(nextLinks.size());
+            for (auto& rope : patchRopes)
+                if (!rope.ready)
+                    rope.reset();
+            changed = true;
+        }
+        for (size_t i = 0; i < nextLinks.size(); ++i)
+        {
+            // A lead that now joins a different pair of cards starts again rather than whipping across the deck.
+            if (i < links.size() && (links[i].bus != nextLinks[i].bus
+                                     || links[i].from.getDistanceFrom(nextLinks[i].from) > 220.f
+                                     || links[i].to.getDistanceFrom(nextLinks[i].to) > 220.f))
+                patchRopes[i].reset();
+            changed = step(patchRopes[i], nextLinks[i].from, nextLinks[i].to, std::nullopt, floor, simulate) || changed;
+        }
+        links = std::move(nextLinks);
         return changed;
     }
 
@@ -10407,9 +10589,8 @@ private:
         const auto start = rotary.startAngleRadians, end = rotary.endAngleRadians;
         const auto from = start + (end - start) * proportion;
         // Both ends of the swing follow the route's polarity: bipolar goes both ways, positive and negative one way.
-        const auto unit = cable.amount * .005f * (end - start);
-        const auto first = unit * polarised(-1.f, cable.polarity, false), second = unit * polarised(1.f, cable.polarity, false);
-        const auto a0 = from + juce::jmin(first, second), a1 = from + juce::jmax(first, second);
+        const auto swing = routeSwing(cable.amount, cable.polarity);
+        const auto a0 = from + swing.first * (end - start), a1 = from + swing.second * (end - start);
         // Drawn on the knob itself, just inside its rim, so it never reaches the card's lettering or scales.
         const auto radius = cable.knobBounds.getWidth() * .47f - 1.8f;
         const auto centre = cable.knobBounds.getCentre();
@@ -10619,10 +10800,10 @@ private:
         // The faster the window goes, the more the air drags the cable: it gets a kick against the motion, strongest
         // mid-span, and a little extra length to swing with, both growing with the speed.
         const auto speed = juce::jmin(1.f, delta.getDistanceFromOrigin() / 40.f);
-        for (auto& rope : ropes)
+        const auto stir = [&](cord::Rope& rope)
         {
             if (!rope.ready)
-                continue;
+                return;
             for (size_t i = 1; i + 1 < rope.now.size(); ++i)
             {
                 const auto t = static_cast<float>(i) / static_cast<float>(rope.now.size() - 1);
@@ -10632,7 +10813,11 @@ private:
             }
             rope.stir = juce::jmin(1.f, rope.stir + speed);
             rope.asleep = false;
-        }
+        };
+        for (auto& rope : ropes)
+            stir(rope);
+        for (auto& rope : patchRopes)
+            stir(rope);
         wasMoving = true;
     }
 
@@ -10649,6 +10834,14 @@ public:
         else if (command == stepCommand)
         {
             props.set("moving", update(true));
+            // The signal patches, for the test that they follow their cards: how many there are and where the
+            // first one's middle hangs.
+            props.set("patch_links", static_cast<int>(links.size()));
+            if (!patchRopes.empty() && patchRopes.front().ready)
+            {
+                props.set("patch_mid_x", patchRopes.front().now[cord::Rope::points / 2].x);
+                props.set("patch_mid_y", patchRopes.front().now[cord::Rope::points / 2].y);
+            }
             for (size_t i = 0; i < ropes.size(); ++i)
                 if (ropes[i].ready)
                 {
@@ -10663,6 +10856,9 @@ private:
     juce::AudioProcessorValueTreeState& state;
     Host host;
     std::vector<Cable> cables;
+    // The signal patches between cards, and a rope for each: kept here so the deck knows when one has moved.
+    std::vector<PatchLink> links;
+    std::vector<cord::Rope> patchRopes;
     ModulationActivity shown;
     std::array<float, sourceCount * routesPerSource> drawnLive {};
     std::array<Rope, sourceCount * routesPerSource> ropes;
@@ -11953,9 +12149,16 @@ private:
         juce::PopupMenu menu, tags;
         menu.addItem(1, "Global controls");
         menu.addItem(6, "Patch bay");
-        menu.addItem(2, "LFO 1");
-        menu.addItem(3, "LFO 2");
-        menu.addItem(4, "Macro");
+        // All nine modulators under one item, which opens on hover. Three of them -- LFO 1, LFO 2 and MACRO --
+        // used to sit in this menu as items of their own while the drawer had pages for the other six that
+        // nothing in the menu could reach; the tick follows whichever page is open.
+        {
+            juce::PopupMenu mods;
+            const auto openPage = modWindow.isOpen() ? modWindow.drawer.page() : -1;
+            for (int page = 0; page < ModDrawer::pages; ++page)
+                mods.addItem(400 + page, ModDrawer::names[static_cast<size_t>(page)], true, page == openPage);
+            menu.addSubMenu("Mods", mods, true, nullptr, openPage >= 0);
+        }
         for (size_t i = 0; i < tagNames.size(); ++i)
             tags.addItem(100 + static_cast<int>(i), tagNames[i], true, tag == static_cast<int>(i));
         menu.addSeparator();
@@ -11990,16 +12193,15 @@ private:
                 {
                     case 1: safe->inspect("Global controls", {}, true); break;
                     case 6: safe->showPatchBay(); break;
-                    case 2: safe->toggleDrawer(0); break;
-                    case 3: safe->toggleDrawer(1); break;
-                    case 4: safe->toggleDrawer(2); break;
                     case 5: safe->model.clearCartridges(); safe->refresh(); break;
                     case 10: safe->stepHistory(-1); break;
                     case 11: safe->stepHistory(1); break;
                     default:
-                        if (id >= 200 && id < 300)
+                        if (id >= 400 && id < 400 + ModDrawer::pages)
+                            safe->toggleDrawer(id - 400);
+                        else if (id >= 200 && id < 300)
                             safe->strength = id - 200;
-                        else if (id >= 300)
+                        else if (id >= 300 && id < 400)
                         {
                             if (safe->onScale)
                                 safe->onScale(static_cast<float>(id - 300) / 100.f);

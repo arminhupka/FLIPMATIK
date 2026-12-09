@@ -166,6 +166,8 @@ enum Parameter
     alloyActive, alloyReaction, alloyConnections, alloyPurity, alloyWeight, alloyMix,
     alloyAsymmetry, alloyInTrim, alloyOutTrim, alloyProtect,
     alloyTap, alloyFeed, alloyDryDot, alloyWetDot,
+    // FALSE MEMORY's Space, appended after its second audition.
+    falseMemorySpace,
     parameterCount
 };
 
@@ -277,7 +279,8 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "feral_tap", "feral_feed", "feral_dry_dot", "feral_wet_dot",
     "alloy_active", "alloy_reaction", "alloy_connections", "alloy_purity", "alloy_weight", "alloy_mix",
     "alloy_asymmetry", "alloy_in_trim", "alloy_out_trim", "alloy_protect",
-    "alloy_tap", "alloy_feed", "alloy_dry_dot", "alloy_wet_dot"
+    "alloy_tap", "alloy_feed", "alloy_dry_dot", "alloy_wet_dot",
+    "falsememory_space"
 };
 
 enum Module
@@ -1131,6 +1134,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(falseMemoryReverse, "False Memory Reverse", "%", 0, 100, .1f, 35);
     choice(falseMemoryRange, "False Memory Range", rack::FalseMemory::rangeNames(), 2);
     choice(falseMemoryInterval, "False Memory Interval", rack::FalseMemory::intervalNames(), 0);
+    // Space defaults to 100 %, which is what the card did before the control existed: every gap the phrase
+    // remembers is reproduced. Turning it down holds each event on towards the next attack; at 0 nothing in
+    // the phrase is silent.
+    number(falseMemorySpace, "False Memory Space", "%", 0, 100, .1f, 100);
 
     // FERAL. See Source/Dsp/Feral.h. Obedience is the source's insistence against the network's own ring;
     // the Inspector holds the tuning, the trims and the pressure sensitivity.
@@ -2892,11 +2899,11 @@ private:
     {
         rack::ConvolverControls c;
         c.impulse = juce::jlimit(0, rack::ImpulseLibrary::count() - 1, option(convolutionImpulse, layer));
-        c.size = percent(convolutionSize, layer);
-        c.decay = percent(convolutionDecay, layer);
-        c.preDelayMs = value(convolutionPreDelay, layer);
-        c.lowCut = value(convolutionLowCut, layer);
-        c.highCut = value(convolutionHighCut, layer);
+        c.size = route(percent(convolutionSize, layer), m, rack::convolutionSizeTarget, .5f, 1.5f);
+        c.decay = route(percent(convolutionDecay, layer), m, rack::convolutionDecayTarget, .1f, 1.0f);
+        c.preDelayMs = route(value(convolutionPreDelay, layer), m, rack::convolutionPreDelayTarget, 0, 250);
+        c.lowCut = route(value(convolutionLowCut, layer), m, rack::convolutionLowCutTarget, 20, 1000);
+        c.highCut = route(value(convolutionHighCut, layer), m, rack::convolutionHighCutTarget, 1000, 20000);
         c.width = route(percent(convolutionWidth, layer), m, rack::convolutionWidthTarget, 0, 1.5f);
         c.mix = route(percent(convolutionMix, layer), m, rack::convolutionMixTarget, 0, 1);
         c.dry = route(percent(convolutionDry, layer), m, rack::convolutionDryTarget, 0, 1);
@@ -2946,7 +2953,7 @@ private:
         c.ratio = route(value(compressorRatio, layer), m, rack::compressorRatioTarget, 1, 20);
         c.attackMs = route(value(compressorAttack, layer), m, rack::compressorAttackTarget, .1f, 200);
         c.releaseMs = route(value(compressorRelease, layer), m, rack::compressorReleaseTarget, 5, 2000);
-        c.kneeDb = value(compressorKnee, layer);
+        c.kneeDb = route(value(compressorKnee, layer), m, rack::compressorKneeTarget, 0, 24);
         c.makeupDb = route(value(compressorMakeup, layer), m, rack::compressorMakeupTarget, -12, 24);
         c.lean = route(value(compressorLean, layer) * .01f, m, rack::compressorLeanTarget, -1, 1);
         c.bloom = route(percent(compressorBloom, layer), m, rack::compressorBloomTarget, 0, 1);
@@ -3047,6 +3054,7 @@ private:
         c.texture = route(percent(falseMemoryTexture, layer), m, rack::falseMemoryTextureTarget, 0, 1);
         c.tone = route(percent(falseMemoryTone, layer), m, rack::falseMemoryToneTarget, 0, 1);
         c.reverseUse = route(percent(falseMemoryReverse, layer), m, rack::falseMemoryReverseTarget, 0, 1);
+        c.space = route(percent(falseMemorySpace, layer), m, rack::falseMemorySpaceTarget, 0, 1);
         c.pitchRange = juce::jlimit(0, rack::FalseMemory::rangeNames().size() - 1, option(falseMemoryRange, layer));
         c.intervalSet = juce::jlimit(0, rack::FalseMemory::intervalNames().size() - 1,
                                      option(falseMemoryInterval, layer));
@@ -3069,7 +3077,7 @@ private:
         c.pitchRange = juce::jlimit(0, rack::Molting::rangeNames().size() - 1, option(moltingRange, layer));
         c.family = juce::jlimit(0, rack::Molting::familyNames().size() - 1, option(moltingFamily, layer));
         c.retrigger = juce::jlimit(0, rack::Molting::retriggerNames().size() - 1, option(moltingRetrigger, layer));
-        c.protect = percent(moltingProtect, layer);
+        c.protect = route(percent(moltingProtect, layer), m, rack::moltingProtectTarget, 0, 1);
         c.lock = value(moltingLock, layer) > .5f;
         c.freeze = value(moltingFreeze, layer) > .5f;
         return c;
@@ -3085,8 +3093,8 @@ private:
         c.mix = route(percent(feralMix, layer), m, rack::feralMixTarget, 0, 1);
         c.root = juce::jlimit(0, rack::Feral::rootNames().size() - 1, option(feralRoot, layer));
         c.family = juce::jlimit(0, rack::Feral::familyNames().size() - 1, option(feralFamily, layer));
-        c.inputTrim = percent(feralInTrim, layer);
-        c.outputTrim = percent(feralOutTrim, layer);
+        c.inputTrim = route(percent(feralInTrim, layer), m, rack::feralInTrimTarget, 0, 1);
+        c.outputTrim = route(percent(feralOutTrim, layer), m, rack::feralOutTrimTarget, 0, 1);
         c.sensitivity = route(percent(feralSense, layer), m, rack::feralSenseTarget, 0, 1);
         c.protect = value(feralProtect, layer) > .5f;
         return c;
@@ -3101,8 +3109,8 @@ private:
         c.weight = route(percent(alloyWeight, layer), m, rack::alloyWeightTarget, 0, 1);
         c.mix = route(percent(alloyMix, layer), m, rack::alloyMixTarget, 0, 1);
         c.asymmetry = route(percent(alloyAsymmetry, layer), m, rack::alloyAsymmetryTarget, 0, 1);
-        c.inputTrim = percent(alloyInTrim, layer);
-        c.outputTrim = percent(alloyOutTrim, layer);
+        c.inputTrim = route(percent(alloyInTrim, layer), m, rack::alloyInTrimTarget, 0, 1);
+        c.outputTrim = route(percent(alloyOutTrim, layer), m, rack::alloyOutTrimTarget, 0, 1);
         c.protectLow = value(alloyProtect, layer) > .5f;
         return c;
     }
@@ -3131,7 +3139,7 @@ private:
         c.evolve = route(percent(cellEvolve, layer), m, rack::cellEvolveTarget, 0, 1);
         c.punch = route(percent(cellPunch, layer), m, rack::cellPunchTarget, 0, 1);
         c.bassProtect = value(cellBass, layer) > .5f;
-        c.bassHz = value(cellBassFreq, layer);
+        c.bassHz = route(value(cellBassFreq, layer), m, rack::cellBassFreqTarget, 50, 250);
         c.memory = juce::jlimit(4, rack::cellCapacity, static_cast<int>(std::lround(value(cellMemory, layer))));
         c.freeze = value(cellFreeze, layer) > .5f;
         c.seed = static_cast<int>(std::lround(value(cellSeed, layer)));
@@ -3146,7 +3154,7 @@ private:
         c.scanAmount = route(percent(pigmentScan, layer), m, rack::pigmentScanTarget, 0, 1);
         c.focus = route(percent(pigmentFocus, layer), m, rack::pigmentFocusTarget, 0, 1);
         c.division = juce::jlimit(0, 25, option(pigmentRate, layer));
-        c.resonance = percent(pigmentResonance, layer);
+        c.resonance = route(percent(pigmentResonance, layer), m, rack::pigmentResonanceTarget, 0, 1);
         c.drive = route(percent(pigmentDrive, layer), m, rack::pigmentDriveTarget, 0, 1);
         c.tilt = route(value(pigmentTilt, layer) * .01f, m, rack::pigmentTiltTarget, -1, 1);
         c.mix = route(percent(pigmentMix, layer), m, rack::pigmentMixTarget, 0, 1);
