@@ -21,6 +21,7 @@ using Point = juce::Point<float>;
 using juce::MathConstants;
 
 constexpr float twoPi = MathConstants<float>::twoPi;
+constexpr float pi = MathConstants<float>::pi;
 
 juce::Font withTypeface(const juce::Typeface::Ptr& typeface, float size)
 {
@@ -502,6 +503,75 @@ void dome(juce::Graphics& g, Point centre, float radius, Colour light, Colour da
     g.fillEllipse(circle(centre, radius));
 }
 
+// A skirt with flat sides -- a nut, a bolt head -- instead of a round one. `sides` of them, turned with the
+// knob, lit from the upper left like every other edge on this panel.
+void facetedSkirt(juce::Graphics& g, Point centre, float radius, int sides, float angle, Colour base)
+{
+    Path shape;
+    for (int i = 0; i < sides; ++i)
+    {
+        const auto a = angle + twoPi * static_cast<float>(i) / static_cast<float>(sides);
+        const auto p = polar(centre, radius, a);
+        if (i == 0)
+            shape.startNewSubPath(p);
+        else
+            shape.lineTo(p);
+    }
+    shape.closeSubPath();
+    g.setGradientFill(ColourGradient(base.interpolatedWith(Colours::white, .34f),
+                                     centre.x - radius * .7f, centre.y - radius * .7f,
+                                     base.darker(.95f), centre.x + radius * .7f, centre.y + radius * .7f, false));
+    g.fillPath(shape);
+    // Each flat catches its own amount of light, which is what makes it read as faceted rather than as a
+    // polygon filled with a gradient.
+    for (int i = 0; i < sides; ++i)
+    {
+        const auto a0 = angle + twoPi * static_cast<float>(i) / static_cast<float>(sides);
+        const auto a1 = angle + twoPi * static_cast<float>(i + 1) / static_cast<float>(sides);
+        const auto facing = .5f + .5f * std::cos((a0 + a1) * .5f + 2.4f);
+        g.setColour(Colours::white.withAlpha(.05f + .11f * facing));
+        g.drawLine(juce::Line<float>(polar(centre, radius, a0), polar(centre, radius, a1)), 1.f);
+    }
+    g.setColour(Colours::black.withAlpha(.5f));
+    g.strokePath(shape, juce::PathStrokeType(.8f));
+}
+
+// A rim of shallow lobes, like the edge of a scalloped dial or a wave seen from above.
+void scallopedSkirt(juce::Graphics& g, Point centre, float radius, int lobes, float angle, Colour base)
+{
+    Path shape;
+    constexpr int steps = 240;
+    for (int i = 0; i <= steps; ++i)
+    {
+        const auto a = angle + twoPi * static_cast<float>(i) / steps;
+        const auto wave = radius * (.9f + .1f * std::cos(static_cast<float>(lobes) * (a - angle)));
+        const auto p = polar(centre, wave, a);
+        if (i == 0)
+            shape.startNewSubPath(p);
+        else
+            shape.lineTo(p);
+    }
+    shape.closeSubPath();
+    g.setGradientFill(ColourGradient(base.interpolatedWith(Colours::white, .3f),
+                                     centre.x - radius * .7f, centre.y - radius * .7f,
+                                     base.darker(.9f), centre.x + radius * .7f, centre.y + radius * .7f, false));
+    g.fillPath(shape);
+    g.setColour(Colours::black.withAlpha(.45f));
+    g.strokePath(shape, juce::PathStrokeType(.8f));
+}
+
+// A fine milled edge, as on a watch crown: many shallow teeth rather than the deep knurl of a chrome dome.
+void milledEdge(juce::Graphics& g, Point centre, float radius, float angle, int teeth, float depth)
+{
+    for (int i = 0; i < teeth; ++i)
+    {
+        const auto a = angle + twoPi * static_cast<float>(i) / static_cast<float>(teeth);
+        const auto facing = .5f + .5f * std::cos(a + .8f);
+        g.setColour(i % 2 == 0 ? Colours::white.withAlpha(.06f + .16f * facing) : Colours::black.withAlpha(.4f));
+        g.drawLine(juce::Line<float>(polar(centre, radius * (1.f - depth), a), polar(centre, radius, a)), .9f);
+    }
+}
+
 // Polished dome: tight highlight towards the lamp, dark horizon band and light bounced up from the panel.
 void chromeDome(juce::Graphics& g, Point centre, float radius)
 {
@@ -887,38 +957,56 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
             g.strokePath(mirrored, juce::PathStrokeType(h * .018f, juce::PathStrokeType::curved));
             break;
         }
-        case 23: // Paradox: a bar of hits on the left, the same bar read as a waveform on the right.
+        case 23: // Paradox: the same bar read two ways -- a grid of hits on one side, a waveform on the other.
         {
-            verticalFill(g, a, Colour(0xff2b3312), Colour(0xff0d1004));
+            const auto w = a.getWidth();
+            verticalFill(g, a, Colour(0xff39441a), Colour(0xff090c03));
             g.fillRect(a);
-            constexpr std::array hits { .06f, .17f, .31f, .5f, .58f, .74f };
-            for (const auto at : hits)
+            // A faint grid over the whole card: the bar everything here is measured against.
+            for (int step = 1; step < 8; ++step)
             {
-                const auto x = a.getX() + a.getWidth() * (.07f + at * .36f);
-                g.setColour(paradoxAcid.withAlpha(.85f));
-                g.fillRect(AreaF(x, a.getY() + a.getHeight() * .18f, 1.6f, a.getHeight() * .64f));
+                g.setColour(paradoxAcid.withAlpha(step % 2 == 0 ? .1f : .05f));
+                const auto x = at(static_cast<float>(step) / 8.f, 0).x;
+                g.drawLine(x, a.getY(), x, a.getBottom(), .8f);
             }
-            // The same contour, traversed once per cycle instead of once per bar: three cycles of it.
-            juce::Path wave;
-            const auto from = a.getX() + a.getWidth() * .5f, span = a.getWidth() * .44f;
-            for (int i = 0; i <= 64; ++i)
+            // The disc the card lives on, with the two readings meeting down its middle.
+            const auto middle = at(.58f, .46f);
+            const auto radius = h * .4f;
+            g.setColour(paradoxInk.withAlpha(.9f));
+            g.fillEllipse(circle(middle, radius));
             {
-                const auto u = static_cast<float>(i) / 64.f;
-                // One period of the hit pattern above, summed as the few harmonics it comes to.
-                const auto turn = u * 3.f * 6.2831853f;
-                const auto y = a.getCentreY()
-                             - (std::sin(turn) * .5f + std::sin(turn * 2.f) * .3f + std::sin(turn * 3.f) * .2f)
-                                   * a.getHeight() * .3f;
-                if (i == 0)
-                    wave.startNewSubPath(from, y);
-                else
-                    wave.lineTo(from + span * u, y);
+                // The left half: the bar as the hits it is made of, each one a column of its own height.
+                juce::Graphics::ScopedSaveState held(g);
+                g.reduceClipRegion(AreaF(middle.x - radius, middle.y - radius, radius, radius * 2.f).toNearestInt());
+                constexpr std::array hits { .1f, .34f, .5f, .72f, .86f };
+                for (size_t hit = 0; hit < hits.size(); ++hit)
+                {
+                    const auto x = middle.x - radius + radius * hits[hit];
+                    const auto tall = radius * (hit % 2 == 0 ? 1.3f : .8f);
+                    g.setColour(paradoxAcid.withAlpha(hit % 2 == 0 ? .9f : .5f));
+                    g.fillRect(AreaF(x, middle.y - tall * .5f, juce::jmax(1.2f, w * .012f), tall));
+                }
             }
-            g.setColour(paradoxAcid);
-            g.strokePath(wave, juce::PathStrokeType(1.6f, juce::PathStrokeType::curved));
-            // The arrow between the two halves: this becomes that.
-            g.setColour(paradoxAcid.withAlpha(.5f));
-            g.fillRect(AreaF(a.getCentreX() - a.getWidth() * .04f, a.getCentreY() - .6f, a.getWidth() * .06f, 1.2f));
+            {
+                // The right half: the same thing traversed once a cycle instead of once a bar.
+                juce::Graphics::ScopedSaveState held(g);
+                g.reduceClipRegion(AreaF(middle.x, middle.y - radius, radius, radius * 2.f).toNearestInt());
+                Path wave;
+                for (int i = 0; i <= 72; ++i)
+                {
+                    const auto u = static_cast<float>(i) / 72.f;
+                    const auto turn = u * 3.f * twoPi;
+                    const auto y = middle.y - (std::sin(turn) * .5f + std::sin(turn * 2.f) * .3f
+                                               + std::sin(turn * 3.f) * .2f) * radius * .8f;
+                    const auto x = middle.x + radius * u;
+                    i == 0 ? wave.startNewSubPath(x, y) : wave.lineTo(x, y);
+                }
+                g.setColour(paradoxAcid);
+                g.strokePath(wave, juce::PathStrokeType(juce::jmax(1.3f, h * .03f), juce::PathStrokeType::curved));
+            }
+            g.setColour(paradoxAcid.withAlpha(.6f));
+            g.drawEllipse(circle(middle, radius), juce::jmax(1.f, h * .022f));
+            g.drawLine(middle.x, middle.y - radius, middle.x, middle.y + radius, juce::jmax(.8f, h * .014f));
             break;
         }
         case 25: // TIME DEBT: a bar held open, the rest of it crowded to catch up, landing on the same boundary.
@@ -1066,231 +1154,331 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
             }
             break;
         }
-        case 28: // MOLTING: one form shed into a larger one, the husk left where it was.
+        case 28: // MOLTING: the husks it split out of, and the one wearing the sound now.
         {
-            const auto w = a.getWidth(), h = a.getHeight();
-            const auto unit = juce::jmax(1.2f, juce::jmin(w, h) * .055f);
-            verticalFill(g, a, Colour(0xff2f9c84), Colour(0xff06211b));
+            const auto w = a.getWidth();
+            verticalFill(g, a, Colour(0xff35b096), Colour(0xff041813));
             g.fillRect(a);
-
-            const auto line = a.getCentreY() + h * .22f;
-            g.setColour(moltShell);
-            g.drawLine(a.getX() + w * .08f, line, a.getRight() - w * .08f, line, unit * .6f);
-
-            // Three stages of one thing: the first husk, the second, and what came out. Each is further along
-            // the line, taller and narrower than the last, and the one that has been left behind is an outline.
+            // Warm light from the right, where the new one stands: that is the thing that is alive now.
+            const auto lamp = at(.82f, .4f);
+            g.setGradientFill(ColourGradient(moltAmber.withAlpha(.34f), lamp.x, lamp.y,
+                                             Colours::transparentBlack, lamp.x + h * .9f, lamp.y, true));
+            g.fillRect(a);
+            const auto floorY = a.getCentreY() + a.getHeight() * .12f;
+            g.setColour(moltShell.withAlpha(.85f));
+            g.fillRect(AreaF(a.getX() + w * .2f, floorY, w * .8f, juce::jmax(1.2f, h * .028f)));
+            // One shell, three times over: each further along the line, taller and narrower than the last.
+            // The shape is a carapace -- round at the back, drawn to a point at the head.
+            const auto shell = [&](Point foot, float tall, float wide)
+            {
+                Path body;
+                body.startNewSubPath(foot.x, foot.y);
+                body.quadraticTo(foot.x - wide * 1.25f, foot.y - tall * .35f, foot.x - wide * .78f, foot.y - tall * .78f);
+                body.quadraticTo(foot.x - wide * .42f, foot.y - tall * 1.1f, foot.x, foot.y - tall * 1.12f);
+                body.quadraticTo(foot.x + wide * .42f, foot.y - tall * 1.1f, foot.x + wide * .78f, foot.y - tall * .78f);
+                body.quadraticTo(foot.x + wide * 1.25f, foot.y - tall * .35f, foot.x, foot.y);
+                body.closeSubPath();
+                return body;
+            };
             for (int stage = 0; stage < 3; ++stage)
             {
                 const auto u = static_cast<float>(stage) * .5f;
-                const auto x = a.getX() + w * (.22f + .28f * static_cast<float>(stage));
-                const auto tall = h * (.3f + .26f * u) * 1.2f;
-                const auto wide = unit * (3.2f - 1.1f * u);
-                const auto body = AreaF(x - wide * .5f, line - tall, wide, tall);
+                const auto foot = Point(a.getX() + w * (.33f + .25f * static_cast<float>(stage)), floorY);
+                const auto tall = h * (.4f + .2f * u), wide = h * (.23f - .02f * u);
+                const auto body = shell(foot, tall, wide);
                 if (stage < 2)
                 {
-                    // Shed: an open outline, split where the new form left through.
-                    g.setColour(moltShell);
-                    g.drawRoundedRectangle(body, wide * .35f, unit * .55f);
-                    g.setColour(Colour(0xff2f9c84));
-                    g.fillRect(AreaF(body.getX() + wide * .2f, body.getY() + tall * .34f, wide * .6f, tall * .24f));
+                    // Shed: an empty outline, split down the back where it climbed out.
+                    g.setColour(moltShell.withAlpha(.8f));
+                    g.strokePath(body, juce::PathStrokeType(juce::jmax(1.1f, h * .032f)));
+                    g.setColour(Colour(0xff8ddcc6).withAlpha(.4f));
+                    g.drawLine(foot.x, foot.y - tall * .25f, foot.x, foot.y - tall * .95f,
+                               juce::jmax(1.f, h * .028f));
                     continue;
                 }
-                // The living one, solid, with its own highlight.
+                // The living one: filled, banded, with its back seam still bright from the split.
+                g.setColour(moltShell.withAlpha(.7f));
+                g.fillPath(shell(foot.translated(0, h * .02f), tall * 1.06f, wide * 1.12f));
                 g.setColour(moltAmber);
-                g.fillRoundedRectangle(body, wide * .35f);
-                g.setColour(Colour(0xfffff0d8));
-                g.fillEllipse(body.getCentreX() - unit * .8f, body.getY() + tall * .12f, unit * 1.6f, unit * 1.6f);
+                g.fillPath(body);
+                for (int segment = 1; segment < 4; ++segment)
+                {
+                    const auto y = foot.y - tall * (.22f + .22f * static_cast<float>(segment));
+                    const auto half = wide * (.95f - .14f * static_cast<float>(segment));
+                    g.setColour(Colour(0xff7d4f0c).withAlpha(.4f));
+                    g.drawLine(foot.x - half, y, foot.x + half, y, juce::jmax(.9f, h * .022f));
+                }
+                g.setColour(Colour(0xfffff3d8));
+                g.drawLine(foot.x - wide * .18f, foot.y - tall * .35f, foot.x - wide * .18f, foot.y - tall * 1.f,
+                           juce::jmax(1.f, h * .026f));
+                g.fillEllipse(circle(Point(foot.x - wide * .25f, foot.y - tall * .98f), h * .035f));
             }
             break;
         }
-        case 29: // FERAL: three coupled nodes, pushed off their rest positions, with one coupling let go.
+        case 29: // FERAL: three coupled nodes driven off their rest positions, with one coupling let go.
         {
-            const auto w = a.getWidth(), h = a.getHeight();
-            const auto unit = juce::jmax(1.2f, juce::jmin(w, h) * .055f);
-            verticalFill(g, a, Colour(0xff8c3a18), Colour(0xff1a0b06));
+            const auto w = a.getWidth();
+            verticalFill(g, a, Colour(0xffa8471c), Colour(0xff150803));
             g.fillRect(a);
-
-            // Where the three nodes would sit if nothing were driving them: a faint lattice, always drawn, so
-            // the displacement has something to be a displacement FROM.
-            const std::array<juce::Point<float>, 3> rest {
-                juce::Point<float> { a.getX() + w * .26f, a.getCentreY() + h * .22f },
-                juce::Point<float> { a.getCentreX(), a.getCentreY() - h * .26f },
-                juce::Point<float> { a.getRight() - w * .26f, a.getCentreY() + h * .22f }
+            // The heat it is being driven with: a low sun the whole lattice sits in front of.
+            const auto heat = at(.62f, .5f);
+            g.setColour(Colour(0xffffb067).withAlpha(.3f));
+            g.fillEllipse(circle(heat, h * .5f));
+            g.setGradientFill(ColourGradient(Colour(0xffffd9a8).withAlpha(.35f), heat.x, heat.y,
+                                             Colours::transparentBlack, heat.x + h * .9f, heat.y, true));
+            g.fillRect(a);
+            const auto unit = juce::jmax(1.2f, juce::jmin(w, h) * .055f);
+            const std::array<Point, 3> rest {
+                Point { a.getX() + w * .3f, a.getCentreY() + h * .06f },
+                Point { a.getCentreX() + w * .08f, a.getCentreY() - h * .32f },
+                Point { a.getRight() - w * .2f, a.getCentreY() + h * .12f }
             };
-            // And where they actually are. Fixed, not random: every card has to print the same.
-            const std::array<juce::Point<float>, 3> now {
-                rest[0].translated(-w * .04f, h * .05f),
+            // Where they actually are. Fixed, not random: every card has to print the same.
+            const std::array<Point, 3> now {
+                rest[0].translated(-w * .05f, h * .05f),
                 rest[1].translated(w * .06f, -h * .04f),
                 rest[2].translated(w * .03f, h * .07f)
             };
-            g.setColour(feralEmber.withAlpha(.3f));
+            g.setColour(feralRust.withAlpha(.8f));
             for (const auto& node : rest)
-                g.drawEllipse(node.x - unit, node.y - unit, unit * 2.f, unit * 2.f, unit * .35f);
-
-            // The couplings. Two hold; the third has been let go, and the gap is where it was.
+                g.drawEllipse(circle(node, unit * 1.2f), unit * .4f);
             for (const auto pair : { std::pair { 0, 1 }, std::pair { 0, 2 }, std::pair { 1, 2 } })
             {
                 const auto from = now[static_cast<size_t>(pair.first)];
                 const auto to = now[static_cast<size_t>(pair.second)];
                 if (pair.first == 1 && pair.second == 2)
                 {
-                    // Broken: drawn as the two stubs it left, so the eye reads a release rather than a gap in
-                    // the drawing.
-                    const auto along = (to - from) * .34f;
-                    g.setColour(feralEmber.withAlpha(.35f));
-                    g.drawLine({ from, from + along }, unit * .45f);
-                    g.drawLine({ to, to - along }, unit * .45f);
+                    // Let go: drawn as the two stubs it left, with the snap still in the air between them.
+                    const auto along = (to - from) * .32f;
+                    g.setColour(feralEmber.withAlpha(.4f));
+                    g.drawLine({ from, from + along }, unit * .5f);
+                    g.drawLine({ to, to - along }, unit * .5f);
+                    Path snap;
+                    const auto mid = (from + to) * .5f;
+                    snap.startNewSubPath(from + along);
+                    snap.lineTo(mid.translated(0, -unit * .9f));
+                    snap.lineTo(mid.translated(unit * .5f, unit * .6f));
+                    snap.lineTo(to - along);
+                    g.setColour(Colour(0xffffe2b8).withAlpha(.75f));
+                    g.strokePath(snap, juce::PathStrokeType(unit * .3f));
                     continue;
                 }
-                g.setColour(feralEmber.withAlpha(.8f));
-                g.drawLine({ from, to }, unit * .6f);
+                // A coupling that holds, drawn under tension: dark core, lit edge.
+                g.setColour(feralRust);
+                g.drawLine({ from, to }, unit * .85f);
+                g.setColour(feralEmber.withAlpha(.9f));
+                g.drawLine({ from, to }, unit * .45f);
             }
             for (size_t i = 0; i < now.size(); ++i)
             {
-                const auto size = unit * (1.5f + (i == 1 ? .5f : 0.f));
+                const auto size = unit * (1.5f + (i == 1 ? .55f : 0.f));
                 g.setColour(feralRust);
-                g.fillEllipse(now[i].x - size * 1.3f, now[i].y - size * 1.3f, size * 2.6f, size * 2.6f);
+                g.fillEllipse(circle(now[i], size * 1.35f));
                 g.setColour(feralEmber);
-                g.fillEllipse(now[i].x - size, now[i].y - size, size * 2.f, size * 2.f);
+                g.fillEllipse(circle(now[i], size));
                 g.setColour(Colour(0xfffff0d8));
-                g.fillEllipse(now[i].x - size * .4f, now[i].y - size * .55f, size * .8f, size * .8f);
+                g.fillEllipse(circle(now[i].translated(-size * .2f, -size * .25f), size * .42f));
+                // How far it has been pushed, as a thin line back to where it belongs.
+                g.setColour(Colour(0xffffd9a8).withAlpha(.3f));
+                g.drawLine({ rest[i], now[i] }, unit * .22f);
             }
             break;
         }
-        case 30: // ALLOY: four regions on a line, with the products of two pairs sitting above them.
+        case 30: // ALLOY: two metals meeting on one seam, and the bright thing that happens where they do.
         {
-            const auto w = a.getWidth(), h = a.getHeight();
-            const auto unit = juce::jmax(1.2f, juce::jmin(w, h) * .055f);
-            verticalFill(g, a, Colour(0xff2e5c80), Colour(0xff060d16));
+            const auto w = a.getWidth();
+            verticalFill(g, a, Colour(0xff356a92), Colour(0xff050b14));
             g.fillRect(a);
-
-            const auto base = a.getCentreY() + h * .3f;
-            g.setColour(alloyNavy);
-            g.drawLine(a.getX() + w * .08f, base, a.getRight() - w * .08f, base, unit * .55f);
-
-            // The four regions, as the bars they are in the card's own picture. Fixed heights.
-            constexpr std::array<float, 4> held { .5f, .86f, .36f, .66f };
-            std::array<float, 4> centre {};
-            std::array<float, 4> top {};
-            for (size_t b = 0; b < held.size(); ++b)
+            const auto seam = at(.58f, .44f);
+            const auto radius = h * .4f;
+            // The two metals, as the halves of one disc: cold on the left, warm on the right.
+            for (int half = 0; half < 2; ++half)
             {
-                const auto x = a.getX() + w * (.2f + .2f * static_cast<float>(b));
-                centre[b] = x;
-                top[b] = base - h * .34f * held[b];
-                g.setColour(alloySteel.withAlpha(.45f + .35f * held[b]));
-                g.fillRect(AreaF(x - unit * .55f, top[b], unit * 1.1f, base - top[b]));
+                Path side;
+                side.addCentredArc(seam.x, seam.y, radius, radius, 0,
+                                   half == 0 ? -pi : 0.f, half == 0 ? 0.f : pi, true);
+                side.closeSubPath();
+                const auto cold = half == 0;
+                g.setGradientFill(ColourGradient(cold ? Colour(0xffbfe4f8) : Colour(0xffffd7a0),
+                                                 seam.x - radius * .4f, seam.y - radius * .6f,
+                                                 cold ? Colour(0xff17364f) : Colour(0xff5e3b12),
+                                                 seam.x + radius * .5f, seam.y + radius * .7f, false));
+                g.fillPath(side);
             }
-            // Two pairs, and what each pair makes between them: the bright point at the top of its arc. This
-            // is the whole card in one mark -- not the regions, but what they produce together.
-            for (const auto pair : { std::pair { 0, 1 }, std::pair { 1, 3 } })
+            // What happens on the seam: a bright line, and the light it throws either side of it.
+            g.setGradientFill(ColourGradient(Colour(0xffe8f6ff).withAlpha(.55f), seam.x, seam.y,
+                                             Colours::transparentBlack, seam.x + radius * 1.5f, seam.y, true));
+            g.fillRect(a);
+            g.setColour(Colour(0xffe8f6ff));
+            g.drawLine(seam.x, seam.y - radius, seam.x, seam.y + radius, juce::jmax(1.2f, h * .028f));
+            g.setColour(alloySteel.withAlpha(.75f));
+            g.drawEllipse(circle(seam, radius), juce::jmax(1.f, h * .024f));
+            // The pairs that feed it: two bars on either side, leaning in towards the seam.
+            for (int side = 0; side < 2; ++side)
             {
-                const auto from = centre[static_cast<size_t>(pair.first)];
-                const auto to = centre[static_cast<size_t>(pair.second)];
-                const auto peak = juce::jmin(top[static_cast<size_t>(pair.first)],
-                                             top[static_cast<size_t>(pair.second)]) - h * .16f;
-                Path arc;
-                arc.startNewSubPath(from, top[static_cast<size_t>(pair.first)]);
-                arc.quadraticTo((from + to) * .5f, peak, to, top[static_cast<size_t>(pair.second)]);
-                g.setColour(alloySteel.withAlpha(.75f));
-                g.strokePath(arc, juce::PathStrokeType(unit * .45f));
-                const auto meet = juce::Point<float>((from + to) * .5f, peak + h * .04f);
-                g.setColour(alloySteel.withAlpha(.3f));
-                g.fillEllipse(meet.x - unit * 1.9f, meet.y - unit * 1.9f, unit * 3.8f, unit * 3.8f);
-                g.setColour(Colour(0xffe8f6ff));
-                g.fillEllipse(meet.x - unit * .9f, meet.y - unit * .9f, unit * 1.8f, unit * 1.8f);
+                for (int bar = 0; bar < 2; ++bar)
+                {
+                    const auto x = at(side == 0 ? .08f + .07f * static_cast<float>(bar)
+                                                : .95f - .06f * static_cast<float>(bar), 0).x;
+                    const auto tall = h * (bar == 0 ? .42f : .26f);
+                    const auto top = side == 0 ? a.getY() + h * .1f : seam.y - tall * .5f;
+                    g.setColour((side == 0 ? alloySteel : Colour(0xffffc27a)).withAlpha(bar == 0 ? .8f : .45f));
+                    g.fillRoundedRectangle(AreaF(x - w * .011f, top, w * .022f, tall), w * .011f);
+                }
+                Path lean;
+                const auto from = at(side == 0 ? .17f : .87f, side == 0 ? .2f : .44f);
+                lean.startNewSubPath(from);
+                lean.quadraticTo(at(side == 0 ? .34f : .74f, .1f).x, at(0, .1f).y,
+                                 seam.x + (side == 0 ? -radius * .2f : radius * .2f), seam.y - radius * .75f);
+                g.setColour((side == 0 ? alloySteel : Colour(0xffffc27a)).withAlpha(.45f));
+                g.strokePath(lean, juce::PathStrokeType(juce::jmax(1.f, h * .022f), juce::PathStrokeType::curved));
             }
             break;
         }
-        case 24: // Moodring: a triad with its third stepped down, the other two exactly where they were.
+        case 24: // Moodring: a stone that holds a chord, with its third stepped down and still lit.
         {
-            verticalFill(g, a, Colour(0xff35114a), Colour(0xff10040f));
+            const auto w = a.getWidth();
+            verticalFill(g, a, Colour(0xff4a1668), Colour(0xff0b0310));
             g.fillRect(a);
-            const auto radius = juce::jmin(a.getWidth(), a.getHeight()) * .09f;
-            const auto column = a.getX() + a.getWidth() * .34f;
-            // Root, third and fifth, bottom to top, on a stave of faint lines.
-            for (int line = 0; line < 5; ++line)
+            const auto stone = at(.58f, .46f);
+            // The light the stone throws, first, so everything after it sits inside the glow.
+            g.setGradientFill(ColourGradient(moodGlow.withAlpha(.4f), stone.x, stone.y,
+                                             Colours::transparentBlack, stone.x + h * .9f, stone.y, true));
+            g.fillRect(a);
+            // Its setting: two rings, the outer one broken where the third stepped out.
+            for (int ring = 0; ring < 2; ++ring)
             {
-                const auto y = a.getY() + a.getHeight() * (.2f + .15f * static_cast<float>(line));
-                g.setColour(moodGlow.withAlpha(.14f));
-                g.drawLine(a.getX() + a.getWidth() * .12f, y, a.getRight() - a.getWidth() * .12f, y, .8f);
+                Path band;
+                const auto rr = h * (.44f - .09f * static_cast<float>(ring));
+                band.addCentredArc(stone.x, stone.y, rr, rr, 0, ring == 0 ? -2.3f : -pi, ring == 0 ? 2.6f : pi, true);
+                g.setColour(moodGlow.withAlpha(ring == 0 ? .3f : .18f));
+                g.strokePath(band, juce::PathStrokeType(h * .024f));
             }
-            constexpr std::array places { .74f, .5f, .32f };
-            for (size_t note = 0; note < places.size(); ++note)
+            // The stone itself: eight facets, lit around towards the lamp.
+            for (int facet = 0; facet < 8; ++facet)
             {
-                const auto y = a.getY() + a.getHeight() * places[note];
-                g.setColour(moodGlow.withAlpha(note == 1 ? .3f : .9f));
-                g.fillEllipse(column - radius, y - radius, radius * 2.f, radius * 2.f);
+                const auto a0 = twoPi * static_cast<float>(facet) / 8.f - .4f;
+                const auto a1 = twoPi * static_cast<float>(facet + 1) / 8.f - .4f;
+                Path wedge;
+                wedge.startNewSubPath(stone);
+                wedge.lineTo(polar(stone, h * .3f, a0));
+                wedge.lineTo(polar(stone, h * .3f, a1));
+                wedge.closeSubPath();
+                const auto facing = .5f + .5f * std::cos((a0 + a1) * .5f + 2.2f);
+                g.setColour(Colour(0xff5d1a7e).interpolatedWith(moodGlow, .2f + .65f * facing));
+                g.fillPath(wedge);
             }
-            // The third, moved: a second head one step down, lit, with the step drawn between them.
-            const auto was = a.getY() + a.getHeight() * .5f;
-            const auto now = was + a.getHeight() * .075f;
-            const auto to = column + a.getWidth() * .3f;
-            g.setColour(moodGlow.withAlpha(.55f));
-            g.drawLine(column + radius * 1.4f, was, to - radius * 1.4f, now, 1.1f);
-            g.setColour(moodGlow);
-            g.fillEllipse(to - radius, now - radius, radius * 2.f, radius * 2.f);
+            g.setColour(Colours::white.withAlpha(.6f));
+            g.fillEllipse(circle(stone.translated(-h * .08f, -h * .1f), h * .05f));
+            // The chord it is holding: root and fifth where they were, the third stepped down and still lit.
+            // The chord it is holding, in a column clear of the name plate: root and fifth where they were,
+            // the third stepped down a notch and lit, with the step drawn behind it.
+            const auto dot = h * .06f;
+            const auto was = at(.91f, .46f);
+            g.setColour(moodGlow.withAlpha(.35f));
+            g.drawEllipse(circle(was, dot), h * .016f);
+            for (const auto& [y, lit] : { std::pair { .2f, false }, std::pair { .62f, true },
+                                          std::pair { .86f, false } })
+            {
+                const auto p = at(.91f, y);
+                g.setColour(moodGlow.withAlpha(lit ? .95f : .5f));
+                g.fillEllipse(circle(p, dot));
+            }
+            g.setColour(moodGlow.withAlpha(.45f));
+            g.drawLine(was.x, was.y + dot, at(.91f, .62f).x, at(0, .62f).y - dot, h * .02f);
+            // Two stave lines at the top, so the column reads as pitch rather than as three lamps.
+            for (auto y : { .2f, .86f })
+            {
+                g.setColour(moodGlow.withAlpha(.16f));
+                g.drawLine(at(.66f, y).x, at(0, y).y, at(.98f, y).x, at(0, y).y, h * .014f);
+            }
             break;
         }
-        case 22: // Riptide: one wavefront broken into bands that have slid apart, some of them running backwards.
+        case 22: // Riptide: one wavefront pulled into bands that have slid apart, three of them running back.
         {
-            verticalFill(g, a, Colour(0xff9fc9bd), Colour(0xff4d7a71));
+            const auto w = a.getWidth();
+            verticalFill(g, a, Colour(0xffbfe3d8), Colour(0xff2f5f58));
             g.fillRect(a);
-            // Each stripe is a band, and how far it has slid is how far its read head has drifted.
-            constexpr std::array slide { 0.f, .08f, .19f, .31f, .4f, .34f, .2f, .04f, -.12f, -.26f, -.34f, -.3f };
+            // A low sun behind the water: the one thing every band here is a slice of.
+            const auto sun = at(.5f, .82f);
+            g.setColour(Colour(0xffeafff8).withAlpha(.4f));
+            g.fillEllipse(circle(sun, h * .55f));
+            g.setGradientFill(ColourGradient(riptideDeep.withAlpha(0.f), sun.x, sun.y - h * .6f,
+                                             riptideDeep.withAlpha(.4f), sun.x, a.getBottom(), false));
+            g.fillRect(a);
+            constexpr std::array slide { 0.f, .09f, .2f, .32f, .41f, .35f, .21f, .05f, -.13f, -.27f, -.35f, -.31f };
             const auto rows = static_cast<int>(slide.size());
-            const auto height = a.getHeight() * .86f / static_cast<float>(rows);
+            const auto row = a.getHeight() * .66f / static_cast<float>(rows);
             for (int r = 0; r < rows; ++r)
             {
-                const auto offset = slide[static_cast<size_t>(r)] * a.getWidth() * .5f;
+                const auto drift = slide[static_cast<size_t>(r)];
                 const auto backwards = r >= rows - 3;
-                const auto bar = AreaF(a.getCentreX() - a.getWidth() * .2f + offset,
-                                       a.getY() + a.getHeight() * .07f + height * static_cast<float>(r),
-                                       a.getWidth() * .4f, height * .62f);
-                g.setColour((backwards ? riptideSurf : riptideDeep).withAlpha(backwards ? .9f : .72f));
-                g.fillRect(bar);
-                // A backwards band gets an arrowhead on its left, so the one that is running the other way shows.
+                const auto bar = AreaF(a.getCentreX() - w * .22f + drift * w * .5f,
+                                       a.getY() + a.getHeight() * .05f + row * static_cast<float>(r),
+                                       w * .44f, row * .6f);
+                g.setColour((backwards ? riptideSurf : riptideDeep).withAlpha(backwards ? .92f
+                                                                                        : .45f + .35f * std::abs(drift)));
+                g.fillRoundedRectangle(bar, bar.getHeight() * .5f);
                 if (backwards)
                 {
-                    juce::Path head;
-                    head.addTriangle(bar.getX() - height * .5f, bar.getCentreY(), bar.getX(), bar.getY(),
-                                     bar.getX(), bar.getBottom());
+                    // A band running the other way gets an arrowhead, so the reversal shows at a glance.
+                    Path head;
+                    head.addTriangle(bar.getX() - row * .6f, bar.getCentreY(), bar.getX() + row * .1f, bar.getY(),
+                                     bar.getX() + row * .1f, bar.getBottom());
                     g.fillPath(head);
                 }
-            }
-            g.setColour(riptideDeep.withAlpha(.3f));
-            g.fillRect(AreaF(a.getCentreX() - .6f, a.getY() + a.getHeight() * .05f, 1.2f, a.getHeight() * .9f));
-            break;
-        }
-        case 21: // Sonic Cell: a row of learned events, one of them lit as the donor, feeding the one being played.
-        {
-            verticalFill(g, a, Colour(0xff5a0d0a), Colour(0xff180302));
-            g.fillRect(a);
-            constexpr std::array heights { .3f, .62f, .44f, .86f, .36f, .7f, .5f };
-            const auto slot = a.getWidth() * .105f;
-            const auto left = a.getCentreX() - slot * 3.5f;
-            const auto base = a.getBottom() - a.getHeight() * .18f;
-            for (int i = 0; i < 7; ++i)
-            {
-                const auto height = a.getHeight() * heights[static_cast<size_t>(i)] * .6f;
-                const auto cell = AreaF(left + slot * static_cast<float>(i) + slot * .18f, base - height,
-                                        slot * .64f, height);
-                const auto donor = i == 3, playing = i == 6;
-                g.setColour((donor ? cellCoral : playing ? cellBone : cellScarlet.brighter(.25f)).withAlpha(donor || playing ? .95f : .5f));
-                g.fillRect(cell);
-                if (donor)
+                else
                 {
-                    // The transplant itself: the donor's character arcing across to the sound being played now.
-                    juce::Path arc;
-                    arc.startNewSubPath(cell.getCentreX(), cell.getY() - a.getHeight() * .04f);
-                    arc.quadraticTo(a.getCentreX() + slot * 1.6f, a.getY() + a.getHeight() * .08f,
-                                    left + slot * 6.5f, base - a.getHeight() * heights[6] * .6f - a.getHeight() * .04f);
-                    g.setColour(cellCoral.withAlpha(.9f));
-                    g.strokePath(arc, juce::PathStrokeType(h * .016f));
-                    g.fillEllipse(circle(Point(cell.getCentreX(), cell.getY() - a.getHeight() * .04f), h * .018f));
+                    // Foam on the leading edge of the ones still going forwards.
+                    g.setColour(riptideSurf.withAlpha(.45f));
+                    g.fillRoundedRectangle(bar.withWidth(row * .55f).withX(bar.getRight() - row * .55f),
+                                           bar.getHeight() * .5f);
                 }
             }
-            g.setColour(cellBone.withAlpha(.35f));
-            g.fillRect(AreaF(left, base + 1.f, slot * 7.f, h * .008f));
+            break;
+        }
+        case 21: // Sonic Cell: one cell lending its character to another, with the row it learned from below.
+        {
+            const auto w = a.getWidth();
+            verticalFill(g, a, Colour(0xff7a1410), Colour(0xff140202));
+            g.fillRect(a);
+            // A hot core behind everything, so the card glows from the middle out rather than reading flat.
+            const auto glow = at(.34f, .42f);
+            g.setGradientFill(ColourGradient(cellCoral.withAlpha(.45f), glow.x, glow.y,
+                                             Colours::transparentBlack, glow.x + w * .42f, glow.y, true));
+            g.fillRect(a);
+            // Rings around the donor: a cell under a lens.
+            for (int ring = 1; ring <= 3; ++ring)
+            {
+                g.setColour(cellBone.withAlpha(.14f - .03f * static_cast<float>(ring)));
+                g.drawEllipse(circle(glow, h * (.24f + .15f * static_cast<float>(ring))), h * .02f);
+            }
+            g.setColour(cellBone);
+            g.fillEllipse(circle(glow, h * .2f));
+            g.setColour(cellScarlet);
+            g.fillEllipse(circle(glow.translated(h * .04f, -h * .03f), h * .1f));
+            g.setColour(cellCoral);
+            g.fillEllipse(circle(glow.translated(h * .04f, -h * .03f), h * .055f));
+            // What it lends its character to: a smaller cell to the right, and the arc that carries it across.
+            const auto taker = at(.82f, .34f);
+            Path carry;
+            carry.startNewSubPath(glow.translated(h * .2f, -h * .06f));
+            carry.quadraticTo(at(.6f, .02f).x, at(.6f, .02f).y, taker.x - h * .13f, taker.y);
+            g.setColour(cellCoral.withAlpha(.85f));
+            g.strokePath(carry, juce::PathStrokeType(h * .035f, juce::PathStrokeType::curved,
+                                                     juce::PathStrokeType::rounded));
+            g.setColour(cellBone.withAlpha(.9f));
+            g.fillEllipse(circle(taker, h * .13f));
+            g.setColour(cellCoral.withAlpha(.9f));
+            g.fillEllipse(circle(taker, h * .055f));
+            // The row it learned from, as a strip of ticks along the floor, the donor's tick lit.
+            for (int tick = 0; tick < 9; ++tick)
+            {
+                const auto u = static_cast<float>(tick) / 8.f;
+                const auto tall = h * (.05f + .11f * std::abs(std::sin(u * 7.f)));
+                g.setColour(cellCoral.withAlpha(tick == 2 ? .95f : .3f));
+                g.fillRect(AreaF(at(.5f + u * .44f, .92f).x, at(0, .92f).y - tall, w * .014f, tall));
+            }
             break;
         }
         case 20: // Pigment: a photograph's twelve hues standing as bars, with the scan window over them, on ink.
@@ -4738,127 +4926,251 @@ void knob(juce::Graphics& g, Point c, float diameter, float angle, size_t effect
             turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
             break;
         }
-        case 23: // Paradox: an acid skirt with an ink index under a polished chrome cap.
+        case 23: // Paradox: a square cap on an acid disc -- a knob that looks like a grid rather than a dial.
         {
             contactShadow(g, c, r);
             chamfer(g, c, r, Colour(0xffd7e26a));
             matte(g, c, r - 1.5f, Colour(0xff9aa632));
             edgeLight(g, c, r);
-            indexLine(g, c, angle, r * .6f, r * .92f, line, paradoxInk);
-            capShadow(g, c, r * .52f);
-            turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            // Four flats, turned on the diagonal: at a glance it says rhythm and grid, which is the card's
+            // whole trick -- the groove heard as a waveform.
+            facetedSkirt(g, c, r * .72f, 4, angle + .785f, Colour(0xffb8c445));
+            capShadow(g, c, r * .3f);
+            turned(g, c, r * .3f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            indexLine(g, c, angle, r * .34f, r * .94f, line, paradoxInk);
             break;
         }
-        case 25: // TIME DEBT: a midnight skirt with a brass index under a polished chrome cap.
+        case 25: // TIME DEBT: a watch crown -- a finely milled ring around a sunken dial with its own ticks.
         {
             contactShadow(g, c, r);
             chamfer(g, c, r, Colour(0xff4a5f88));
-            matte(g, c, r - 1.5f, Colour(0xff1d2c4c));
-            edgeLight(g, c, r);
-            indexLine(g, c, angle, r * .6f, r * .92f, line, debtBrass);
-            capShadow(g, c, r * .52f);
-            turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            matte(g, c, r - 1.4f, Colour(0xff16233d));
+            milledEdge(g, c, r - 1.f, angle, 72, .16f);
+            edgeLight(g, c, r, .8f);
+            capShadow(g, c, r * .68f);
+            matte(g, c, r * .68f, Colour(0xff0f1a2e), true);
+            // Twelve ticks around the sunken face, the one the knob points at lit: the hour it owes.
+            for (int tick = 0; tick < 12; ++tick)
+            {
+                const auto a = angle + twoPi * static_cast<float>(tick) / 12.f;
+                const auto lit = tick == 0;
+                g.setColour(lit ? debtBrass : debtBrass.withAlpha(.25f));
+                g.drawLine(juce::Line<float>(polar(c, r * (lit ? .36f : .5f), a), polar(c, r * .62f, a)),
+                           lit ? juce::jmax(1.3f, diameter * .035f) : .8f);
+            }
+            g.setColour(debtBrass.withAlpha(.8f));
+            g.fillEllipse(circle(c, juce::jmax(1.2f, diameter * .03f)));
             break;
         }
-        case 26: // RICOCHET: a steel-cyan skirt with a spark index under a polished chrome cap.
+        case 26: // RICOCHET: a chrome ball bearing sunk in a steel-cyan collar, with a spark for an index.
         {
             contactShadow(g, c, r);
             chamfer(g, c, r, Colour(0xff64c0d6));
-            matte(g, c, r - 1.5f, Colour(0xff236878));
+            matte(g, c, r - 1.5f, Colour(0xff17414c), true);
             edgeLight(g, c, r);
-            indexLine(g, c, angle, r * .6f, r * .92f, line, ricochetSpark);
-            capShadow(g, c, r * .52f);
-            turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            // The ball sits off centre, towards where the knob points, so the whole thing reads as a bearing
+            // that has rolled rather than as a cap with a line on it.
+            const auto ball = polar(c, r * .22f, angle);
+            capShadow(g, ball, r * .56f);
+            chromeDome(g, ball, r * .56f);
+            indexDot(g, c, angle, r * .74f, juce::jmax(1.7f, diameter * .055f), ricochetSpark);
+            edgeLight(g, ball, r * .56f, .7f);
             break;
         }
-        case 27: // FALSE MEMORY: a dusty violet skirt with a lilac index under a polished chrome cap.
+        case 27: // FALSE MEMORY: a soft rubber dome, no metal anywhere, with a dimple pressed into it.
         {
             contactShadow(g, c, r);
-            chamfer(g, c, r, Colour(0xffa294b4));
-            matte(g, c, r - 1.5f, Colour(0xff584a68));
-            edgeLight(g, c, r);
-            indexLine(g, c, angle, r * .6f, r * .92f, line, memoryLilac);
-            capShadow(g, c, r * .52f);
-            turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            chamfer(g, c, r, Colour(0xff6d5f80));
+            matte(g, c, r - 1.4f, Colour(0xff584a68));
+            // A rubber cap has no hard edge: it just swells out of the skirt.
+            ColourGradient soft(Colour(0xff8e7fa6), c.x - r * .4f, c.y - r * .45f,
+                                Colour(0xff40354e), c.x + r * .5f, c.y + r * .7f, true);
+            g.setGradientFill(soft);
+            g.fillEllipse(circle(c, r * .78f));
+            g.setColour(Colours::white.withAlpha(.10f));
+            g.fillEllipse(circle(c.translated(-r * .22f, -r * .26f), r * .3f));
+            // The index is a dimple rather than a painted line: a dark press with a lit lower lip.
+            const auto dimple = polar(c, r * .5f, angle);
+            g.setColour(Colours::black.withAlpha(.5f));
+            g.fillEllipse(circle(dimple, juce::jmax(1.6f, diameter * .055f)));
+            g.setColour(memoryLilac.withAlpha(.75f));
+            g.fillEllipse(circle(dimple.translated(0, -.5f), juce::jmax(1.1f, diameter * .035f)));
             break;
         }
-        case 28: // MOLTING: a chitin green skirt with an amber index under a polished chrome cap.
+        case 28: // MOLTING: three stepped shells, each a little narrower than the last, as something shed.
         {
             contactShadow(g, c, r);
             chamfer(g, c, r, Colour(0xff4fae98));
-            matte(g, c, r - 1.5f, Colour(0xff175a4b));
+            matte(g, c, r - 1.5f, Colour(0xff0f463a));
             edgeLight(g, c, r);
-            indexLine(g, c, angle, r * .6f, r * .92f, line, moltAmber);
-            capShadow(g, c, r * .52f);
-            turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            // Each shell is turned a little further round than the one under it, so the steps spiral.
+            for (int shell = 0; shell < 3; ++shell)
+            {
+                const auto step = r * (.82f - .19f * static_cast<float>(shell));
+                const auto turn = angle + .22f * static_cast<float>(shell);
+                capShadow(g, c, step);
+                chamfer(g, c, step, Colour(0xff2f7a68).brighter(.08f * static_cast<float>(shell)));
+                matte(g, c, step - 1.1f, Colour(0xff17584a).brighter(.1f * static_cast<float>(shell)));
+                // The lip of each shell, lit where it stands away from the one below.
+                Path lip;
+                lip.addCentredArc(c.x, c.y, step - .6f, step - .6f, 0, turn - 1.5f, turn + 1.2f, true);
+                g.setColour(moltAmber.withAlpha(.18f + .1f * static_cast<float>(shell)));
+                g.strokePath(lip, juce::PathStrokeType(1.f));
+            }
+            indexLine(g, c, angle, r * .18f, r * .62f, line, moltAmber);
             break;
         }
-        case 29: // FERAL: a hot rust skirt with an ember index under a polished chrome cap.
+        case 29: // FERAL: a rusted bolt head, six flats and a screwdriver slot where the index would be.
         {
             contactShadow(g, c, r);
-            chamfer(g, c, r, Colour(0xffc06a3e));
-            matte(g, c, r - 1.5f, Colour(0xff6e2d14));
-            edgeLight(g, c, r);
-            indexLine(g, c, angle, r * .6f, r * .92f, line, feralEmber);
-            capShadow(g, c, r * .52f);
-            turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            facetedSkirt(g, c, r, 6, angle, Colour(0xff8d4320));
+            // Rust: a scatter of dark pits that stays put, because it belongs to the knob and not to the frame.
+            juce::Random pitting(0x3ea7);
+            for (int k = 0; k < 26; ++k)
+            {
+                const auto p = polar(c, r * .82f * std::sqrt(pitting.nextFloat()),
+                                     pitting.nextFloat() * twoPi + angle);
+                g.setColour(Colour(0xff35170a).withAlpha(.2f + .4f * pitting.nextFloat()));
+                g.fillEllipse(AreaF(p.x, p.y, .9f + pitting.nextFloat(), .9f + pitting.nextFloat()));
+            }
+            capShadow(g, c, r * .56f);
+            chamfer(g, c, r * .56f, Colour(0xff703420));
+            matte(g, c, r * .56f - 1.f, Colour(0xff4a1f0d));
+            // The slot: cut right across the head, dark with a lit lower edge, and glowing at the pointing end.
+            const auto across = juce::Line<float>(polar(c, r * .5f, angle), polar(c, r * .5f, angle + pi));
+            g.setColour(Colours::black.withAlpha(.8f));
+            g.drawLine(across, juce::jmax(2.f, diameter * .07f));
+            g.setColour(Colour(0xff9c6b4a).withAlpha(.5f));
+            g.drawLine(juce::Line<float>(across.getStart().translated(0, .8f), across.getEnd().translated(0, .8f)),
+                       juce::jmax(1.f, diameter * .025f));
+            indexDot(g, c, angle, r * .5f, juce::jmax(1.4f, diameter * .042f), feralEmber);
             break;
         }
-        case 30: // ALLOY: a cold steel-blue skirt with a pale index under a polished chrome cap.
+        case 30: // ALLOY: two metals in one knob, meeting on the line the knob points along.
         {
             contactShadow(g, c, r);
             chamfer(g, c, r, Colour(0xff6f9ec0));
-            matte(g, c, r - 1.5f, Colour(0xff2a4a66));
+            // Each half is its own metal; the seam between them is the index, which is the card's whole idea.
+            for (int half = 0; half < 2; ++half)
+            {
+                Path side;
+                side.addCentredArc(c.x, c.y, r - 1.4f, r - 1.4f, 0, angle + (half == 0 ? 0.f : pi),
+                                   angle + (half == 0 ? pi : twoPi), true);
+                side.closeSubPath();
+                const auto cold = half == 0;
+                g.setGradientFill(ColourGradient(cold ? Colour(0xff9fc4dd) : Colour(0xffd8b27a),
+                                                 c.x - r * .6f, c.y - r * .6f,
+                                                 cold ? Colour(0xff26425a) : Colour(0xff6b4a21),
+                                                 c.x + r * .6f, c.y + r * .7f, false));
+                g.fillPath(side);
+            }
+            g.setColour(Colours::black.withAlpha(.55f));
+            g.drawLine(juce::Line<float>(polar(c, r - 1.4f, angle), polar(c, r - 1.4f, angle + pi)), 1.4f);
+            g.setColour(alloySteel.withAlpha(.9f));
+            g.drawLine(juce::Line<float>(polar(c, r * .25f, angle), polar(c, r * .9f, angle)),
+                       juce::jmax(1.2f, diameter * .03f));
             edgeLight(g, c, r);
-            indexLine(g, c, angle, r * .6f, r * .92f, line, alloySteel);
-            capShadow(g, c, r * .52f);
-            turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            capShadow(g, c, r * .3f);
+            chromeDome(g, c, r * .3f);
             break;
         }
-        case 24: // Moodring: a plum skirt with a glowing index under a polished chrome cap.
+        case 24: // Moodring: a cut jewel in a plum setting, its facets catching the light as it turns.
         {
             contactShadow(g, c, r);
             chamfer(g, c, r, Colour(0xff8f55ab));
-            matte(g, c, r - 1.5f, Colour(0xff50206a));
+            matte(g, c, r - 1.5f, Colour(0xff3d1854), true);
             edgeLight(g, c, r);
-            indexLine(g, c, angle, r * .6f, r * .92f, line, moodGlow);
-            capShadow(g, c, r * .52f);
-            turned(g, c, r * .52f, Colour(0xff3a3e40), Colour(0xffc6d2d4), 1.1f);
+            // Eight claws hold the stone, as a ring's setting does.
+            for (int claw = 0; claw < 8; ++claw)
+            {
+                const auto a = angle + twoPi * static_cast<float>(claw) / 8.f;
+                g.setColour(Colour(0xffd9b7ea).withAlpha(.25f + .3f * (.5f + .5f * std::cos(a + .8f))));
+                g.drawLine(juce::Line<float>(polar(c, r * .58f, a), polar(c, r * .88f, a)), 1.1f);
+            }
+            capShadow(g, c, r * .6f);
+            // The stone: eight facets, each a different depth of the same colour, so turning it flashes.
+            for (int facet = 0; facet < 8; ++facet)
+            {
+                const auto a0 = angle + twoPi * static_cast<float>(facet) / 8.f;
+                const auto a1 = angle + twoPi * static_cast<float>(facet + 1) / 8.f;
+                Path wedge;
+                wedge.startNewSubPath(c);
+                wedge.lineTo(polar(c, r * .6f, a0));
+                wedge.lineTo(polar(c, r * .6f, a1));
+                wedge.closeSubPath();
+                const auto facing = .5f + .5f * std::cos((a0 + a1) * .5f + 2.2f);
+                g.setColour(Colour(0xff6a2b8c).interpolatedWith(moodGlow, .25f + .6f * facing));
+                g.fillPath(wedge);
+            }
+            g.setColour(Colours::white.withAlpha(.45f));
+            g.fillEllipse(circle(c.translated(-r * .12f, -r * .14f), r * .09f));
+            indexDot(g, c, angle, r * .74f, juce::jmax(1.5f, diameter * .045f), moodGlow);
             break;
         }
-        case 22: // Riptide: a sea-foam skirt with a deep index under a polished chrome cap.
+        case 22: // Riptide: a scalloped rim like water seen from above, over a dished face.
         {
             contactShadow(g, c, r);
-            chamfer(g, c, r, Colour(0xffb9d8cd));
-            matte(g, c, r - 1.5f, Colour(0xff6c968b));
-            edgeLight(g, c, r);
-            indexLine(g, c, angle, r * .6f, r * .92f, line, riptideDeep);
-            capShadow(g, c, r * .52f);
-            turned(g, c, r * .52f, Colour(0xff40524d), Colour(0xffdff2ec), 1.1f);
+            scallopedSkirt(g, c, r, 8, angle, Colour(0xff8fbfb2));
+            matte(g, c, r * .76f, Colour(0xff355a52), true);
+            // Three rings running out from the middle: the bands leaving at their own speeds.
+            for (int ring = 1; ring <= 3; ++ring)
+            {
+                g.setColour(Colour(0xffdff2ec).withAlpha(.1f + .06f * static_cast<float>(ring)));
+                g.drawEllipse(circle(c, r * (.2f + .17f * static_cast<float>(ring))), .9f);
+            }
+            edgeLight(g, c, r * .76f, .7f);
+            indexLine(g, c, angle, r * .24f, r * .72f, line, riptideDeep);
             break;
         }
-        case 21: // Sonic Cell: a scarlet skirt with a coral index under a bone cap.
+        case 21: // Sonic Cell: a hexagonal scarlet cell with a bone dome growing out of the middle of it.
         {
             contactShadow(g, c, r);
-            chamfer(g, c, r, Colour(0xffc0291f));
-            matte(g, c, r - 1.5f, Colour(0xff6c0d09));
-            edgeLight(g, c, r);
-            indexLine(g, c, angle, r * .6f, r * .92f, line, cellCoral);
-            capShadow(g, c, r * .52f);
-            turned(g, c, r * .52f, Colour(0xff6a4038), Colour(0xfff3e7dc), 1.1f);
+            facetedSkirt(g, c, r, 6, angle + .26f, Colour(0xff9c201a));
+            capShadow(g, c, r * .6f);
+            // The dome is bone rather than chrome: this card is alive, not machined.
+            ColourGradient bone(Colour(0xfffcf4ea), c.x - r * .25f, c.y - r * .3f,
+                                Colour(0xff8d7366), c.x + r * .45f, c.y + r * .55f, true);
+            g.setGradientFill(bone);
+            g.fillEllipse(circle(c, r * .6f));
+            // A nucleus, off centre, pointing where the knob points.
+            const auto nucleus = polar(c, r * .22f, angle);
+            g.setColour(Colour(0xff6c0d09).withAlpha(.55f));
+            g.fillEllipse(circle(nucleus, r * .17f));
+            g.setColour(cellCoral.withAlpha(.9f));
+            g.fillEllipse(circle(nucleus, r * .09f));
+            edgeLight(g, c, r * .6f, .8f);
             break;
         }
-        case 20: // Pigment: an ink-black skirt whose index is lit by the hue it sits at, under a chrome cap.
+        case 20: // Pigment: the hue wheel itself, as the knob's rim, under a smoked glass cap.
         {
             contactShadow(g, c, r);
             chamfer(g, c, r, Colour(0xff252a38));
-            matte(g, c, r - 1.5f, Colour(0xff0b0d14));
+            // The rim is the spectrum, turning with the knob: where it points is the colour it is reading.
+            constexpr int wedges = 48;
+            for (int i = 0; i < wedges; ++i)
+            {
+                const auto a0 = angle + twoPi * static_cast<float>(i) / wedges;
+                const auto a1 = angle + twoPi * static_cast<float>(i + 1) / wedges;
+                Path wedge;
+                wedge.startNewSubPath(polar(c, r * .62f, a0));
+                wedge.lineTo(polar(c, r - 1.2f, a0));
+                wedge.lineTo(polar(c, r - 1.2f, a1));
+                wedge.lineTo(polar(c, r * .62f, a1));
+                wedge.closeSubPath();
+                const auto shade = .5f + .5f * std::cos((a0 + a1) * .5f + 2.4f);
+                g.setColour(spectrumColour(static_cast<float>(i) / wedges).withMultipliedBrightness(.55f + .5f * shade));
+                g.fillPath(wedge);
+            }
             edgeLight(g, c, r);
-            // The index takes its colour from where the knob is pointing, so turning one walks the hue wheel.
-            indexLine(g, c, angle, r * .6f, r * .92f, line,
+            capShadow(g, c, r * .62f);
+            // Smoked glass over the middle, so the wheel reads as something under the cap rather than painted on.
+            g.setGradientFill(ColourGradient(Colour(0xff2b3040), c.x - r * .25f, c.y - r * .3f,
+                                             Colour(0xff0b0d14), c.x + r * .4f, c.y + r * .5f, true));
+            g.fillEllipse(circle(c, r * .62f));
+            g.setColour(Colours::white.withAlpha(.12f));
+            g.fillEllipse(circle(c.translated(-r * .2f, -r * .24f), r * .2f));
+            indexLine(g, c, angle, r * .24f, r * .58f, line,
                       spectrumColour(juce::jlimit(0.f, 1.f, (angle + 2.4f) / 4.8f)));
-            capShadow(g, c, r * .52f);
-            turned(g, c, r * .52f, Colour(0xff3c4150), Colour(0xffd0d6e2), 1.1f);
             break;
         }
         case 16: // Distortion: a black skirt with a red index under a scorched steel cap.

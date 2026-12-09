@@ -100,6 +100,7 @@ set(plugin_sources
     Source/RackEditor.cpp
     Source/RackEditor.h
     Source/RetroArt.cpp
+    Source/EffectGuide.cpp
     Source/RetroArt.h
     Source/EffectNames.h
     Source/RackPresets.h

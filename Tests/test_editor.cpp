@@ -1,6 +1,7 @@
 ﻿#include "PresetFile.h"
 #include "Dsp/Tuned.h"
 #include "Dsp/Vocoder.h"
+#include "EffectGuide.h"
 #include "EffectNames.h"
 #include "ModulationTargets.h"
 #include "RackEditor.h"
@@ -1406,6 +1407,243 @@ void checkPatchLinkFollowsItsCards()
     processor.releaseResources();
 }
 
+// The Effects guide covers every card and every knob on it, and names no knob that does not exist.
+//
+// A guide is worth nothing if it goes stale, and prose on screen goes stale silently. This is why the guide is
+// data: the rack's own parameter list is the authority, and a card that grows a knob without a line, or a line
+// left behind by a knob that was renamed, fails here instead of misleading somebody. The shared controls --
+// Active, Mix, the two dots, Tap, Feed, the copy slot and the Motion depths -- are explained once in the
+// guide's components section rather than thirty-one times, so they are exempt.
+void checkTheGuideCoversTheRack()
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    static constexpr std::array<const char*, 10> shared { "_active", "_mix", "_tap", "_feed", "_dry_dot",
+                                                          "_wet_dot", "_slot", "_drift", "_unstable", "_dry" };
+    std::set<juce::String> documented;
+    juce::StringArray unknown, uncategorised;
+    for (const auto& card : rack::guide::cards())
+    {
+        check(card.effect < rack::effectNames.size(), "The guide describes a card that is not in the rack");
+        const juce::String prefix(rack::effectNames[card.effect].prefix);
+        for (const auto& tag : rack::guide::tagsOf(card.effect))
+            if (! rack::guide::categories().contains(tag.trim()))
+                uncategorised.add(juce::String(rack::effectNames[card.effect].name) + ": " + tag);
+        for (const auto& knob : card.knobs)
+        {
+            const juce::String id(knob.id);
+            check(id.startsWith(prefix + "_"), ("The guide files " + id + " under "
+                                                + rack::effectNames[card.effect].name).toRawUTF8());
+            if (owner->getParameters().size() > 0 && ! documented.insert(id).second)
+                unknown.add(id + " (twice)");
+            auto found = false;
+            for (const auto* parameter : owner->getParameters())
+                if (const auto* withId = dynamic_cast<const juce::AudioProcessorParameterWithID*>(parameter))
+                    found = found || withId->paramID == id;
+            if (! found)
+                unknown.add(id);
+        }
+    }
+    check(unknown.isEmpty(), ("The guide names knobs the rack does not have: "
+                              + unknown.joinIntoString(", ")).toRawUTF8());
+    check(uncategorised.isEmpty(), ("The guide files cards under categories the shelf does not list: "
+                                    + uncategorised.joinIntoString(", ")).toRawUTF8());
+    check(rack::guide::cards().size() == rack::effectNames.size(),
+          ("The guide describes " + juce::String(static_cast<int>(rack::guide::cards().size())) + " of "
+           + juce::String(static_cast<int>(rack::effectNames.size())) + " cards").toRawUTF8());
+
+    juce::StringArray missing;
+    for (const auto* parameter : owner->getParameters())
+    {
+        const auto* withId = dynamic_cast<const juce::AudioProcessorParameterWithID*>(parameter);
+        if (withId == nullptr)
+            continue;
+        const auto id = withId->paramID;
+        if (rack::copyOfId(id) != 0)
+            continue;
+        const auto onACard = std::any_of(rack::effectNames.begin(), rack::effectNames.end(),
+                                         [&id](const rack::EffectName& card)
+                                         { return id.startsWith(juce::String(card.prefix) + "_"); });
+        if (! onACard || std::any_of(shared.begin(), shared.end(),
+                                     [&id](const char* tail) { return id.endsWith(tail); }))
+            continue;
+        if (documented.find(id) == documented.end())
+            missing.add(id);
+    }
+    std::cout << "  editor: the guide covers " << documented.size() << " card controls, " << missing.size()
+              << " undocumented\n";
+    check(missing.isEmpty(), ("These card controls have no line in the Effects guide: "
+                              + missing.joinIntoString(", ")).toRawUTF8());
+}
+
+// The two pages the options menu opens: the Effects guide, with its search and its category chips, and the
+// Modulation manager, which lists what is patched and can pull a cable out.
+void checkTheMenuPages()
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto opened = openEditor(processor);
+    auto& editor = *opened;
+    click(editor, "next_preset");
+    auto* surface = control<juce::Component>(editor, "options").getParentComponent();
+    check(surface != nullptr, "The deck's surface could not be found");
+    if (surface == nullptr)
+        return;
+    constexpr int guideCommand = 0x4d534701, managerCommand = 0x4d534702, refreshCommand = 0x4d4d4701;
+
+    // ---- the guide -------------------------------------------------------------------------------------
+    check(find(editor, "effects_guide") == nullptr, "The effects guide was open before anything asked for it");
+    surface->handleCommandMessage(guideCommand);
+    dispatch();
+    auto* page = find(editor, "effects_guide");
+    check(page != nullptr, "The menu did not open the effects guide");
+    if (page == nullptr)
+        return;
+    // How tall the list makes itself is how many entries it is showing.
+    const auto listHeight = [&editor]
+    {
+        auto* found = find(editor, "effects_guide");
+        for (auto* child : found->getChildren())
+            if (auto* viewport = dynamic_cast<juce::Viewport*>(child))
+                if (auto* viewed = viewport->getViewedComponent())
+                    return viewed->getHeight();
+        return 0;
+    };
+    const auto everything = listHeight();
+    check(everything > 2000, ("The guide's list is too short to hold 31 cards: " + juce::String(everything)
+                              + " px").toRawUTF8());
+    auto& search = control<juce::TextEditor>(editor, "guide_search");
+    search.setText("reverb", true);
+    dispatch();
+    const auto reverbs = listHeight();
+    check(reverbs > 100 && reverbs < everything,
+          ("Searching for reverb did not narrow the guide: " + juce::String(reverbs) + " against "
+           + juce::String(everything)).toRawUTF8());
+    search.setText("zzzznothing", true);
+    dispatch();
+    check(listHeight() < 100, "A search that matches nothing still filled the guide");
+    search.setText("", true);
+    dispatch();
+    check(listHeight() == everything, "Clearing the search did not bring the guide back");
+    // A category chip narrows it the same way, and the search and the chips agree about what Reverb means.
+    // The chips are toggles, so the test sets the state a click would set rather than calling onClick.
+    control<juce::TextButton>(editor, "guide_tag_reverb").setToggleState(true, juce::sendNotificationSync);
+    dispatch();
+    const auto tagged = listHeight();
+    check(tagged > 100 && tagged < everything,
+          ("The Reverb chip did not narrow the guide: " + juce::String(tagged)).toRawUTF8());
+    control<juce::TextButton>(editor, "guide_tag_reverb").setToggleState(false, juce::sendNotificationSync);
+    dispatch();
+    std::cout << "  editor: the guide is " << everything << " px of entries, " << reverbs
+              << " searched for reverb and " << tagged << " filtered by the Reverb chip\n";
+    click(editor, "close_effects_guide");
+    dispatch();
+    check(find(editor, "effects_guide") == nullptr, "The effects guide did not close");
+
+    // ---- the modulation manager ------------------------------------------------------------------------
+    drag(editor, "delay_cartridge", centre(editor, "add_slot"));
+    dispatch();
+    surface->handleCommandMessage(managerCommand);
+    dispatch();
+    auto* list = find(editor, "modulation_manager");
+    check(list != nullptr, "The menu did not open the modulation manager");
+    if (list == nullptr)
+        return;
+    list->handleCommandMessage(refreshCommand);
+    dispatch();
+    check(find(editor, "manager_depth_lfo_1_1") != nullptr, "The manager has no row for LFO 1's first route");
+    check(!control<juce::Component>(editor, "manager_depth_lfo_1_1").isVisible(),
+          "The manager showed a row for a route that is patched to nothing");
+    set(processor, "lfo_1_target_1", static_cast<float>(rack::delayFeedbackTarget));
+    set(processor, "lfo_1_depth_1", 40);
+    list->handleCommandMessage(refreshCommand);
+    dispatch();
+    check(control<juce::Component>(editor, "manager_depth_lfo_1_1").isVisible(),
+          "The manager did not show the row for a route that was patched while it was open");
+    check(std::abs(control<juce::Slider>(editor, "manager_depth_lfo_1_1").getValue() - 40.0) < .5,
+          "The manager's depth slider does not read the route's depth");
+    control<juce::Slider>(editor, "manager_depth_lfo_1_1").setValue(-70, juce::sendNotificationSync);
+    dispatch();
+    check(std::abs(value(processor, "lfo_1_depth_1") + 70.f) < .5f,
+          ("Setting the depth in the manager did not reach the route: "
+           + juce::String(value(processor, "lfo_1_depth_1"))).toRawUTF8());
+    click(editor, "manager_pull_lfo_1_1");
+    dispatch();
+    check(juce::roundToInt(value(processor, "lfo_1_target_1")) == 0,
+          "Pull out in the manager did not unpatch the route");
+    list->handleCommandMessage(refreshCommand);
+    dispatch();
+    check(!control<juce::Component>(editor, "manager_depth_lfo_1_1").isVisible(),
+          "The manager kept the row of a route it had just pulled out");
+    click(editor, "close_modulation_manager");
+    dispatch();
+    check(find(editor, "modulation_manager") == nullptr, "The modulation manager did not close");
+    set(processor, "lfo_1_depth_1", 0);
+    processor.releaseResources();
+}
+
+// The shelf's search: a key beside the shelf that opens a row with a field and the category tags, and shows
+// only the cartridges that answer them.
+void checkShelfSearch()
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto opened = openEditor(processor);
+    auto& editor = *opened;
+    click(editor, "next_preset");
+    auto& key = control<juce::TextButton>(editor, "shelf_search_key");
+    const auto onShelf = [&editor]
+    {
+        auto count = 0;
+        for (size_t i = 0; i < rack::effectNames.size(); ++i)
+            if (const auto* card = find(editor, (juce::String(rack::effectNames[i].prefix) + "_cartridge").toRawUTF8()))
+                count += card->isVisible() ? 1 : 0;
+        return count;
+    };
+    check(onShelf() == static_cast<int>(rack::effectNames.size()),
+          ("The shelf did not start with every cartridge on it: " + juce::String(onShelf())).toRawUTF8());
+    check(! find(editor, "shelf_search")->isVisible(), "The shelf's search row was open before it was asked for");
+
+    key.setToggleState(true, juce::sendNotificationSync);
+    dispatch();
+    check(find(editor, "shelf_search")->isVisible(), "The search key did not open the shelf's search row");
+    auto& field = control<juce::TextEditor>(editor, "shelf_search");
+    field.setText("reverb", true);
+    dispatch();
+    const auto searched = onShelf();
+    check(searched > 0 && searched < static_cast<int>(rack::effectNames.size()),
+          ("Searching the shelf for reverb left " + juce::String(searched) + " cartridges on it").toRawUTF8());
+    // Halo is a reverb and Ember is not: that is the whole promise of the thing.
+    check(find(editor, "reverb_cartridge")->isVisible(), "Searching for reverb hid Halo");
+    check(! find(editor, "saturation_cartridge")->isVisible(), "Searching for reverb left Ember on the shelf");
+    field.setText("", true);
+    dispatch();
+    check(onShelf() == static_cast<int>(rack::effectNames.size()), "Clearing the search did not refill the shelf");
+
+    // A tag does the same, and two lit tags ask for both at once.
+    control<juce::TextButton>(editor, "shelf_tag_flipmatik").setToggleState(true, juce::sendNotificationSync);
+    dispatch();
+    const auto strange = onShelf();
+    check(find(editor, "feral_cartridge")->isVisible(), "The FLIPMATIK tag hid FERAL");
+    check(! find(editor, "tremolo_cartridge")->isVisible(), "The FLIPMATIK tag left Shiver on the shelf");
+    control<juce::TextButton>(editor, "shelf_tag_distortion").setToggleState(true, juce::sendNotificationSync);
+    dispatch();
+    const auto both = onShelf();
+    check(both > 0 && both < strange,
+          ("Two lit tags did not narrow the shelf further: " + juce::String(both) + " against "
+           + juce::String(strange)).toRawUTF8());
+    check(find(editor, "feral_cartridge")->isVisible(), "FERAL is a strange distortion and was hidden");
+    std::cout << "  editor: the shelf shows " << searched << " for reverb, " << strange << " for FLIPMATIK and "
+              << both << " for FLIPMATIK and Distortion together\n";
+
+    // Closing the row puts every cartridge back, whatever was typed or lit.
+    key.setToggleState(false, juce::sendNotificationSync);
+    dispatch();
+    check(onShelf() == static_cast<int>(rack::effectNames.size()),
+          "Closing the search row left the shelf filtered");
+    check(! find(editor, "shelf_search")->isVisible(), "The search row stayed open");
+    processor.releaseResources();
+}
+
 void checkEveryCardKnobHasATarget()
 {
     const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
@@ -2674,6 +2912,9 @@ int main(int argc, char** argv)
         checkPanelRings();
         checkDryDotSaysWhenItIsIdle();
         checkPatchLinkFollowsItsCards();
+        checkTheGuideCoversTheRack();
+        checkTheMenuPages();
+        checkShelfSearch();
         checkEveryTargetNamesItsKnob();
         checkEveryKnobPatches();
         checkCardDotsTakeCables();

@@ -1,5 +1,6 @@
 #include "ModulationTargets.h"
 #include "RackEditor.h"
+#include "EffectGuide.h"
 #include "EffectNames.h"
 #include "RackPresets.h"
 #include "PresetLibrary.h"
@@ -74,8 +75,16 @@ void label(juce::Label& control, float size, juce::Colour colour, bool bold = fa
 enum class ButtonFace
 {
     selector, toggle, lamp, previous, next, options, controls, close, generate, presetName,
-    inspectorToggle, inspectorClose, dice
+    inspectorToggle, inspectorClose, dice, search, chip
 };
+
+// A category chip's own type face, so the thing that measures one and the thing that draws it cannot disagree
+// about how wide its word is.
+inline juce::Font chipFont() { return readoutFont(9.5f); }
+inline int chipWidth(const juce::String& word)
+{
+    return juce::jmax(34, juce::roundToInt(juce::GlyphArrangement::getStringWidth(chipFont(), word)) + 16);
+}
 
 void styleButton(juce::TextButton& control, ButtonFace face)
 {
@@ -1364,6 +1373,43 @@ public:
                         { die.getX() + die.getWidth() * fx, die.getY() + die.getHeight() * fy }));
                 break;
             }
+            case ButtonFace::chip:
+            {
+                // A category tag: a pill that lights in its own colour when it is on. FLIPMATIK gets the
+                // strange cards' pink, so the tag that means "nothing else does this" is not one of a row of
+                // identical blue ones.
+                const auto on = button.getToggleState();
+                const auto accent = button.getButtonText().equalsIgnoreCase("FLIPMATIK") ? juce::Colour(0xffff6fae)
+                                                                                         : juce::Colour(0xff46c4e0);
+                const auto pill = bounds.toFloat().reduced(.5f);
+                g.setColour((on ? accent.withAlpha(.30f) : juce::Colour(0xff10181d)).withMultipliedAlpha(opacity));
+                g.fillRoundedRectangle(pill, pill.getHeight() * .5f);
+                g.setColour(accent.withAlpha((on ? .95f : button.isOver() ? .6f : .3f) * opacity));
+                g.drawRoundedRectangle(pill, pill.getHeight() * .5f, on ? 1.2f : .9f);
+                g.setFont(chipFont());
+                g.setColour((on ? juce::Colours::white : accent.withAlpha(button.isOver() ? .95f : .75f))
+                                .withMultipliedAlpha(opacity));
+                g.drawText(button.getButtonText(), bounds, juce::Justification::centred, false);
+                break;
+            }
+            case ButtonFace::search:
+            {
+                // A magnifier, lit while the shelf's search row is open. Drawn rather than drawn from a file:
+                // every other key on this surface is, and an icon that is a glyph in a font goes wrong on a
+                // machine that has not got that font.
+                const auto lit = button.getToggleState() || button.isOver() || button.isDown();
+                const auto side = juce::jmin(bounds.getWidth(), bounds.getHeight()) * .74f;
+                auto glass = bounds.toFloat().withSizeKeepingCentre(side, side);
+                const auto lens = glass.removeFromTop(side * .72f).removeFromLeft(side * .72f).reduced(.6f);
+                g.setColour(juce::Colours::black.withAlpha(.45f * opacity));
+                g.drawEllipse(lens.translated(.6f, 1.f), 1.6f);
+                g.setColour(cream.withAlpha((lit ? .98f : .62f) * opacity));
+                g.drawEllipse(lens, 1.6f);
+                const auto handle = lens.getCentre()
+                                  + juce::Point<float>(lens.getWidth(), lens.getHeight()) * .36f;
+                g.drawLine(juce::Line<float>(handle, handle + juce::Point<float>(side * .26f, side * .26f)), 1.8f);
+                break;
+            }
             case ButtonFace::inspectorClose: art.drawInspectorClose(g, bounds, opacity); break;
             case ButtonFace::inspectorToggle:
                 art.drawInspectorSwitch(g, bounds, button.getToggleState(), opacity);
@@ -1384,6 +1430,7 @@ public:
             drawInspectorSwitchText(g, button);
             return;
         }
+        // The chip draws its own word, in its own colour, with its background (see drawButtonBackground).
         if (face != ButtonFace::selector && face != ButtonFace::presetName)
             return;
         const auto bounds = button.getLocalBounds();
@@ -1570,7 +1617,9 @@ private:
             case ButtonFace::controls:
             case ButtonFace::close:
             case ButtonFace::dice:
+            case ButtonFace::search:
             case ButtonFace::toggle: area = fitted(area, 1.f).reduced(1); break;
+            case ButtonFace::chip: break;
             case ButtonFace::selector:
             case ButtonFace::presetName: break;
         }
@@ -9830,6 +9879,586 @@ private:
     juce::Rectangle<float> headerArea, noteArea, captionArea;
 };
 
+
+// The Effects guide: what every card is for and what each of its knobs does, in plain words, with the
+// categories beside each name and a search that reaches all of it. The text is data (see EffectGuide.h), the
+// rack's own parameter list supplies every knob's name, and the editor suite checks the two against each other,
+// so a card cannot grow a knob this page does not explain.
+class GuidePage final : public juce::Component
+{
+public:
+    explicit GuidePage(juce::AudioProcessorValueTreeState& parameters)
+    {
+        setComponentID("effects_guide");
+        setTitle("Effects guide");
+        styleButton(close, ButtonFace::inspectorClose);
+        close.setTitle("Close the effects guide");
+        close.setComponentID("close_effects_guide");
+        addAndMakeVisible(close);
+
+        search.setComponentID("guide_search");
+        search.setTitle("Search the effects guide");
+        search.setMultiLine(false);
+        search.setReturnKeyStartsNewLine(false);
+        search.setTextToShowWhenEmpty("Search effects, categories or knobs", juce::Colour(0xff6f8088));
+        search.setFont(readoutFont(12.f));
+        search.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff060b0e));
+        search.setColour(juce::TextEditor::outlineColourId, juce::Colour(0x40ffffff));
+        search.setColour(juce::TextEditor::focusedOutlineColourId, juce::Colour(0x80ffffff));
+        search.setColour(juce::TextEditor::textColourId, juce::Colour(0xffe4eef2));
+        search.setColour(juce::TextEditor::highlightColourId, juce::Colour(0x4046c4e0));
+        search.onTextChange = [this] { filter(); };
+        addAndMakeVisible(search);
+
+        // One chip per category. Several may be lit at once: a card has to answer to every lit chip, so
+        // Reverb and FLIPMATIK together asks for the strange reverbs rather than for both lists at once.
+        for (const auto& name : guide::categories())
+        {
+            auto chip = std::make_unique<juce::TextButton>(name);
+            chip->setComponentID("guide_tag_" + name.toLowerCase());
+            chip->setClickingTogglesState(true);
+            styleButton(*chip, ButtonFace::chip);
+            chip->onClick = [this] { filter(); };
+            addAndMakeVisible(*chip);
+            tags.push_back(std::move(chip));
+        }
+
+        addAndMakeVisible(view);
+        view.setViewedComponent(&body, false);
+        view.setScrollBarsShown(true, false);
+        view.setScrollBarThickness(8);
+        body.owner = this;
+
+        // Every card, in the rack's own order, with the rack's own name for each knob.
+        for (const auto& card : guide::cards())
+        {
+            if (card.effect >= modules.size())
+                continue;
+            Entry entry;
+            entry.effect = card.effect;
+            entry.name = juce::String(modules[card.effect].name).toUpperCase();
+            entry.tags = juce::String(card.tags);
+            entry.says = juce::String(card.says);
+            for (const auto& knob : card.knobs)
+            {
+                const auto* parameter = parameters.getParameter(knob.id);
+                auto name = parameter != nullptr ? parameter->getName(100) : juce::String(knob.id);
+                // The rack's names carry the card's own name ("Halo Decay"); on the card's own page it is
+                // already in the heading, so only the knob is left.
+                const juce::String own(modules[card.effect].name);
+                if (name.startsWith(own + " "))
+                    name = name.substring(own.length() + 1);
+                entry.knobs.push_back({ name.toUpperCase(), juce::String(knob.says) });
+            }
+            entries.push_back(std::move(entry));
+        }
+        // Then the parts of the rack that are not cards at all.
+        for (const auto& part : guide::parts())
+        {
+            Entry entry;
+            entry.effect = modules.size();
+            entry.name = juce::String(part.name).toUpperCase();
+            entry.tags = juce::String(part.tags);
+            entry.says = juce::String(part.says);
+            entries.push_back(std::move(entry));
+        }
+        filter();
+    }
+
+    juce::TextButton close;
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        g.setColour(juce::Colour(0xff0b1216));
+        g.fillRoundedRectangle(area, 8);
+        g.setColour(juce::Colours::black.withAlpha(.75f));
+        g.drawRoundedRectangle(area, 8, 1.4f);
+        g.setColour(juce::Colours::white.withAlpha(.08f));
+        g.drawRoundedRectangle(area.reduced(1.4f), 7, 1);
+        retro::title(g, headerArea.toNearestInt(), "EFFECTS GUIDE", modules.size(), 20.f);
+        g.setFont(readoutFont(10.f));
+        g.setColour(juce::Colour(0xff8fa3ad));
+        g.drawText(juce::String(shown) + " of " + juce::String(static_cast<int>(entries.size())) + " entries",
+                   countArea.toNearestInt(), juce::Justification::centredRight);
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced(14, 12);
+        close.setBounds(juce::Rectangle<int>(18, 18).withX(getWidth() - 32).withY(12));
+        headerArea = area.removeFromTop(26).toFloat();
+        area.removeFromTop(8);
+        auto searchRow = area.removeFromTop(24);
+        countArea = searchRow.removeFromRight(110).toFloat();
+        search.setBounds(searchRow.removeFromLeft(juce::jmin(320, searchRow.getWidth())));
+        area.removeFromTop(8);
+        // The chips wrap onto as many rows as they need, so the page does not care how many categories there are.
+        auto chipRow = area.removeFromTop(0);
+        auto x = area.getX();
+        auto y = area.getY();
+        const auto rowHeight = 20, gap = 5;
+        for (auto& chip : tags)
+        {
+            const auto width = chipWidth(chip->getButtonText());
+            if (x + width > area.getRight())
+            {
+                x = area.getX();
+                y += rowHeight + gap;
+            }
+            chip->setBounds(x, y, width, rowHeight);
+            x += width + gap;
+        }
+        juce::ignoreUnused(chipRow);
+        area.removeFromTop(y + rowHeight + 10 - area.getY());
+        view.setBounds(area);
+        body.setSize(area.getWidth() - 10, body.wanted(area.getWidth() - 10));
+    }
+
+private:
+    struct Entry
+    {
+        size_t effect = 0;
+        juce::String name, tags, says;
+        std::vector<std::pair<juce::String, juce::String>> knobs;
+        bool visible = true;
+    };
+
+    // One wrapped paragraph, measured and drawn the same way, so the page's height is what it actually needs.
+    static juce::TextLayout wrap(const juce::String& text, float size, juce::Colour colour, float width,
+                                 bool bold = false)
+    {
+        juce::AttributedString attributed;
+        attributed.setWordWrap(juce::AttributedString::byWord);
+        attributed.append(text, bold ? readoutFont(size).boldened() : readoutFont(size), colour);
+        juce::TextLayout layout;
+        layout.createLayout(attributed, juce::jmax(40.f, width));
+        return layout;
+    }
+
+    void filter()
+    {
+        const auto typed = search.getText().trim();
+        juce::StringArray wanted;
+        for (const auto& chip : tags)
+            if (chip->getToggleState())
+                wanted.add(chip->getButtonText());
+        shown = 0;
+        for (auto& entry : entries)
+        {
+            const auto isCard = entry.effect < modules.size();
+            auto fits = true;
+            for (const auto& tag : wanted)
+                fits = fits && entry.tags.containsIgnoreCase(tag);
+            if (fits && typed.isNotEmpty())
+                fits = isCard ? guide::matches(entry.effect, typed)
+                              : entry.name.containsIgnoreCase(typed) || entry.says.containsIgnoreCase(typed)
+                                    || entry.tags.containsIgnoreCase(typed);
+            entry.visible = fits;
+            shown += fits ? 1 : 0;
+        }
+        body.setSize(view.getWidth() - 10, body.wanted(view.getWidth() - 10));
+        body.repaint();
+        repaint();
+    }
+
+    // The scrolled list. It measures itself from the same layouts it draws, so nothing is ever cut off.
+    class Body final : public juce::Component
+    {
+    public:
+        GuidePage* owner = nullptr;
+
+        int wanted(int width)
+        {
+            return owner != nullptr ? owner->run(nullptr, static_cast<float>(width)) : 10;
+        }
+
+        void paint(juce::Graphics& g) override
+        {
+            if (owner != nullptr)
+                owner->run(&g, static_cast<float>(getWidth()));
+        }
+    };
+
+    // Lays the list out, and draws it when given a Graphics: one pass, so the measuring and the drawing can
+    // never disagree about where a line goes.
+    int run(juce::Graphics* g, float width)
+    {
+        const auto left = 4.f, textWidth = width - 16.f;
+        auto y = 2.f;
+        auto first = true;
+        for (const auto& entry : entries)
+        {
+            if (!entry.visible)
+                continue;
+            if (!first)
+            {
+                if (g != nullptr)
+                {
+                    g->setColour(juce::Colours::white.withAlpha(.07f));
+                    g->fillRect(left, y + 6.f, textWidth, 1.f);
+                }
+                y += 16.f;
+            }
+            first = false;
+            const auto heading = wrap(entry.name, 13.f, juce::Colour(0xfff2f7f9), textWidth * .62f, true);
+            if (g != nullptr)
+            {
+                heading.draw(*g, juce::Rectangle<float>(left, y, textWidth * .62f, heading.getHeight()));
+                // The categories, as chips, at the right of the heading: the answer to "what kind of thing is
+                // this card" without reading a word of the description.
+                auto x = width - 12.f;
+                const auto words = juce::StringArray::fromTokens(entry.tags, ",", "");
+                for (int i = words.size(); --i >= 0;)
+                {
+                    const auto word = words[i].trim();
+                    const auto chipWidth = juce::GlyphArrangement::getStringWidth(readoutFont(9.5f), word) + 12.f;
+                    const juce::Rectangle<float> chip(x - chipWidth, y + 1.f, chipWidth, 14.f);
+                    const auto accent = word.equalsIgnoreCase("FLIPMATIK") ? juce::Colour(0xffff6fae)
+                                                                           : juce::Colour(0xff46c4e0);
+                    g->setColour(accent.withAlpha(.16f));
+                    g->fillRoundedRectangle(chip, 3.f);
+                    g->setColour(accent.withAlpha(.85f));
+                    g->setFont(readoutFont(9.5f));
+                    g->drawText(word, chip, juce::Justification::centred);
+                    x -= chipWidth + 4.f;
+                }
+            }
+            y += juce::jmax(heading.getHeight(), 16.f) + 4.f;
+            const auto says = wrap(entry.says, 11.5f, juce::Colour(0xffc4d4dc), textWidth);
+            if (g != nullptr)
+                says.draw(*g, juce::Rectangle<float>(left, y, textWidth, says.getHeight()));
+            y += says.getHeight() + 6.f;
+            for (const auto& [name, says2] : entry.knobs)
+            {
+                const auto nameWidth = 124.f;
+                const auto label = wrap(name, 10.5f, juce::Colour(0xff8fd8e6), nameWidth - 8.f, true);
+                const auto line = wrap(says2, 11.f, juce::Colour(0xffa8bcc6), textWidth - nameWidth);
+                const auto height = juce::jmax(label.getHeight(), line.getHeight());
+                if (g != nullptr)
+                {
+                    label.draw(*g, juce::Rectangle<float>(left + 6.f, y, nameWidth - 8.f, label.getHeight()));
+                    line.draw(*g, juce::Rectangle<float>(left + nameWidth, y, textWidth - nameWidth, line.getHeight()));
+                }
+                y += height + 3.f;
+            }
+        }
+        if (first && g != nullptr)
+        {
+            g->setColour(juce::Colour(0xff6f8088));
+            g->setFont(readoutFont(12.f));
+            g->drawText("Nothing matches that.", juce::Rectangle<float>(left, 20.f, textWidth, 20.f),
+                        juce::Justification::centred);
+        }
+        return juce::roundToInt(y + 8.f);
+    }
+
+    std::vector<Entry> entries;
+    std::vector<std::unique_ptr<juce::TextButton>> tags;
+    juce::TextEditor search;
+    juce::Viewport view;
+    Body body;
+    juce::Rectangle<float> headerArea, countArea;
+    int shown = 0;
+};
+
+
+// The Modulation manager: every patch in the rack on one page. Which modulator, which knob, which copy of the
+// card, how deep, which way and whether it is live -- all of it settable here, and a key that pulls the cable
+// out. Patching is still done by dragging a cable onto a knob; this is where you see what you have patched and
+// change it without hunting the deck for the knob.
+class ModulationManager final : public juce::Component, private juce::Timer
+{
+public:
+    ModulationManager(juce::AudioProcessorValueTreeState& parameters,
+                      std::function<juce::String(int target)> nameOfTarget)
+        : state(parameters), nameOf(std::move(nameOfTarget))
+    {
+        setComponentID("modulation_manager");
+        setTitle("Modulation manager");
+        styleButton(close, ButtonFace::inspectorClose);
+        close.setTitle("Close the modulation manager");
+        close.setComponentID("close_modulation_manager");
+        addAndMakeVisible(close);
+        addAndMakeVisible(view);
+        view.setViewedComponent(&rows, false);
+        view.setScrollBarsShown(true, false);
+        view.setScrollBarThickness(8);
+        rows.onPaint = [this](juce::Graphics& g) { paintRows(g); };
+
+        for (size_t source = 0; source < sourcePrefixes.size(); ++source)
+            for (int slot = 1; slot <= 4; ++slot)
+            {
+                const juce::String prefix(sourcePrefixes[source]);
+                const auto suffix = juce::String(slot);
+                auto row = std::make_unique<Row>();
+                row->source = source;
+                row->slot = slot;
+                row->target = state.getRawParameterValue(prefix + "target_" + suffix);
+
+                row->depth.setSliderStyle(juce::Slider::LinearHorizontal);
+                row->depth.setTextBoxStyle(juce::Slider::TextBoxRight, false, 52, 18);
+                row->depth.setComponentID("manager_depth_" + prefix + suffix);
+                row->depth.setTitle(prefix.toUpperCase() + "depth " + suffix);
+                row->depth.setColour(juce::Slider::thumbColourId, juce::Colour(sourceColours[source]));
+                row->depth.setColour(juce::Slider::trackColourId, juce::Colour(sourceColours[source]).withAlpha(.5f));
+                rows.addChildComponent(row->depth);
+                row->depthLink = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
+                    state, prefix + "depth_" + suffix, row->depth);
+
+                if (auto* polarity = dynamic_cast<juce::AudioParameterChoice*>(state.getParameter(prefix + "polarity_" + suffix)))
+                {
+                    row->way.addItemList(polarity->choices, 1);
+                    row->way.setComponentID("manager_way_" + prefix + suffix);
+                    row->way.setTitle(polarity->getName(100));
+                    row->way.getProperties().set("cassette_header_text", true);
+                    row->way.setJustificationType(juce::Justification::centred);
+                    row->way.setMouseClickGrabsKeyboardFocus(false);
+                    rows.addChildComponent(row->way);
+                    row->wayLink = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
+                        state, prefix + "polarity_" + suffix, row->way);
+                }
+                if (auto* copy = dynamic_cast<juce::AudioParameterChoice*>(state.getParameter(prefix + "copy_" + suffix)))
+                {
+                    row->copy.addItemList(copy->choices, 1);
+                    row->copy.setComponentID("manager_copy_" + prefix + suffix);
+                    row->copy.setTitle(copy->getName(100));
+                    row->copy.getProperties().set("cassette_header_text", true);
+                    row->copy.setJustificationType(juce::Justification::centred);
+                    row->copy.setMouseClickGrabsKeyboardFocus(false);
+                    rows.addChildComponent(row->copy);
+                    row->copyLink = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
+                        state, prefix + "copy_" + suffix, row->copy);
+                }
+                // Only the Macro and the pad's two macros have a switch on each route; for the others the
+                // modulator's own Active switch covers all four, and there is nothing per-route to show.
+                if (state.getParameter(prefix + "active_" + suffix) != nullptr)
+                {
+                    row->live.setComponentID("manager_live_" + prefix + suffix);
+                    row->live.setButtonText("On");
+                    row->live.setClickingTogglesState(true);
+                    row->live.setMouseClickGrabsKeyboardFocus(false);
+                    row->live.getProperties().set("cassette_header_text", true);
+                    rows.addChildComponent(row->live);
+                    row->liveLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+                        state, prefix + "active_" + suffix, row->live);
+                }
+                row->pull.setButtonText("Pull out");
+                row->pull.setComponentID("manager_pull_" + prefix + suffix);
+                styleButton(row->pull, ButtonFace::chip);
+                row->pull.onClick = [this, prefix, suffix]
+                {
+                    if (auto* parameter = state.getParameter(prefix + "target_" + suffix))
+                    {
+                        parameter->beginChangeGesture();
+                        parameter->setValueNotifyingHost(0.f);
+                        parameter->endChangeGesture();
+                    }
+                    if (onChange)
+                        onChange();
+                };
+                rows.addChildComponent(row->pull);
+                list.push_back(std::move(row));
+            }
+        startTimerHz(12);
+        layoutRows();
+    }
+
+    juce::TextButton close;
+    // A cable pulled out here has to be taken off the deck's drawing as well.
+    std::function<void()> onChange;
+
+    // Test hook: the page follows the rack on a timer, and a test has no wall clock to wait on.
+    static constexpr int refreshCommand = 0x4d4d4701;
+    void handleCommandMessage(int command) override { if (command == refreshCommand) follow(); }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        g.setColour(juce::Colour(0xff0b1216));
+        g.fillRoundedRectangle(area, 8);
+        g.setColour(juce::Colours::black.withAlpha(.75f));
+        g.drawRoundedRectangle(area, 8, 1.4f);
+        g.setColour(juce::Colours::white.withAlpha(.08f));
+        g.drawRoundedRectangle(area.reduced(1.4f), 7, 1);
+        retro::title(g, headerArea.toNearestInt(), "MODULATION", modules.size(), 20.f);
+        g.setFont(readoutFont(10.f));
+        g.setColour(juce::Colour(0xffc4d4dc));
+        const auto note = noteArea.toNearestInt();
+        const auto half = note.getHeight() / 2;
+        g.drawText("Drag a cable from a modulator's jack onto a knob to patch it. Everything patched is here.",
+                   note.withHeight(half), juce::Justification::centred);
+        g.setColour(juce::Colour(0xff8fa3ad));
+        g.drawText("Depth is how far the knob is moved; Both ways swings either side of where you left it.",
+                   note.withHeight(half).translated(0, half), juce::Justification::centred);
+        g.setFont(readoutFont(10.5f));
+        g.setColour(juce::Colour(0xffb9c8d0));
+        const auto captions = captionArea.toNearestInt();
+        auto x = captions.getX();
+        for (const auto& [caption, width] : columns())
+        {
+            g.drawText(caption, captions.withX(x).withWidth(width),
+                       caption == "FROM" || caption == "KNOB" ? juce::Justification::centredLeft
+                                                              : juce::Justification::centred);
+            x += width + columnGap;
+        }
+        if (patched == 0)
+        {
+            g.setColour(juce::Colour(0xff6f8088));
+            g.setFont(readoutFont(12.f));
+            g.drawText("Nothing is patched. Drag a cable from a jack onto any knob.", view.getBounds(),
+                       juce::Justification::centred);
+        }
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced(14, 12);
+        close.setBounds(juce::Rectangle<int>(18, 18).withX(getWidth() - 32).withY(12));
+        headerArea = area.removeFromTop(26).toFloat();
+        noteArea = area.removeFromTop(30).toFloat();
+        captionArea = area.removeFromTop(16).toFloat();
+        view.setBounds(area);
+        rows.setSize(area.getWidth() - 10, juce::jmax(area.getHeight(), 30 + patched * rowHeight));
+        layoutRows();
+    }
+
+private:
+    static constexpr int rowHeight = 26, columnGap = 6;
+
+    struct Row
+    {
+        size_t source = 0;
+        int slot = 1;
+        const std::atomic<float>* target = nullptr;
+        juce::Slider depth;
+        juce::ComboBox way, copy;
+        juce::ToggleButton live;
+        juce::TextButton pull;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> depthLink;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> wayLink, copyLink;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> liveLink;
+        int shownAt = -1;  // which line it is on, or -1 while this route is patched to nothing
+    };
+
+    class Rows final : public juce::Component
+    {
+    public:
+        std::function<void(juce::Graphics&)> onPaint;
+        void paint(juce::Graphics& g) override { if (onPaint) onPaint(g); }
+    };
+
+    std::vector<std::pair<juce::String, int>> columns() const
+    {
+        const auto width = juce::jmax(360, view.getWidth() - 10);
+        // Everything but the knob's name is a fixed width; the name takes what is left, because it is the one
+        // column whose content has no bound. Getting this wrong pushed Direction and the Pull out key off the
+        // right of the page.
+        constexpr auto fixed = 96 + 54 + 150 + 86 + 96 + 5 * columnGap;
+        return { { "FROM", 96 }, { "KNOB", juce::jmax(120, width - fixed) }, { "COPY", 54 },
+                 { "DEPTH", 150 }, { "DIRECTION", 86 }, { "", 96 } };
+    }
+
+    void layoutRows()
+    {
+        const auto places = columns();
+        auto line = 0;
+        for (auto& row : list)
+        {
+            const auto on = row->shownAt >= 0;
+            for (auto* part : { static_cast<juce::Component*>(&row->depth), static_cast<juce::Component*>(&row->way),
+                                static_cast<juce::Component*>(&row->copy), static_cast<juce::Component*>(&row->live),
+                                static_cast<juce::Component*>(&row->pull) })
+                part->setVisible(on && part->getParentComponent() != nullptr);
+            if (!on)
+                continue;
+            const auto y = 4 + line * rowHeight;
+            auto x = 0;
+            for (size_t column = 0; column < places.size(); ++column)
+            {
+                const auto place = juce::Rectangle<int>(x, y, places[column].second, rowHeight - 5);
+                if (column == 2)
+                    row->copy.setBounds(place.reduced(4, 1));
+                else if (column == 3)
+                    row->depth.setBounds(place);
+                else if (column == 4)
+                    row->way.setBounds(place.reduced(2, 1));
+                else if (column == 5)
+                {
+                    // The per-route switch, where the modulator has one, sits in front of the Pull out key.
+                    const auto hasSwitch = row->live.getParentComponent() != nullptr;
+                    row->live.setBounds(place.withWidth(22).reduced(1, 2));
+                    row->pull.setBounds(place.withTrimmedLeft(hasSwitch ? 26 : 0).withWidth(66).reduced(1, 2));
+                }
+                x += places[column].second + columnGap;
+            }
+            ++line;
+        }
+    }
+
+    void paintRows(juce::Graphics& g)
+    {
+        const auto places = columns();
+        for (const auto& row : list)
+        {
+            if (row->shownAt < 0)
+                continue;
+            const auto y = 4 + row->shownAt * rowHeight;
+            const auto colour = juce::Colour(sourceColours[row->source]);
+            const juce::Rectangle<int> band(0, y, rows.getWidth(), rowHeight - 5);
+            g.setColour(juce::Colours::white.withAlpha(row->shownAt % 2 == 0 ? .035f : .015f));
+            g.fillRoundedRectangle(band.toFloat(), 3.f);
+            // The modulator's own colour, so a row is recognised by the same colour as its cable on the deck.
+            g.setColour(colour);
+            g.fillRoundedRectangle(juce::Rectangle<float>(4.f, static_cast<float>(y) + 5.f, 3.f, 11.f), 1.5f);
+            g.setFont(readoutFont(10.5f));
+            g.drawText(juce::String(ModDrawer::names[row->source]) + " " + juce::String(row->slot),
+                       band.withX(12).withWidth(places[0].second - 12), juce::Justification::centredLeft);
+            g.setColour(juce::Colour(0xffdfe9ed));
+            g.setFont(readoutFont(11.f));
+            const auto target = row->target != nullptr
+                                  ? juce::roundToInt(row->target->load(std::memory_order_relaxed)) : 0;
+            g.drawText(nameOf != nullptr ? nameOf(target) : juce::String(target),
+                       band.withX(places[0].second + columnGap).withWidth(places[1].second),
+                       juce::Justification::centredLeft, true);
+        }
+    }
+
+    void timerCallback() override { follow(); }
+
+    void follow()
+    {
+        // Which routes are patched changes while this page is open: a cable dropped on a knob on the deck
+        // behind it has to show up here.
+        auto line = 0, live = 0;
+        auto moved = false;
+        for (auto& row : list)
+        {
+            const auto target = row->target != nullptr
+                                  ? juce::roundToInt(row->target->load(std::memory_order_relaxed)) : 0;
+            const auto place = target > 0 ? line++ : -1;
+            moved = moved || std::exchange(row->shownAt, place) != place;
+            live += target > 0 ? 1 : 0;
+        }
+        if (!moved && live == patched)
+            return;
+        patched = live;
+        rows.setSize(juce::jmax(360, view.getWidth() - 10),
+                     juce::jmax(view.getHeight(), 30 + patched * rowHeight));
+        layoutRows();
+        rows.repaint();
+        repaint();
+    }
+
+    juce::AudioProcessorValueTreeState& state;
+    std::function<juce::String(int)> nameOf;
+    std::vector<std::unique_ptr<Row>> list;
+    juce::Viewport view;
+    Rows rows;
+    juce::Rectangle<float> headerArea, noteArea, captionArea;
+    int patched = 0;
+};
+
 // Patch cables from the master section's jacks to the knobs on the cards. Each cable is one of the four routes of
 // LFO 1, LFO 2 or the Macro, so it is saved, recalled and automated like any other setting. Drag from a jack to a
 // knob to patch it; drag a plug to another knob to move it, or off into the open to pull it out. Over a plug the
@@ -11119,6 +11748,54 @@ public:
             };
             shelfStrip.addAndMakeVisible(card);
         }
+        // The shelf's search: a key at the left of the tray, outside the scrolling strip, that opens a row of
+        // its own with a field and the guide's own category tags. Thirty-one cartridges is more than a producer
+        // can scan, and the useful question is usually "what have I got that is a reverb" or "where are the
+        // strange ones" -- which is what the tags answer in one click.
+        styleButton(shelfSearchKey, ButtonFace::search);
+        shelfSearchKey.setComponentID("shelf_search_key");
+        shelfSearchKey.setTitle("Search the cartridge shelf");
+        shelfSearchKey.setTooltip("Search the shelf by name, by category or by what a knob does.");
+        shelfSearchKey.setClickingTogglesState(true);
+        shelfSearchKey.setMouseClickGrabsKeyboardFocus(false);
+        shelfSearchKey.onClick = [this]
+        {
+            const auto open = shelfSearchKey.getToggleState();
+            if (!open)
+            {
+                shelfSearch.setText({}, false);
+                for (auto& chip : shelfTags)
+                    chip->setToggleState(false, juce::dontSendNotification);
+            }
+            filterShelf();
+            if (open)
+                shelfSearch.grabKeyboardFocus();
+        };
+        addAndMakeVisible(shelfSearchKey);
+        shelfSearch.setComponentID("shelf_search");
+        shelfSearch.setTitle("Search the cartridge shelf");
+        shelfSearch.setMultiLine(false);
+        shelfSearch.setReturnKeyStartsNewLine(false);
+        shelfSearch.setTextToShowWhenEmpty("Name, category or knob", juce::Colour(0xff6f8088));
+        shelfSearch.setFont(readoutFont(11.5f));
+        shelfSearch.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff060b0e));
+        shelfSearch.setColour(juce::TextEditor::outlineColourId, juce::Colour(0x40ffffff));
+        shelfSearch.setColour(juce::TextEditor::focusedOutlineColourId, juce::Colour(0x80ffffff));
+        shelfSearch.setColour(juce::TextEditor::textColourId, juce::Colour(0xffe4eef2));
+        shelfSearch.onTextChange = [this] { filterShelf(); };
+        shelfSearch.onEscapeKey = [this] { shelfSearchKey.setToggleState(false, juce::sendNotificationSync); };
+        addChildComponent(shelfSearch);
+        for (const auto& name : guide::categories())
+        {
+            auto chip = std::make_unique<juce::TextButton>(name);
+            chip->setComponentID("shelf_tag_" + name.toLowerCase());
+            chip->setClickingTogglesState(true);
+            styleButton(*chip, ButtonFace::chip);
+            chip->onClick = [this] { filterShelf(); };
+            addChildComponent(*chip);
+            shelfTags.push_back(std::move(chip));
+        }
+
         shelfView.setComponentID("shelf_viewport");
         shelfView.setViewedComponent(&shelfStrip, false);
         shelfView.setScrollBarsShown(false, true);
@@ -11364,6 +12041,16 @@ public:
                                                            juce::jmin(470, over.getHeight() - 10)));
             patchBay->toFront(false);
         }
+        // The guide and the manager are read rather than played with, so they take the whole room the rack and
+        // the shelf leave: a wide page needs fewer lines per entry and far less scrolling.
+        for (auto* page : { static_cast<juce::Component*>(manager.get()), static_cast<juce::Component*>(guide.get()) })
+            if (page != nullptr)
+            {
+                const auto over = rackArea().withBottom(tray.getBottom());
+                page->setBounds(over.withSizeKeepingCentre(juce::jmin(900, over.getWidth() - 20),
+                                                           juce::jmin(520, over.getHeight() - 10)));
+                page->toFront(false);
+            }
         notice.setBounds(Area(380, 78).withCentre({ getWidth() / 2, rackTop + 16 + 39 }));
         modWindow.setBounds(masterHousing.getX() + 6, masterHousing.getBottom(), masterHousing.getWidth() - 12, ModDrawer::height);
         if (cables)
@@ -11380,19 +12067,71 @@ private:
     // scroll bar along the shelf's lower edge. When they do fit, they sit centred on the shelf.
     static constexpr int shelfCardHeight = 80, shelfCardGap = 12, shelfScrollBar = 10, shelfPad = 10;
 
+    // Which cartridges the shelf is showing: everything, or what answers the field and every lit tag.
+    void filterShelf()
+    {
+        const auto typed = shelfSearch.getText().trim();
+        juce::StringArray wanted;
+        for (const auto& chip : shelfTags)
+            if (chip->getToggleState())
+                wanted.add(chip->getButtonText());
+        for (size_t i = 0; i < shelf.size(); ++i)
+        {
+            auto fits = guide::matches(i, typed);
+            for (const auto& tag : wanted)
+                fits = fits && guide::tagsOf(i).contains(tag);
+            shelf[i].setVisible(fits);
+        }
+        layoutShelf();
+        repaint();
+    }
+
     void layoutShelf()
     {
-        const auto view = tray.reduced(8, 6);
+        auto area = tray;
+        // The key sits outside the strip, so it never scrolls away from under the hand.
+        shelfSearchKey.setBounds(area.removeFromLeft(26).withSizeKeepingCentre(18, 18));
+        if (shelfSearchKey.getToggleState())
+        {
+            auto row = area.removeFromTop(24).reduced(8, 2);
+            shelfSearch.setBounds(row.removeFromLeft(juce::jmin(190, row.getWidth() / 3)));
+            row.removeFromLeft(8);
+            // The tags share what the field leaves, in one row, each as wide as its own word needs.
+            auto x = row.getX();
+            for (auto& chip : shelfTags)
+            {
+                const auto width = chipWidth(chip->getButtonText());
+                chip->setVisible(x + width <= row.getRight());
+                chip->setBounds(x, row.getY(), width, row.getHeight());
+                x += width + 4;
+            }
+            shelfSearch.setVisible(true);
+        }
+        else
+        {
+            shelfSearch.setVisible(false);
+            for (auto& chip : shelfTags)
+                chip->setVisible(false);
+        }
+        const auto view = area.reduced(8, 6);
         shelfView.setBounds(view);
         const auto cardWidth = juce::roundToInt(static_cast<float>(shelfCardHeight) * cartridgeAspect);
-        const auto count = static_cast<int>(shelf.size());
-        const auto rowWidth = count * cardWidth + (count - 1) * shelfCardGap + 2 * shelfPad;
+        // Only what is on the shelf is laid out on it: a filtered shelf closes its gaps rather than leaving
+        // holes where the cartridges that did not match used to be.
+        std::vector<size_t> showing;
+        for (size_t i = 0; i < shelf.size(); ++i)
+            if (shelf[i].isVisible())
+                showing.push_back(i);
+        const auto count = static_cast<int>(showing.size());
+        const auto rowWidth = juce::jmax(0, count * cardWidth + (count - 1) * shelfCardGap + 2 * shelfPad);
         const auto stripHeight = view.getHeight() - shelfScrollBar - 2;
         shelfStrip.setSize(juce::jmax(view.getWidth(), rowWidth), stripHeight);
         const auto left = (shelfStrip.getWidth() - rowWidth) / 2 + shelfPad;
-        const auto top = (stripHeight - shelfCardHeight) / 2 - 2;
+        const auto top = (stripHeight - juce::jmin(shelfCardHeight, stripHeight)) / 2 - 2;
+        const auto height = juce::jmin(shelfCardHeight, juce::jmax(24, stripHeight));
         for (int i = 0; i < count; ++i)
-            shelf[static_cast<size_t>(i)].setBounds(left + i * (cardWidth + shelfCardGap), top, cardWidth, shelfCardHeight);
+            shelf[showing[static_cast<size_t>(i)]].setBounds(left + i * (cardWidth + shelfCardGap), top,
+                                                             cardWidth, height);
         shelfView.setViewPosition(juce::jmin(shelfView.getViewPositionX(), shelfStrip.getWidth() - view.getWidth()), 0);
     }
 
@@ -11986,6 +12725,72 @@ private:
     }
 
     // The patch bay covers the rack, like the full controls, and closes the same way.
+public:
+    // Test hooks for the two pages the options menu opens: a test cannot reach them through an async popup
+    // menu, and a page nothing can open in the suite is a page nothing checks.
+    static constexpr int guideCommand = 0x4d534701, managerCommand = 0x4d534702;
+
+    void handleCommandMessage(int command) override
+    {
+        if (command == guideCommand)
+            showGuide();
+        else if (command == managerCommand)
+            showModulationManager();
+    }
+
+    void showModulationManager()
+    {
+        if (manager != nullptr)
+        {
+            manager.reset();
+            resized();
+            return;
+        }
+        const auto* targets = dynamic_cast<const juce::AudioParameterChoice*>(state.getParameter("lfo_1_target_1"));
+        manager = std::make_unique<ModulationManager>(state, [targets](int target)
+        {
+            if (targets == nullptr || target <= 0 || target >= targets->choices.size())
+                return juce::String("--");
+            return targets->choices[target];
+        });
+        manager->onChange = [this]
+        {
+            if (cables != nullptr)
+                cables->repaint();
+        };
+        manager->close.onClick = [safe = juce::Component::SafePointer<CartridgeSurface>(this)]
+        {
+            if (safe == nullptr)
+                return;
+            safe->manager.reset();
+            safe->resized();
+        };
+        addAndMakeVisible(*manager);
+        manager->sendLookAndFeelChange();
+        resized();
+    }
+
+    void showGuide()
+    {
+        if (guide != nullptr)
+        {
+            guide.reset();
+            resized();
+            return;
+        }
+        guide = std::make_unique<GuidePage>(state);
+        guide->close.onClick = [safe = juce::Component::SafePointer<CartridgeSurface>(this)]
+        {
+            if (safe == nullptr)
+                return;
+            safe->guide.reset();
+            safe->resized();
+        };
+        addAndMakeVisible(*guide);
+        guide->sendLookAndFeelChange();
+        resized();
+    }
+
     void showPatchBay()
     {
         if (patchBay != nullptr)
@@ -12159,6 +12964,8 @@ private:
                 mods.addItem(400 + page, ModDrawer::names[static_cast<size_t>(page)], true, page == openPage);
             menu.addSubMenu("Mods", mods, true, nullptr, openPage >= 0);
         }
+        menu.addItem(7, "Modulation manager", true, manager != nullptr);
+        menu.addItem(8, "Effects guide", true, guide != nullptr);
         for (size_t i = 0; i < tagNames.size(); ++i)
             tags.addItem(100 + static_cast<int>(i), tagNames[i], true, tag == static_cast<int>(i));
         menu.addSeparator();
@@ -12193,6 +13000,8 @@ private:
                 {
                     case 1: safe->inspect("Global controls", {}, true); break;
                     case 6: safe->showPatchBay(); break;
+                    case 7: safe->showModulationManager(); break;
+                    case 8: safe->showGuide(); break;
                     case 5: safe->model.clearCartridges(); safe->refresh(); break;
                     case 10: safe->stepHistory(-1); break;
                     case 11: safe->stepHistory(1); break;
@@ -12445,6 +13254,9 @@ private:
     ShelfStrip shelfStrip;
     juce::Viewport shelfView;
     std::array<ArtworkButton, editorModuleCount> shelf;
+    juce::TextButton shelfSearchKey;
+    juce::TextEditor shelfSearch;
+    std::vector<std::unique_ptr<juce::TextButton>> shelfTags;
     ArtworkButton added;
     DragGhost ghost { art };
     std::vector<std::unique_ptr<FlyingCartridge>> flights;
@@ -12478,6 +13290,8 @@ private:
     std::vector<std::unique_ptr<CartridgeSlot>> slots;
     std::unique_ptr<CartridgeInspector> inspector;
     std::unique_ptr<PatchBay> patchBay;
+    std::unique_ptr<ModulationManager> manager;
+    std::unique_ptr<GuidePage> guide;
     int inspectedInstance = -1; // The card whose controls are open, or -1 for the shared panels.
     CartridgeOrder order;
     std::array<float, 2> peaks {};
