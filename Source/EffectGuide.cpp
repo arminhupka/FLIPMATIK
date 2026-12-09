@@ -5,9 +5,13 @@ namespace rack::guide
 
 const juce::StringArray& categories()
 {
-    // FLIPMATIK last, because it is the one tag that is about what a card is rather than what it treats.
-    static const juce::StringArray all { "Reverb", "Delay", "Pitch", "Granular", "Spectral", "Distortion",
-                                         "Filter", "Dynamics", "Modulation", "Tape", "Lo-fi", "Stereo",
+    // Every tag names a process -- what the card does to the sound -- rather than a property of the result, which
+    // is why Stereo is not here: a card is not reached for because it is wide. Reverse is, because a producer
+    // hunting for backwards material wants the two or three cards that make it and nothing else. FLIPMATIK last,
+    // because it is the one tag that is about what a card is rather than what it treats, and it is kept for the
+    // cards that generate new material instead of treating what is played: the strange ones.
+    static const juce::StringArray all { "Reverb", "Delay", "Reverse", "Pitch", "Granular", "Spectral",
+                                         "Filter", "Distortion", "Dynamics", "Modulation", "Tape", "Lo-fi",
                                          "Generative", "FLIPMATIK" };
     return all;
 }
@@ -104,7 +108,7 @@ const std::vector<Card>& cards()
             { "resampler_starve", "Starves the machine of power: it sags and loses its grip." },
             { "resampler_skew", "Bends the converter's steps so the quiet parts distort differently from the loud." },
             { "resampler_stutter", "Lets the machine repeat a buffer it has not finished reading." } } },
-        { 4, "Modulation, Stereo",
+        { 4, "Modulation",
           "Chorus. Several delayed copies move slowly against the sound and against each other, which widens it "
           "and makes it shimmer. It can be driven and aged for a pedal's worth of grit.",
           { { "chorus_depth", "How far each copy moves in time." },
@@ -137,7 +141,7 @@ const std::vector<Card>& cards()
             { "delay_note_right", "The right side's own note value." },
             { "delay_timing_right", "The right side's own straight, dotted or triplet." },
             { "delay_feedback_right", "The right side's own feedback." } } },
-        { 6, "Reverb, Delay",
+        { 6, "Reverse, Delay",
           "Reverse. It records a slice of what you play and plays that slice backwards, in time with the track, "
           "so notes swell up to where they started instead of decaying away from it.",
           { { "reverse_type", "How the backwards slice is made and smoothed." },
@@ -160,7 +164,7 @@ const std::vector<Card>& cards()
             { "reverb_mod_rate", "How fast the tail moves, so it never sits still." },
             { "reverb_mod_depth", "How far it moves." },
             { "reverb_saturation", "Drives the space itself." } } },
-        { 8, "Pitch, Granular, FLIPMATIK",
+        { 8, "Granular, Pitch",
           "Time stretching, live and in time. A tempo-synced program decides where the sound slows down; inside "
           "that region it crawls through what you played while the pitch holds, then lands back on the beat.",
           { { "stretch_engine", "Which stretcher does the work, each with its own way of holding pitch." },
@@ -205,7 +209,7 @@ const std::vector<Card>& cards()
             { "grain_offset", "Nudges where the whole cloud reads from." },
             { "grain_tone_highpass", "Cuts the bottom off the cloud itself, after the grains are made." },
             { "grain_tone_lowpass", "Cuts the top off the cloud." } } },
-        { 11, "Spectral, FLIPMATIK",
+        { 11, "Spectral",
           "A spectral freezer. It takes the sound apart into its frequencies and then does something to them as "
           "a set: holds them still, smears them out, drifts them, warps them, or throws most of them away.",
           { { "spectral_mode", "What it does to the frequencies: freeze, smear, drift, warp, sparse and the rest." },
@@ -218,7 +222,7 @@ const std::vector<Card>& cards()
             { "spectral_smear_shimmer", "In Smear: how much the smear sparkles as it goes." },
             { "spectral_low", "Leaves everything below this alone." },
             { "spectral_high", "Leaves everything above this alone." } } },
-        { 12, "Reverb, Spectral",
+        { 12, "Reverb",
           "Convolution reverb: it plays your sound through a recording of a real space. Short impulses make it "
           "a room, long ones a cathedral, and strange ones make it something that never existed.",
           { { "convolution_ir", "Which space it plays you through." },
@@ -228,7 +232,7 @@ const std::vector<Card>& cards()
             { "convolution_low_cut", "Cuts the bottom out of the space." },
             { "convolution_high_cut", "Cuts the top out of it." },
             { "convolution_width", "How wide the space is placed." } } },
-        { 13, "Pitch, Reverb",
+        { 13, "Pitch, Filter",
           "A set of strings that ring at the notes of a chord. Whatever you play excites them and they sing it "
           "back in tune, which turns noise into harmony and drums into a chord.",
           { { "resonator_chord", "Which chord the strings are tuned to." },
@@ -269,7 +273,7 @@ const std::vector<Card>& cards()
             { "distortion_bias", "Pushes the sound off centre, so the curve treats the two halves differently." },
             { "distortion_tight", "Keeps the bottom end out of the distortion, so it stays solid." },
             { "distortion_gate", "Shuts the card up below this level." } } },
-        { 17, "Filter, Modulation",
+        { 17, "Filter",
           "The tone stack from an electric organ: four bands with the shapes and the overlaps of the real "
           "thing. It is an equaliser that always sounds like that instrument, however you set it.",
           { { "tonewheel_low_freq", "Where the low band sits." },
@@ -283,7 +287,7 @@ const std::vector<Card>& cards()
             { "tonewheel_high_freq", "Where the high band sits." },
             { "tonewheel_high_gain", "How much of it there is." },
             { "tonewheel_output", "The level after all four." } } },
-        { 18, "Filter",
+        { 18, "Filter, Distortion",
           "A filter with a bad attitude. Five kinds, each driven into its own resonance, so sweeping it is as "
           "much a sound in itself as what you sweep.",
           { { "slurry_type", "Which filter: low, high, band, notch or peak." },
@@ -337,7 +341,7 @@ const std::vector<Card>& cards()
             { "cell_freeze", "Stops taking new events in: it works from what it already has." },
             { "cell_seed", "The number its choices are drawn from. The same seed gives the same decisions." },
             { "cell_transport", "In Transport: how far the borrowed timbre is carried onto the new sound." } } },
-        { 22, "Filter, Stereo, FLIPMATIK",
+        { 22, "Spectral, Reverse, FLIPMATIK",
           "Twenty-four bands, each with a buffer of its own and its own read speed: slower than real time, "
           "faster, or backwards. The sound comes apart in frequency and each piece arrives at a different time.",
           { { "riptide_spread", "How far apart the bands' speeds are: at nothing they all run together." },
@@ -346,7 +350,7 @@ const std::vector<Card>& cards()
             { "riptide_span", "How much audio each band keeps to read through." },
             { "riptide_catch", "How quickly a band that has fallen behind is brought back." },
             { "riptide_grip", "How tightly the bands hold together, against each going its own way." } } },
-        { 23, "Pitch, Generative, FLIPMATIK",
+        { 23, "Spectral, Generative, FLIPMATIK",
           "It swaps a sound's dimensions over: its rhythm becomes a waveform, so the groove is heard as a "
           "timbre, and its tone becomes a rhythm, so the harmonics are heard as a pattern.",
           { { "paradox_recast", "How much of the swap happens: at nothing the card is the sound as it arrived." },
@@ -372,7 +376,7 @@ const std::vector<Card>& cards()
             { "moodring_mood", "Which way the chord goes: minor, major, suspended and the rest." },
             { "moodring_key", "The key it is working in, or Auto to find it." },
             { "moodring_voices", "How many notes at once it will try to move." } } },
-        { 25, "Delay, Generative, FLIPMATIK",
+        { 25, "Delay, Pitch, FLIPMATIK",
           "It borrows time from a phrase and then makes the phrase pay it back, landing on the beat. The sound "
           "is pulled out of time and arrives late, and the repayment is planned so it is square again by the bar.",
           { { "timedebt_borrow", "How much time is taken out of the phrase." },
@@ -386,7 +390,7 @@ const std::vector<Card>& cards()
             { "timedebt_seed", "The number its plans are drawn from." },
             { "timedebt_lock", "Keeps the plan it has instead of making a new one for each phrase." },
             { "timedebt_texture", "How much the borrowed time is allowed to change the sound as well as its timing." } } },
-        { 26, "Delay, Stereo, FLIPMATIK",
+        { 26, "Granular, Generative, FLIPMATIK",
           "Sounds thrown into a box. They fly, collide, swap behaviours with whatever they hit and rebound as "
           "something new, so one hit becomes a scatter of related hits that are all slightly each other.",
           { { "ricochet_population", "How many sounds are in the box at once." },
@@ -422,7 +426,7 @@ const std::vector<Card>& cards()
             { "falsememory_range", "How far pitches are allowed to move when they do." },
             { "falsememory_interval", "Which intervals it is allowed to move them by." },
             { "falsememory_space", "How much of the phrase's own silence survives. At nothing, no gaps at all." } } },
-        { 28, "Granular, Spectral, FLIPMATIK",
+        { 28, "Granular, Reverse, FLIPMATIK",
           "One sound changing identity as it unfolds. Each event is given a few stages to pass through: the "
           "attack says what it was, the middle changes its length, its pitch and its colour, and the last stage "
           "sheds it -- into fragments, backwards, or a ringing body.",
@@ -438,7 +442,7 @@ const std::vector<Card>& cards()
             { "molting_protect", "How much of the attack is left alone, so the sound still says what it was." },
             { "molting_lock", "Keeps the graphs it has." },
             { "molting_freeze", "Stops taking new events in." } } },
-        { 29, "Distortion, Generative, FLIPMATIK",
+        { 29, "Distortion, Filter, FLIPMATIK",
           "A little network of three coupled oscillators that your sound drives. It is not a curve: it has its "
           "own stiffness and its own memory, so it answers quietly to quiet playing and breaks into something "
           "of its own when pushed. At full Obedience it follows you; below that it argues.",
@@ -452,7 +456,7 @@ const std::vector<Card>& cards()
             { "feral_out_trim", "The card's own output level." },
             { "feral_sense", "How much of your playing's shape the network is allowed to feel." },
             { "feral_protect", "Holds the network back from the states it cannot come out of." } } },
-        { 30, "Distortion, Spectral, FLIPMATIK",
+        { 30, "Spectral, Distortion, FLIPMATIK",
           "It makes the sound that two sounds make when they are driven together, and gives you only that. Two "
           "notes through one saturator produce difference tones that belong to neither; this card splits the "
           "input into bands, drives them in pairs and keeps what only the pairs made.",

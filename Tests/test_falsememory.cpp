@@ -939,6 +939,28 @@ void generateIsAnEdgeNotALevel()
     check(card->acceptedGenerations() == locked, "Lock Generation did not stop new generations");
 }
 
+// FM-29. The card stops when the music does. A recipe plays for as long as the card is seated -- that is what
+// makes it a memory rather than an effect -- so without a gate it was still playing a remembered bar into a
+// stopped session, which reads as a stuck plug-in. With no playhead to ask (as here) the input itself is the
+// evidence: half a second of silence and the card fades out, which is slow enough to leave a rest inside a
+// phrase alone and quick enough that a stop is a tail, not a drone.
+void itFallsQuietWhenTheInputDoes()
+{
+    const auto x = phrase();
+    rack::FalseMemoryControls controls;
+    const auto card = learned(x, controls);
+    const auto playing = through(controls, x, card.get()).out;
+    const auto loud = rmsOf(playing, 0, playing.size());
+    check(loud > 1.0e-3, "FALSE MEMORY was not playing anything to begin with: " + std::to_string(loud));
+
+    const Signal quiet(static_cast<size_t>(rate * 2.5), 0.0f);
+    const auto after = through(controls, quiet, card.get()).out;
+    const auto late = rmsOf(after, static_cast<size_t>(rate * 1.5), static_cast<size_t>(rate * 1.0));
+    std::cout << "  false memory: playing at " << loud << ", a second and a half into silence at " << late << "\n";
+    check(late < loud * 1.0e-3,
+          "FALSE MEMORY kept playing into silence: " + std::to_string(late) + " against " + std::to_string(loud));
+}
+
 void theCardsParametersExist()
 {
     const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
@@ -1381,6 +1403,7 @@ int main()
         toneTiltsWithoutChangingTheLevel();
         spaceControlsTheSilence();
         theIntervalFamiliesAreWhatTheySay();
+        itFallsQuietWhenTheInputDoes();
         theCardsParametersExist();
     }
     catch (const std::exception& error)

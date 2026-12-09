@@ -75,7 +75,7 @@ void label(juce::Label& control, float size, juce::Colour colour, bool bold = fa
 enum class ButtonFace
 {
     selector, toggle, lamp, previous, next, options, controls, close, generate, presetName,
-    inspectorToggle, inspectorClose, dice, search, chip
+    inspectorToggle, inspectorClose, dice, search, chip, patchList
 };
 
 // A category chip's own type face, so the thing that measures one and the thing that draws it cannot disagree
@@ -1408,6 +1408,49 @@ public:
                 const auto handle = lens.getCentre()
                                   + juce::Point<float>(lens.getWidth(), lens.getHeight()) * .36f;
                 g.drawLine(juce::Line<float>(handle, handle + juce::Point<float>(side * .26f, side * .26f)), 1.8f);
+                break;
+            }
+            case ButtonFace::patchList:
+            {
+                // The key at the end of the patch bay that opens the modulation manager. Drawn as three short
+                // leads over the word, so it reads as "the cables, listed" rather than as another jack: a tenth
+                // socket at the end of the bay would be the one wrong thing to put here.
+                const auto lit = button.getToggleState() || button.isOver() || button.isDown();
+                auto plate = bounds.toFloat().reduced(.5f);
+                g.setColour(juce::Colour(0xff0d1317).withAlpha(opacity));
+                g.fillRoundedRectangle(plate, 4.f);
+                g.setColour(juce::Colours::black.withAlpha(.75f * opacity));
+                g.drawRoundedRectangle(plate, 4.f, 1.f);
+                g.setColour(juce::Colours::white.withAlpha((lit ? .24f : .1f) * opacity));
+                g.drawRoundedRectangle(plate.reduced(1.2f), 3.f, 1.f);
+                // Two leads with room to hang, rather than three crammed into the same band: at this size the
+                // third one only made the first two unreadable.
+                auto bay = plate.removeFromTop(plate.getHeight() * .58f).reduced(4.f, 3.f);
+                static constexpr std::array<juce::uint32, 2> wires { 0xffe0473c, 0xff5ad0e6 };
+                for (int i = 0; i < 2; ++i)
+                {
+                    const auto inset = 1.5f * static_cast<float>(i);
+                    const auto x0 = bay.getX() + inset, x1 = bay.getRight() - inset;
+                    const auto y = bay.getY() + bay.getHeight() * (.2f + .34f * static_cast<float>(i));
+                    juce::Path lead;
+                    lead.startNewSubPath(x0, y);
+                    lead.quadraticTo((x0 + x1) * .5f, y + bay.getHeight() * .46f, x1, y);
+                    const juce::Colour wire(wires[static_cast<size_t>(i)]);
+                    g.setColour(juce::Colours::black.withAlpha(.5f * opacity));
+                    g.strokePath(lead, juce::PathStrokeType(2.6f, juce::PathStrokeType::curved));
+                    g.setColour(wire.withAlpha((lit ? 1.f : .72f) * opacity));
+                    g.strokePath(lead, juce::PathStrokeType(1.4f, juce::PathStrokeType::curved));
+                    for (const auto end : { juce::Point<float>(x0, y), juce::Point<float>(x1, y) })
+                    {
+                        g.setColour(juce::Colours::black.withAlpha(.75f * opacity));
+                        g.fillEllipse(juce::Rectangle<float>(4.2f, 4.2f).withCentre(end));
+                        g.setColour(wire.withAlpha((lit ? 1.f : .82f) * opacity));
+                        g.fillEllipse(juce::Rectangle<float>(2.8f, 2.8f).withCentre(end));
+                    }
+                }
+                g.setColour(cream.withAlpha((lit ? .98f : .64f) * opacity));
+                g.setFont(readoutFont(9.f));
+                g.drawText("MODS", plate.toNearestInt(), juce::Justification::centred);
                 break;
             }
             case ButtonFace::inspectorClose: art.drawInspectorClose(g, bounds, opacity); break;
@@ -6254,9 +6297,14 @@ public:
                 ? const_cast<ParameterTile*>(dynamic_cast<const ParameterTile*>(tile))->knob() : juce::Rectangle<float>();
             if (knob.isEmpty())
                 continue;
-            const auto end = getLocalPoint(tile, knob.getCentre() + juce::Point<float>(.94f, -.34f) * (knob.getWidth() * .5f + 8.f))
-                           + juce::Point<float>(0, 3.f * static_cast<float>(seen[slider]++));
-            const auto shown = window.contains(end);
+            const auto anchor = getLocalPoint(tile, knob.getCentre() + juce::Point<float>(.94f, -.34f) * (knob.getWidth() * .5f + 8.f))
+                              + juce::Point<float>(0, 3.f * static_cast<float>(seen[slider]++));
+            // A plug being dragged off its knob follows the hand, as it does on the deck: the lead stretches to
+            // the pointer, and letting go clear of the knob is what takes it out.
+            const auto held = heldLead(patch);
+            const auto end = held ? dragged->at : anchor;
+            const auto shown = held || window.contains(end);
+            const auto loose = held && dragged->off;
             const auto to = shown ? end : juce::Point<float>(juce::jlimit(window.getX(), window.getRight(), end.x),
                                                              end.y < window.getY() ? window.getY() : window.getBottom());
             const auto sag = juce::jmax(20.f, std::abs(to.x - socket.x) * .18f);
@@ -6276,7 +6324,8 @@ public:
             g.setColour(juce::Colours::black.withAlpha(.35f));
             g.strokePath(lead, juce::PathStrokeType(3.f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
                          juce::AffineTransform::translation(1.f, 2.f));
-            g.setColour(colour.withAlpha(shown ? .95f : .5f));
+            // Dragged clear of the knob the lead goes pale: it is about to come out, and the paling is the warning.
+            g.setColour(colour.withAlpha(loose ? .4f : shown ? .95f : .5f));
             g.strokePath(lead, juce::PathStrokeType(2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             if (reach < 1.f || shown)
             {
@@ -6286,7 +6335,7 @@ public:
                 g.setColour(juce::Colours::white.withAlpha(.5f));
                 g.fillEllipse(juce::Rectangle<float>(2.f, 2.f).withCentre(tip.translated(-1.f, -1.f)));
             }
-            if (shown && reach >= 1.f)
+            if ((shown || held) && reach >= 1.f)
                 paintRing(g, patch, getLocalArea(tile, knob));
         }
         if (fading)
@@ -6686,14 +6735,20 @@ public:
         // Only the rings whose marker actually moved are redrawn: a panel full of tiles repainted every frame
         // for a marker that has not moved is the kind of cost that shows up as a sluggish editor.
         {
-            std::map<std::pair<juce::Slider*, int>, float> moved;
+            // A ring is redrawn when its live marker moves, and also when the route's own depth or polarity
+            // changes -- the wheel on a lead's tip moves the two ends of the arc without moving the marker, so a
+            // check on the marker alone left the wheel doing nothing on screen until something else repainted
+            // the window (taking the pointer off the tip, say, which is when the new range finally appeared).
+            // The knob's own setting counts too: the arc is drawn from where the knob sits.
+            std::map<std::pair<juce::Slider*, int>, Marker> moved;
             for (const auto& lead : leads())
             {
                 const std::pair key { lead.knob, lead.slot };
-                const auto at = liveOffset(lead);
-                moved[key] = at;
+                const Marker now { liveOffset(lead), routeDepth(lead), routePolarity(lead),
+                                   static_cast<float>(lead.knob->valueToProportionOfLength(lead.knob->getValue())) };
+                moved[key] = now;
                 const auto was = markers.find(key);
-                if (was == markers.end() || std::abs(was->second - at) > .002f)
+                if (was == markers.end() || was->second.differsFrom(now))
                     if (const auto* tile = lead.knob->getParentComponent())
                         repaint(getLocalArea(tile, tile->getLocalBounds().toFloat()).getSmallestIntegerContainer());
             }
@@ -6814,14 +6869,134 @@ private:
         }
     }
 
-    // Sits over the whole window but takes the mouse only on the tip of a lead: double-click, or right-click and
-    // Pull out, takes the cable out of its knob.
+    // A plug held in the hand: which lead, where the pointer is, and whether it is far enough from its knob that
+    // letting go takes it out.
+    struct Held
+    {
+        Lead lead;
+        juce::Point<float> at;
+        bool off = false;   // far enough from its knob that letting go takes it out
+        bool over = false;  // over another knob, so letting go moves it there
+    };
+
+    // How far a plug has to be dragged from its knob before letting go pulls it out. Short enough that a flick
+    // of the wrist does it, long enough that the click-and-wobble of setting the depth does not.
+    static constexpr float pullDistance = 16.f;
+
+    bool heldLead(const Lead& lead) const
+    {
+        return dragged && dragged->lead.knob == lead.knob && dragged->lead.source == lead.source
+            && dragged->lead.slot == lead.slot;
+    }
+
+    void beginDrag(const Lead& lead, juce::Point<float> at)
+    {
+        dragged = Held { lead, at, false };
+        repaint();
+    }
+
+    void dragTo(juce::Point<float> at)
+    {
+        if (!dragged)
+            return;
+        dragged->at = at;
+        std::map<juce::Slider*, int> seen;
+        const auto anchor = leadEnd(dragged->lead, seen);
+        // Over another knob the plug is going somewhere, not coming out, so it is not drawn as loose.
+        dragged->over = targetUnder(at).has_value();
+        dragged->off = !dragged->over && (!anchor || anchor->getDistanceFrom(at) > pullDistance);
+        repaint();
+    }
+
+    // The same three endings the deck gives a plug (see PatchCables::mouseUp): dropped on another knob it moves
+    // there, dropped in the open it comes out, dropped back where it was nothing happens -- so a plug nudged by
+    // accident goes back into its own socket.
+    void endDrag(juce::Point<float> at)
+    {
+        const auto held = std::exchange(dragged, std::nullopt);
+        repaint();
+        if (!held)
+            return;
+        if (const auto moved = targetUnder(at))
+        {
+            if (moved->second == held->lead.knob)
+                return;
+            const auto copy = rack::copyOfId(moved->second->getComponentID());
+            // One cable per knob, as on the deck: the plug stays where it was rather than taking a knob that
+            // another modulator already drives.
+            if (occupied(moved->first, copy, held->lead))
+                return;
+            patchTo(held->lead, moved->first, copy);
+            return;
+        }
+        if (held->off)
+            pullOut(held->lead);
+    }
+
+    // Which modulation target a point in this window is over, with the knob that answers for it.
+    std::optional<std::pair<int, juce::Slider*>> targetUnder(juce::Point<float> at) const
+    {
+        for (int t = 1; t < static_cast<int>(modulationKnobs.size()); ++t)
+            if (auto* slider = knobFor(modulationKnobs[static_cast<size_t>(t)]))
+                if (auto* tile = dynamic_cast<ParameterTile*>(slider->getParentComponent()))
+                {
+                    const auto area = getLocalArea(tile, tile->knob());
+                    if (!area.isEmpty() && view.getBounds().toFloat().contains(area.getCentre())
+                        && area.expanded(5.f).contains(at))
+                        return std::make_pair(t, slider);
+                }
+        return std::nullopt;
+    }
+
+    // Is some other route already driving this knob on this copy of the card?
+    bool occupied(int target, int copy, const Lead& by) const
+    {
+        for (size_t s = 0; s < sourcePrefixes.size(); ++s)
+            for (int slot = 1; slot <= 4; ++slot)
+            {
+                if (s == by.source && slot == by.slot)
+                    continue;
+                const juce::String prefix(sourcePrefixes[s]);
+                const auto suffix = juce::String(slot);
+                const auto* at = routes.getRawParameterValue(prefix + "target_" + suffix);
+                const auto* which = routes.getRawParameterValue(prefix + "copy_" + suffix);
+                if (at != nullptr && juce::roundToInt(at->load(std::memory_order_relaxed)) == target
+                    && (which == nullptr ? 0 : juce::roundToInt(which->load(std::memory_order_relaxed))) == copy)
+                    return true;
+            }
+        return false;
+    }
+
+    // Moves a route to another knob: the copy first, so the cable is never briefly patched to the right knob on
+    // the wrong card.
+    void patchTo(const Lead& lead, int target, int copy)
+    {
+        const juce::String prefix(sourcePrefixes[lead.source]);
+        const auto suffix = juce::String(lead.slot);
+        const auto write = [this](const juce::String& id, float wanted)
+        {
+            if (auto* parameter = routes.getParameter(id))
+            {
+                parameter->beginChangeGesture();
+                parameter->setValueNotifyingHost(parameter->convertTo0to1(wanted));
+                parameter->endChangeGesture();
+            }
+        };
+        write(prefix + "copy_" + suffix, static_cast<float>(copy));
+        write(prefix + "target_" + suffix, static_cast<float>(target));
+    }
+
+    // Sits over the whole window but takes the mouse only on the tip of a lead: drag it off the knob to pull it
+    // out, as on the deck; a double-click, or right-click and Pull out, does it without the drag.
     class LeadTips final : public juce::Component
     {
     public:
         explicit LeadTips(CartridgeInspector& owner) : inspector(owner) { setComponentID("lead_tips"); }
 
-        bool hitTest(int x, int y) override { return tipAt({ static_cast<float>(x), static_cast<float>(y) }).has_value(); }
+        bool hitTest(int x, int y) override
+        {
+            return inspector.dragged.has_value() || tipAt({ static_cast<float>(x), static_cast<float>(y) }).has_value();
+        }
 
         void mouseMove(const juce::MouseEvent& event) override
         {
@@ -6845,10 +7020,19 @@ private:
                 inspector.pullOut(*lead);
         }
 
+        void mouseDrag(const juce::MouseEvent& event) override { inspector.dragTo(event.position); }
+
+        void mouseUp(const juce::MouseEvent& event) override { inspector.endDrag(event.position); }
+
         void mouseDown(const juce::MouseEvent& event) override
         {
             const auto lead = tipAt(event.position);
-            if (!lead || !event.mods.isPopupMenu())
+            if (lead && !event.mods.isPopupMenu())
+            {
+                inspector.beginDrag(*lead, event.position);
+                return;
+            }
+            if (!lead)
                 return;
             juce::PopupMenu menu;
             menu.addItem(1, "Pull out");
@@ -6969,7 +7153,23 @@ private:
     ModulationActivity live;
     std::optional<Lead> hovered;
     // Where each live marker sat when it was last drawn, so a ring is redrawn only when its own marker moves.
-    std::map<std::pair<juce::Slider*, int>, float> markers;
+    // What a ring looked like on the last frame: where the marker sat, and the three things that decide the arc
+    // it sits on. Any of them changing is a reason to redraw that one tile.
+    struct Marker
+    {
+        float at = 0.f;
+        float depth = 0.f;
+        int polarity = 0;
+        float set = 0.f;
+
+        bool differsFrom(const Marker& other) const
+        {
+            return std::abs(at - other.at) > .002f || std::abs(depth - other.depth) > .05f
+                || polarity != other.polarity || std::abs(set - other.set) > .0005f;
+        }
+    };
+    std::map<std::pair<juce::Slider*, int>, Marker> markers;
+    std::optional<Held> dragged;
     static constexpr double leadDelay = .45, leadRun = .3;
     const size_t type;
     const int delayInstance, stretchInstance, pigmentInstance;
@@ -7223,6 +7423,11 @@ public:
             jackMarkers[i].setInterceptsMouseClicks(false, false);
             addAndMakeVisible(jackMarkers[i]);
         }
+        patches.setComponentID("open_modulation_manager_key");
+        patches.setTitle("Modulation manager");
+        patches.setTooltip("Every cable in the rack on one page: which knob, how deep, which way.");
+        styleButton(patches, ButtonFace::patchList);
+        addAndMakeVisible(patches);
         for (size_t i = 0; i < displays.size(); ++i)
         {
             const auto& entry = entries[i];
@@ -7243,6 +7448,9 @@ public:
             display.setDoubleClickReturnValue(true, parameter->convertFrom0to1(parameter->getDefaultValue()));
         }
     }
+
+    // The key that opens the modulation manager, at the end of the patch bay: what the bay is holding, listed.
+    juce::TextButton patches;
 
     // Where each patch jack's socket is, in this component's coordinates.
     juce::Rectangle<float> jack(size_t index) const { return jackMarkers[index].getBounds().toFloat(); }
@@ -7327,6 +7535,9 @@ public:
                 { static_cast<float>(jackArea.getX()) + 5.f + share() * (static_cast<float>(i) + .5f),
                   static_cast<float>(jackArea.getBottom()) - 9.f }).toNearestInt());
 
+        // The manager key sits between the last jack and the first readout, inside the bay's own gap rather than
+        // crowding either side.
+        patches.setBounds(strip.removeFromLeft(46).reduced(5, 6));
         // The readouts share what is left equally, one per control (semitones and cents each have their own).
         const auto area = strip.withTrimmedLeft(7);
         constexpr int gap = 7;
@@ -9526,7 +9737,7 @@ public:
         // what left this panel confusing; one concrete chain anybody can picture is what it needed.
         g.setFont(readoutFont(10.f));
         const auto note = noteArea.toNearestInt();
-        const auto half = note.getHeight() / 2;
+        const auto half = note.getHeight() / 3;
         g.setColour(juce::Colour(0xffc4d4dc));
         g.drawText("TAP sends a card's wet to a bus. FEED takes a card's input from one.",
                    note.withHeight(half), juce::Justification::centred);
@@ -10218,18 +10429,10 @@ public:
                     row->wayLink = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
                         state, prefix + "polarity_" + suffix, row->way);
                 }
-                if (auto* copy = dynamic_cast<juce::AudioParameterChoice*>(state.getParameter(prefix + "copy_" + suffix)))
-                {
-                    row->copy.addItemList(copy->choices, 1);
-                    row->copy.setComponentID("manager_copy_" + prefix + suffix);
-                    row->copy.setTitle(copy->getName(100));
-                    row->copy.getProperties().set("cassette_header_text", true);
-                    row->copy.setJustificationType(juce::Justification::centred);
-                    row->copy.setMouseClickGrabsKeyboardFocus(false);
-                    rows.addChildComponent(row->copy);
-                    row->copyLink = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
-                        state, prefix + "copy_" + suffix, row->copy);
-                }
+                // Which copy of the card the route drives is shown beside the name (see paintRows), not set
+                // here: a dropdown of eight copies on a rack holding one of them only confused people, and a
+                // route points at the card its cable was dropped on.
+                row->copy = state.getRawParameterValue(prefix + "copy_" + suffix);
                 // Only the Macro and the pad's two macros have a switch on each route; for the others the
                 // modulator's own Active switch covers all four, and there is nothing per-route to show.
                 if (state.getParameter(prefix + "active_" + suffix) != nullptr)
@@ -10281,16 +10484,15 @@ public:
         g.drawRoundedRectangle(area, 8, 1.4f);
         g.setColour(juce::Colours::white.withAlpha(.08f));
         g.drawRoundedRectangle(area.reduced(1.4f), 7, 1);
-        retro::title(g, headerArea.toNearestInt(), "MODULATION", modules.size(), 20.f);
+        // The page's own name and what it is for share one row, and the rest of the telling is one line under
+        // it: the list is what the page is, and it used to start a third of the way down the panel.
+        const auto head = headerArea.toNearestInt();
+        retro::title(g, head, "MODULATION", modules.size(), 20.f);
         g.setFont(readoutFont(10.f));
         g.setColour(juce::Colour(0xffc4d4dc));
-        const auto note = noteArea.toNearestInt();
-        const auto half = note.getHeight() / 2;
         g.drawText("Drag a cable from a modulator's jack onto a knob to patch it. Everything patched is here.",
-                   note.withHeight(half), juce::Justification::centred);
-        g.setColour(juce::Colour(0xff8fa3ad));
-        g.drawText("Depth is how far the knob is moved; Both ways swings either side of where you left it.",
-                   note.withHeight(half).translated(0, half), juce::Justification::centred);
+                   head.withTrimmedLeft(190).withTrimmedRight(28), juce::Justification::centredRight);
+
         g.setFont(readoutFont(10.5f));
         g.setColour(juce::Colour(0xffb9c8d0));
         const auto captions = captionArea.toNearestInt();
@@ -10313,30 +10515,32 @@ public:
 
     void resized() override
     {
-        auto area = getLocalBounds().reduced(14, 12);
+        auto area = getLocalBounds().reduced(sidePad, topPad);
         close.setBounds(juce::Rectangle<int>(18, 18).withX(getWidth() - 32).withY(12));
-        headerArea = area.removeFromTop(26).toFloat();
-        noteArea = area.removeFromTop(30).toFloat();
-        captionArea = area.removeFromTop(16).toFloat();
+        headerArea = area.removeFromTop(headRow).toFloat();
+        captionArea = area.removeFromTop(captionRow).toFloat();
         view.setBounds(area);
         rows.setSize(area.getWidth() - 10, juce::jmax(area.getHeight(), 30 + patched * rowHeight));
         layoutRows();
     }
 
 private:
-    static constexpr int rowHeight = 26, columnGap = 6;
+    static constexpr int rowHeight = 24, columnGap = 6;
+    static constexpr int fixedColumns = 96 + 150 + 86 + 96 + 4 * columnGap;
+    static constexpr int sidePad = 14, topPad = 12, headRow = 24, captionRow = 15;
 
     struct Row
     {
         size_t source = 0;
         int slot = 1;
         const std::atomic<float>* target = nullptr;
+        const std::atomic<float>* copy = nullptr;
         juce::Slider depth;
-        juce::ComboBox way, copy;
+        juce::ComboBox way;
         juce::ToggleButton live;
         juce::TextButton pull;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> depthLink;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> wayLink, copyLink;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> wayLink;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> liveLink;
         int shownAt = -1;  // which line it is on, or -1 while this route is patched to nothing
     };
@@ -10354,8 +10558,7 @@ private:
         // Everything but the knob's name is a fixed width; the name takes what is left, because it is the one
         // column whose content has no bound. Getting this wrong pushed Direction and the Pull out key off the
         // right of the page.
-        constexpr auto fixed = 96 + 54 + 150 + 86 + 96 + 5 * columnGap;
-        return { { "FROM", 96 }, { "KNOB", juce::jmax(120, width - fixed) }, { "COPY", 54 },
+        return { { "FROM", 96 }, { "KNOB", juce::jmax(120, width - fixedColumns) },
                  { "DEPTH", 150 }, { "DIRECTION", 86 }, { "", 96 } };
     }
 
@@ -10367,7 +10570,7 @@ private:
         {
             const auto on = row->shownAt >= 0;
             for (auto* part : { static_cast<juce::Component*>(&row->depth), static_cast<juce::Component*>(&row->way),
-                                static_cast<juce::Component*>(&row->copy), static_cast<juce::Component*>(&row->live),
+                                static_cast<juce::Component*>(&row->live),
                                 static_cast<juce::Component*>(&row->pull) })
                 part->setVisible(on && part->getParentComponent() != nullptr);
             if (!on)
@@ -10378,12 +10581,10 @@ private:
             {
                 const auto place = juce::Rectangle<int>(x, y, places[column].second, rowHeight - 5);
                 if (column == 2)
-                    row->copy.setBounds(place.reduced(4, 1));
-                else if (column == 3)
                     row->depth.setBounds(place);
-                else if (column == 4)
+                else if (column == 3)
                     row->way.setBounds(place.reduced(2, 1));
-                else if (column == 5)
+                else if (column == 4)
                 {
                     // The per-route switch, where the modulator has one, sits in front of the Pull out key.
                     const auto hasSwitch = row->live.getParentComponent() != nullptr;
@@ -10415,12 +10616,34 @@ private:
             g.drawText(juce::String(ModDrawer::names[row->source]) + " " + juce::String(row->slot),
                        band.withX(12).withWidth(places[0].second - 12), juce::Justification::centredLeft);
             g.setColour(juce::Colour(0xffdfe9ed));
-            g.setFont(readoutFont(11.f));
+            const auto typeface = readoutFont(11.f);
+            g.setFont(typeface);
             const auto target = row->target != nullptr
                                   ? juce::roundToInt(row->target->load(std::memory_order_relaxed)) : 0;
-            g.drawText(nameOf != nullptr ? nameOf(target) : juce::String(target),
-                       band.withX(places[0].second + columnGap).withWidth(places[1].second),
-                       juce::Justification::centredLeft, true);
+            const auto name = nameOf != nullptr ? nameOf(target) : juce::String(target);
+            const auto names = band.withX(places[0].second + columnGap).withWidth(places[1].second);
+            g.drawText(name, names, juce::Justification::centredLeft, true);
+            // Which of the card's copies, where there is more than one of it: a small tag after the name, in
+            // the rack's own counting, rather than a control to set. Where the cable goes is decided by the
+            // knob it was dropped on, and a second way of saying it was one way too many.
+            if (const auto copy = row->copy != nullptr
+                                    ? juce::roundToInt(row->copy->load(std::memory_order_relaxed)) : 0; copy > 0)
+            {
+                const auto after = juce::GlyphArrangement::getStringWidth(typeface, name) + 8.f;
+                const juce::String mark(copy + 1);
+                const auto width = juce::GlyphArrangement::getStringWidth(typeface, mark) + 12.f;
+                const juce::Rectangle<float> tag(static_cast<float>(names.getX()) + after,
+                                                 static_cast<float>(band.getY()) + 3.f, width,
+                                                 static_cast<float>(band.getHeight()) - 6.f);
+                if (tag.getRight() < static_cast<float>(names.getRight()))
+                {
+                    g.setColour(colour.withAlpha(.22f));
+                    g.fillRoundedRectangle(tag, 3.f);
+                    g.setColour(colour.brighter(.4f));
+                    g.setFont(readoutFont(9.5f));
+                    g.drawText(mark, tag.toNearestInt(), juce::Justification::centred);
+                }
+            }
         }
     }
 
@@ -10444,7 +10667,7 @@ private:
             return;
         patched = live;
         rows.setSize(juce::jmax(360, view.getWidth() - 10),
-                     juce::jmax(view.getHeight(), 30 + patched * rowHeight));
+                     juce::jmax(view.getHeight(), 10 + patched * rowHeight));
         layoutRows();
         rows.repaint();
         repaint();
@@ -10455,7 +10678,7 @@ private:
     std::vector<std::unique_ptr<Row>> list;
     juce::Viewport view;
     Rows rows;
-    juce::Rectangle<float> headerArea, noteArea, captionArea;
+    juce::Rectangle<float> headerArea, captionArea;
     int patched = 0;
 };
 
@@ -11814,6 +12037,7 @@ public:
         // default one; telling them about the look now rebuilds those boxes as the skinned readouts.
         modWindow.sendLookAndFeelChange();
         modWindow.drawer.onChoose = [this](int source) { master.setOpenSource(source); };
+        master.patches.onClick = [this] { showModulationManager(); };
         modWindow.drawer.onHide = [this] { toggleDrawer(-1); };
         modWindow.drawer.shape.source = [this] { return model.shapeCurve(0); };
         modWindow.drawer.shape.sink = [this](const ShapeCurve& curve) { model.setShapeCurve(0, curve); };

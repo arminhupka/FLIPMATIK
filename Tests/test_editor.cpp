@@ -1302,6 +1302,17 @@ void checkPanelRings()
         check(after < before - 5.f, ("The wheel on the panel's lead did not set the depth: " + juce::String(before)
                                      + " to " + juce::String(after)).toRawUTF8());
     }
+    // And the plug comes out the way every other plug in the rack does: take hold of it and drag it off the
+    // knob. It needed a double-click here and nothing else, which is not how the deck's cables behave.
+    if (tip)
+    {
+        const auto from = tip->toFloat();
+        dragWithin(tips, from, from + juce::Point<float>(0, 90.f));
+        for (int i = 0; i < 4; ++i)
+            dispatch();
+        check(juce::roundToInt(value(processor, "lfo_1_target_1")) == 0,
+              "Dragging the panel's plug off its knob did not pull the cable out");
+    }
     set(processor, "lfo_1_target_1", 0);
     set(processor, "lfo_1_depth_1", 0);
     processor.releaseResources();
@@ -1577,6 +1588,12 @@ void checkTheMenuPages()
     click(editor, "close_modulation_manager");
     dispatch();
     check(find(editor, "modulation_manager") == nullptr, "The modulation manager did not close");
+    // The key at the end of the patch bay opens the same page, without going through the menu.
+    click(editor, "open_modulation_manager_key");
+    dispatch();
+    check(find(editor, "modulation_manager") != nullptr, "The patch bay's MODS key did not open the manager");
+    click(editor, "close_modulation_manager");
+    dispatch();
     set(processor, "lfo_1_depth_1", 0);
     processor.releaseResources();
 }
