@@ -78,12 +78,26 @@ enum class ButtonFace
     inspectorToggle, inspectorClose, dice, search, chip, patchList
 };
 
-// A category chip's own type face, so the thing that measures one and the thing that draws it cannot disagree
-// about how wide its word is.
-inline juce::Font chipFont() { return readoutFont(9.5f); }
-inline int chipWidth(const juce::String& word)
+// A category tab is drawn by retro::tag and measured by retro::tagWidth; both live beside each other there so
+// the thing that lays a row of them out and the thing that draws one cannot disagree about how wide a word is.
+inline int chipWidth(const juce::String& word) { return retro::tagWidth(word); }
+
+// The two search fields -- the shelf's and the guide's -- sit inside a drawn window (retro::searchWindow), so
+// the editor itself brings no box of its own: just the typing, in the cream the machine's readouts use.
+inline void styleSearchField(juce::TextEditor& field, float size, const juce::String& placeholder)
 {
-    return juce::jmax(34, juce::roundToInt(juce::GlyphArrangement::getStringWidth(chipFont(), word)) + 16);
+    field.setMultiLine(false);
+    field.setReturnKeyStartsNewLine(false);
+    field.setFont(readoutFont(size));
+    field.setBorder({});
+    field.setTextToShowWhenEmpty(placeholder, retro::palette::cream.withAlpha(.34f));
+    field.setColour(juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
+    field.setColour(juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
+    field.setColour(juce::TextEditor::focusedOutlineColourId, juce::Colours::transparentBlack);
+    field.setColour(juce::TextEditor::textColourId, retro::palette::cream);
+    field.setColour(juce::TextEditor::highlightColourId, juce::Colour(0x4046c4e0));
+    field.setColour(juce::TextEditor::highlightedTextColourId, juce::Colours::white);
+    field.setColour(juce::CaretComponent::caretColourId, retro::palette::amber);
 }
 
 void styleButton(juce::TextButton& control, ButtonFace face)
@@ -1374,42 +1388,19 @@ public:
                 break;
             }
             case ButtonFace::chip:
-            {
-                // A category tag: a pill that lights in its own colour when it is on. FLIPMATIK gets the
-                // strange cards' pink, so the tag that means "nothing else does this" is not one of a row of
-                // identical blue ones.
-                const auto on = button.getToggleState();
-                const auto accent = button.getButtonText().equalsIgnoreCase("FLIPMATIK") ? juce::Colour(0xffff6fae)
-                                                                                         : juce::Colour(0xff46c4e0);
-                const auto pill = bounds.toFloat().reduced(.5f);
-                g.setColour((on ? accent.withAlpha(.30f) : juce::Colour(0xff10181d)).withMultipliedAlpha(opacity));
-                g.fillRoundedRectangle(pill, pill.getHeight() * .5f);
-                g.setColour(accent.withAlpha((on ? .95f : button.isOver() ? .6f : .3f) * opacity));
-                g.drawRoundedRectangle(pill, pill.getHeight() * .5f, on ? 1.2f : .9f);
-                g.setFont(chipFont());
-                g.setColour((on ? juce::Colours::white : accent.withAlpha(button.isOver() ? .95f : .75f))
-                                .withMultipliedAlpha(opacity));
-                g.drawText(button.getButtonText(), bounds, juce::Justification::centred, false);
+                // A category tab: a cap that presses into its rail when it is on and lights in its own colour.
+                // FLIPMATIK gets the strange cards' pink, so the tag that means "nothing else does this" is not
+                // one of a row of identical blue ones.
+                retro::tag(g, bounds, button.getButtonText(),
+                           button.getButtonText().equalsIgnoreCase("FLIPMATIK") ? juce::Colour(0xffff6fae)
+                                                                                : juce::Colour(0xff46c4e0),
+                           button.getToggleState(), button.isOver() || button.isDown(), opacity);
                 break;
-            }
             case ButtonFace::search:
-            {
-                // A magnifier, lit while the shelf's search row is open. Drawn rather than drawn from a file:
-                // every other key on this surface is, and an icon that is a glyph in a font goes wrong on a
-                // machine that has not got that font.
-                const auto lit = button.getToggleState() || button.isOver() || button.isDown();
-                const auto side = juce::jmin(bounds.getWidth(), bounds.getHeight()) * .74f;
-                auto glass = bounds.toFloat().withSizeKeepingCentre(side, side);
-                const auto lens = glass.removeFromTop(side * .72f).removeFromLeft(side * .72f).reduced(.6f);
-                g.setColour(juce::Colours::black.withAlpha(.45f * opacity));
-                g.drawEllipse(lens.translated(.6f, 1.f), 1.6f);
-                g.setColour(cream.withAlpha((lit ? .98f : .62f) * opacity));
-                g.drawEllipse(lens, 1.6f);
-                const auto handle = lens.getCentre()
-                                  + juce::Point<float>(lens.getWidth(), lens.getHeight()) * .36f;
-                g.drawLine(juce::Line<float>(handle, handle + juce::Point<float>(side * .26f, side * .26f)), 1.8f);
+                // The key that opens the shelf's search row: a cap that goes down and lights while it is out,
+                // like every other key on the deck, rather than a bare outline floating on the shelf.
+                retro::searchKey(g, bounds, button.getToggleState(), button.isOver() || button.isDown(), opacity);
                 break;
-            }
             case ButtonFace::patchList:
             {
                 // The key at the end of the patch bay that opens the modulation manager. Drawn as three short
@@ -10109,15 +10100,7 @@ public:
 
         search.setComponentID("guide_search");
         search.setTitle("Search the effects guide");
-        search.setMultiLine(false);
-        search.setReturnKeyStartsNewLine(false);
-        search.setTextToShowWhenEmpty("Search effects, categories or knobs", juce::Colour(0xff6f8088));
-        search.setFont(readoutFont(12.f));
-        search.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff060b0e));
-        search.setColour(juce::TextEditor::outlineColourId, juce::Colour(0x40ffffff));
-        search.setColour(juce::TextEditor::focusedOutlineColourId, juce::Colour(0x80ffffff));
-        search.setColour(juce::TextEditor::textColourId, juce::Colour(0xffe4eef2));
-        search.setColour(juce::TextEditor::highlightColourId, juce::Colour(0x4046c4e0));
+        styleSearchField(search, 12.f, "Search effects, categories or knobs");
         search.onTextChange = [this] { filter(); };
         addAndMakeVisible(search);
 
@@ -10177,6 +10160,8 @@ public:
     }
 
     juce::TextButton close;
+    // The housing drawn behind the field (retro::searchWindow); the editor sits on its glass.
+    juce::Rectangle<int> searchWell;
 
     void paint(juce::Graphics& g) override
     {
@@ -10188,6 +10173,7 @@ public:
         g.setColour(juce::Colours::white.withAlpha(.08f));
         g.drawRoundedRectangle(area.reduced(1.4f), 7, 1);
         retro::title(g, headerArea.toNearestInt(), "EFFECTS GUIDE", modules.size(), 20.f);
+        retro::searchWindow(g, searchWell);
         g.setFont(readoutFont(10.f));
         g.setColour(juce::Colour(0xff8fa3ad));
         g.drawText(juce::String(shown) + " of " + juce::String(static_cast<int>(entries.size())) + " entries",
@@ -10200,9 +10186,12 @@ public:
         close.setBounds(juce::Rectangle<int>(18, 18).withX(getWidth() - 32).withY(12));
         headerArea = area.removeFromTop(26).toFloat();
         area.removeFromTop(8);
-        auto searchRow = area.removeFromTop(24);
+        auto searchRow = area.removeFromTop(26);
         countArea = searchRow.removeFromRight(110).toFloat();
-        search.setBounds(searchRow.removeFromLeft(juce::jmin(320, searchRow.getWidth())));
+        // The page's field wears the same window as the shelf's, so the two searches are plainly one part
+        // used twice rather than two widgets that happen to do the same job.
+        searchWell = searchRow.removeFromLeft(juce::jmin(320, searchRow.getWidth()));
+        search.setBounds(retro::searchText(searchWell));
         area.removeFromTop(8);
         // The chips wrap onto as many rows as they need, so the page does not care how many categories there are.
         auto chipRow = area.removeFromTop(0);
@@ -11997,14 +11986,7 @@ public:
         addAndMakeVisible(shelfSearchKey);
         shelfSearch.setComponentID("shelf_search");
         shelfSearch.setTitle("Search the cartridge shelf");
-        shelfSearch.setMultiLine(false);
-        shelfSearch.setReturnKeyStartsNewLine(false);
-        shelfSearch.setTextToShowWhenEmpty("Name, category or knob", juce::Colour(0xff6f8088));
-        shelfSearch.setFont(readoutFont(11.5f));
-        shelfSearch.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff060b0e));
-        shelfSearch.setColour(juce::TextEditor::outlineColourId, juce::Colour(0x40ffffff));
-        shelfSearch.setColour(juce::TextEditor::focusedOutlineColourId, juce::Colour(0x80ffffff));
-        shelfSearch.setColour(juce::TextEditor::textColourId, juce::Colour(0xffe4eef2));
+        styleSearchField(shelfSearch, 11.f, "Name, category or knob");
         shelfSearch.onTextChange = [this] { filterShelf(); };
         shelfSearch.onEscapeKey = [this] { shelfSearchKey.setToggleState(false, juce::sendNotificationSync); };
         addChildComponent(shelfSearch);
@@ -12203,6 +12185,12 @@ public:
             art.drawRack(cg, masterHousing);
         });
         art.drawSignal(g, { 0, headerHeight, getWidth(), flowHeight }, peaks);
+        // The search row comes and goes, so it is painted here rather than into the deck's cached picture.
+        if (!shelfRail.isEmpty())
+        {
+            retro::searchRail(g, shelfRail);
+            retro::searchWindow(g, shelfWell);
+        }
     }
 
     // Studio lighting: a warm wash from above and darker corners pull the eye to the rack.
@@ -12314,30 +12302,40 @@ private:
     {
         auto area = tray;
         // The key sits outside the strip, so it never scrolls away from under the hand.
-        shelfSearchKey.setBounds(area.removeFromLeft(26).withSizeKeepingCentre(18, 18));
+        shelfSearchKey.setBounds(area.removeFromLeft(26).withSizeKeepingCentre(19, 19));
         if (shelfSearchKey.getToggleState())
         {
-            auto row = area.removeFromTop(24).reduced(8, 2);
-            shelfSearch.setBounds(row.removeFromLeft(juce::jmin(190, row.getWidth() / 3)));
-            row.removeFromLeft(8);
-            // The tags share what the field leaves, in one row, each as wide as its own word needs.
+            // The field and the tabs are mounted on a rail let into the shelf rather than floating on it; the
+            // surface paints the rail and the field's window behind them (see paint()).
+            shelfRail = area.removeFromTop(30).reduced(3, 1);
+            auto row = shelfRail.reduced(9, 3);
+            shelfWell = row.removeFromLeft(juce::jmin(186, row.getWidth() / 3));
+            shelfSearch.setBounds(retro::searchText(shelfWell));
+            row.removeFromLeft(10);
+            // The tabs share what the field leaves, in one row, each as wide as its own word needs. They stand
+            // shorter than the window beside them so the rail shows above and below them: a row of caps filling
+            // the rail edge to edge hides the thing they are bolted to, which is the whole point of it.
             auto x = row.getX();
+            const auto tabs = row.reduced(0, 2);
             for (auto& chip : shelfTags)
             {
                 const auto width = chipWidth(chip->getButtonText());
-                chip->setVisible(x + width <= row.getRight());
-                chip->setBounds(x, row.getY(), width, row.getHeight());
-                x += width + 4;
+                chip->setVisible(x + width <= tabs.getRight());
+                chip->setBounds(x, tabs.getY(), width, tabs.getHeight());
+                x += width + 3;
             }
             shelfSearch.setVisible(true);
         }
         else
         {
+            shelfRail = shelfWell = {};
             shelfSearch.setVisible(false);
             for (auto& chip : shelfTags)
                 chip->setVisible(false);
         }
-        const auto view = area.reduced(8, 6);
+        // The cards keep the height they had before the row existed: what the taller rail takes, the shelf's
+        // own padding gives back.
+        const auto view = area.reduced(8, shelfSearchKey.getToggleState() ? 4 : 6);
         shelfView.setBounds(view);
         const auto cardWidth = juce::roundToInt(static_cast<float>(shelfCardHeight) * cartridgeAspect);
         // Only what is on the shelf is laid out on it: a filtered shelf closes its gaps rather than leaving
@@ -13521,6 +13519,8 @@ public:
     std::array<float, 2> peaks {};
     double lastSound = -10;
     Area tray, presetHousing, masterHousing;
+    // The search row's furniture, empty while the row is shut: the rail it is mounted on and the field's window.
+    Area shelfRail, shelfWell;
     MasterStrip master { state };
     ModDrawerWindow modWindow { state };
     LoginOverlay login;

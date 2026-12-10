@@ -1623,6 +1623,19 @@ void checkShelfSearch()
     key.setToggleState(true, juce::sendNotificationSync);
     dispatch();
     check(find(editor, "shelf_search")->isVisible(), "The search key did not open the shelf's search row");
+    // Every category has to fit on the rail beside the field. The tabs are metal caps with room round the
+    // word rather than hairline pills, so a wider one, a fifteenth category or a wider field can push the
+    // last of them off the end -- where layoutShelf hides it, silently, and the shelf loses a filter.
+    juce::StringArray offTheRail;
+    for (const auto& name : rack::guide::categories())
+    {
+        const auto* tab = find(editor, ("shelf_tag_" + name.toLowerCase()).toRawUTF8());
+        check(tab != nullptr, ("The shelf has no tab for " + name).toRawUTF8());
+        if (tab != nullptr && ! tab->isVisible())
+            offTheRail.add(name);
+    }
+    check(offTheRail.isEmpty(), ("The search row has no room for these category tabs: "
+                                 + offTheRail.joinIntoString(", ")).toRawUTF8());
     auto& field = control<juce::TextEditor>(editor, "shelf_search");
     field.setText("reverb", true);
     dispatch();

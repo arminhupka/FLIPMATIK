@@ -124,6 +124,16 @@ void electricBloom(juce::Graphics&, AreaF frame, float intensity);
 void key(juce::Graphics&, Key, Area, float opacity);
 void lamp(juce::Graphics&, Area, bool on, float opacity);
 void valueWell(juce::Graphics&, Area, bool compact);
+// The shelf's search row, and the effects guide's: a rail the parts are mounted on, the field's own window
+// (searchText says where the editor goes inside it), the key that opens the row, and the category tabs.
+void searchRail(juce::Graphics&, Area);
+void searchWindow(juce::Graphics&, Area);
+Area searchText(Area housing);
+void searchKey(juce::Graphics&, Area, bool open, bool hot, float opacity);
+juce::Font tagFont();
+int tagWidth(const juce::String& word);
+void tag(juce::Graphics&, Area, const juce::String& word, juce::Colour accent, bool on, bool hot, float opacity);
+
 void selector(juce::Graphics&, Area, bool focused, int chevronWidth, float opacity);
 void inspectorSwitch(juce::Graphics&, Area, bool on, float opacity);
 void scrollTrack(juce::Graphics&, Area, bool thumb, float opacity);

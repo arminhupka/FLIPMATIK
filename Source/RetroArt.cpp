@@ -305,6 +305,19 @@ void screw(juce::Graphics& g, Point centre, float radius, float turn = .5f)
                juce::jmax(1.f, radius * .32f));
 }
 
+// A magnifier drawn rather than set from a font: an icon that is a glyph goes wrong on a machine that has
+// not got the font, and every other mark on this surface is drawn.
+void magnifier(juce::Graphics& g, AreaF area, Colour ink, float weight)
+{
+    const auto side = juce::jmin(area.getWidth(), area.getHeight());
+    const auto glass = AreaF(side, side).withCentre(area.getCentre());
+    const auto lens = AreaF(side * .72f, side * .72f).withPosition(glass.getPosition());
+    g.setColour(ink);
+    g.drawEllipse(lens.reduced(weight * .5f), weight);
+    const auto handle = lens.getCentre() + Point(lens.getWidth(), lens.getHeight()) * .34f;
+    g.drawLine({ handle, Point(glass.getRight(), glass.getBottom()) }, weight * 1.2f);
+}
+
 void grille(juce::Graphics& g, AreaF area, int lines)
 {
     const auto pitch = area.getHeight() / static_cast<float>(lines);
@@ -5394,6 +5407,133 @@ void valueWell(juce::Graphics& g, Area area, bool compact)
     recess(g, window, juce::jmax(1.5f, radius - 2.f), Colour(0xff0d1b24), 0.f);
     g.setColour(Colour(0xff6fb6cc).withAlpha(.14f));
     g.drawRoundedRectangle(window.reduced(1.f), juce::jmax(1.f, radius - 3.f), .8f);
+}
+
+// --- The shelf's search row ------------------------------------------------------------------------------
+//
+// The row was the one part of the deck made of nothing: a flat box with a hairline round it and a line of
+// outlined pills, laid over the machine like a web form. These four give it the same parts as everything
+// else -- a rail let into the shelf, a window wearing the bezel every value readout wears, and tabs that
+// are pressed in when they are on rather than merely painted a different colour.
+
+// The strip the field and the tabs are mounted on, screwed down at each end.
+void searchRail(juce::Graphics& g, Area area)
+{
+    const auto bounds = area.toFloat();
+    constexpr auto radius = 5.f;
+    g.setColour(Colours::black.withAlpha(.6f));
+    g.fillRoundedRectangle(bounds.translated(0, 2.f), radius);
+    // Lighter than the tabs standing on it, so they read as parts bolted to a plate rather than as panels
+    // painted on the same sheet of dark.
+    verticalFill(g, bounds, Colour(0xff5d646a), Colour(0xff32383c));
+    g.fillRoundedRectangle(bounds, radius);
+    grain(g, rounded(bounds, radius), .6f);
+    topHighlight(g, bounds, radius, .22f);
+    g.setColour(Colours::black.withAlpha(.9f));
+    g.drawRoundedRectangle(bounds.reduced(.5f), radius, 1.f);
+    const auto head = juce::jmin(3.2f, bounds.getHeight() * .16f);
+    screw(g, { bounds.getX() + head * 2.1f, bounds.getCentreY() }, head, .35f);
+    screw(g, { bounds.getRight() - head * 2.1f, bounds.getCentreY() }, head, 1.7f);
+}
+
+// The field's housing: the gunmetal bezel and blue-black glass of a value readout, with the magnifier
+// etched on the glass at the left, where the eye goes first.
+void searchWindow(juce::Graphics& g, Area area)
+{
+    const auto bounds = area.toFloat().reduced(.5f);
+    const auto radius = juce::jmin(5.f, bounds.getHeight() * .28f);
+    g.setColour(Colours::white.withAlpha(.07f));
+    g.drawRoundedRectangle(bounds.translated(0, 1), radius, 1);
+    verticalFill(g, bounds, Colour(0xff50575e), Colour(0xff1d2024));
+    g.fillRoundedRectangle(bounds, radius);
+    g.setColour(Colours::black.withAlpha(.85f));
+    g.drawRoundedRectangle(bounds, radius, 1);
+    topHighlight(g, bounds, radius, .16f);
+    const auto window = bounds.reduced(2.5f);
+    recess(g, window, juce::jmax(1.5f, radius - 2.f), Colour(0xff0d1b24), 0.f);
+    g.setColour(Colour(0xff6fb6cc).withAlpha(.14f));
+    g.drawRoundedRectangle(window.reduced(1.f), juce::jmax(1.f, radius - 3.f), .8f);
+    const auto gutter = window.getHeight();
+    magnifier(g, AreaF(gutter, gutter).withCentre({ window.getX() + gutter * .62f, window.getCentreY() }).reduced(2.6f),
+              palette::cream.withAlpha(.6f), 1.35f);
+}
+
+// Where the typing goes inside that housing: on the glass, clear of the bezel and of the magnifier. The
+// thing that places the editor and the thing that draws the window have to agree, so they share this.
+Area searchText(Area housing)
+{
+    const auto glass = housing.reduced(4, 3);
+    return glass.withTrimmedLeft(juce::roundToInt(static_cast<float>(housing.getHeight()) * .92f));
+}
+
+// The key beside the shelf that opens the row: a cap that goes down and lights amber while the row is out.
+void searchKey(juce::Graphics& g, Area area, bool open, bool hot, float opacity)
+{
+    const juce::Graphics::ScopedSaveState state(g);
+    g.setOpacity(opacity);
+    const auto side = static_cast<float>(juce::jmin(area.getWidth(), area.getHeight()));
+    const auto body = AreaF(side, side).withCentre(area.toFloat().getCentre());
+    const auto radius = side * .26f;
+    if (open)
+    {
+        recess(g, body, radius, Colour(0xff1d1708), .16f);
+        g.setColour(palette::amber.withAlpha(.16f));
+        g.fillRoundedRectangle(body.reduced(1.5f), juce::jmax(1.f, radius - 1.f));
+    }
+    else
+        raised(g, body, radius, Colour(0xff434446), Colour(0xff151617), hot ? .3f : .18f);
+    const auto cap = open ? body : body.withTrimmedBottom(wall(body));
+    magnifier(g, cap.reduced(side * .24f), open ? palette::amber : palette::cream.withAlpha(hot ? 1.f : .72f),
+              juce::jmax(1.2f, side * .085f));
+}
+
+// A category tab's own type face, so the thing that measures one and the thing that draws it cannot
+// disagree about how wide its word is.
+juce::Font tagFont() { return readoutFont(9.5f); }
+
+int tagWidth(const juce::String& word)
+{
+    return juce::jmax(36, juce::roundToInt(juce::GlyphArrangement::getStringWidth(tagFont(), word)) + 18);
+}
+
+// One category tab. Up: a metal cap with the word printed on it. Down: pressed into the rail with its own
+// colour lit behind the word -- a tab you can see is down does not need a second colour to say it is on.
+void tag(juce::Graphics& g, Area area, const juce::String& word, Colour accent, bool on, bool hot, float opacity)
+{
+    const juce::Graphics::ScopedSaveState state(g);
+    g.setOpacity(opacity);
+    const auto bounds = area.toFloat().reduced(.5f);
+    const auto radius = juce::jmin(4.f, bounds.getHeight() * .3f);
+    if (on)
+    {
+        recess(g, bounds, radius, accent.withMultipliedSaturation(.7f).darker(1.7f), .22f);
+        // Backlit from below, like the lamps on the chain plates.
+        g.setGradientFill(ColourGradient(accent.withAlpha(.4f), 0, bounds.getBottom(),
+                                         accent.withAlpha(.04f), 0, bounds.getY(), false));
+        g.fillRoundedRectangle(bounds.reduced(1.5f), juce::jmax(1.f, radius - 1.f));
+        // The rail's edge casts into the well over that light, which is what says the cap is down and not
+        // merely a lighter colour.
+        g.setGradientFill(ColourGradient(Colours::black.withAlpha(.55f), 0, bounds.getY(),
+                                         Colours::transparentBlack, 0, bounds.getY() + bounds.getHeight() * .6f, false));
+        g.fillRoundedRectangle(bounds.reduced(1.f), radius);
+        g.setColour(accent.withAlpha(hot ? .6f : .38f));
+        g.drawRoundedRectangle(bounds.reduced(1.f), juce::jmax(1.f, radius - .5f), .9f);
+    }
+    else
+    {
+        raised(g, bounds, radius, Colour(0xff32373b), Colour(0xff131618), hot ? .3f : .15f);
+        grain(g, rounded(bounds.withTrimmedBottom(wall(bounds)), radius), .35f);
+    }
+    const auto room = (on ? bounds : bounds.withTrimmedBottom(wall(bounds))).toNearestInt();
+    g.setFont(tagFont());
+    if (!on)
+    {
+        // Printed on the cap: the ink casts a hairline shadow onto the metal under it.
+        g.setColour(Colours::black.withAlpha(.6f));
+        g.drawText(word, room.translated(0, 1), juce::Justification::centred, false);
+    }
+    g.setColour(on ? accent.brighter(.8f) : palette::cream.withAlpha(hot ? .96f : .66f));
+    g.drawText(word, room, juce::Justification::centred, false);
 }
 
 void selector(juce::Graphics& g, Area area, bool focused, int chevronWidth, float opacity)
