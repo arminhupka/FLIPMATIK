@@ -1314,22 +1314,78 @@ public:
         rack::initialise(orderFade, sampleRate, 1.0f, 0.005);
         activeOrder = processingOrder();
 
-        // The dry path of Global Mix waits as long as the Spectral and Convolution cards in the chain do. Their latency is fixed,
-        // so it is known here; a card present when playback starts is accounted for at once.
-        const auto latency = banks[0].spectralEffect.latencySamples() + banks[0].convolutionEffect.latencySamples()
+        // The dry path of Global Mix waits as long as the cards in the chain that answer late do, and the output
+        // pad waits as long as the difference between that and what the host was told. Both read from a ring, and
+        // a ring has to be long enough for the longest wait either can ask for: every card that answers late, in
+        // every copy the rack can hold. It used to be sized for one copy of each, which is a third of a second at
+        // 48k against the two and a quarter the rack can reach -- eight Moodrings and eight Spectrals in one rack
+        // read straight past the end of it and handed the dry path audio from a tenth of a second ago instead.
+        const auto perCopy = banks[0].spectralEffect.latencySamples() + banks[0].convolutionEffect.latencySamples()
                            + banks[0].pitchEffect.latencySamples() + banks[0].cellEffect.latencySamples()
                            + banks[0].moodringEffect.latencySamples();
+        maximumLatency = rack::cartridgeCopies * perCopy;
         size_t ringSize = 1;
-        while (ringSize < static_cast<size_t>(4 * latency + 8))
+        while (ringSize < static_cast<size_t>(maximumLatency + 8))
             ringSize <<= 1;
         for (auto& ring : dryRing)
             ring.assign(ringSize, 0.0f);
-        dryMask = static_cast<int64_t>(ringSize) - 1;
-        dryPosition = 0;
+        for (auto& ring : padRing)
+            ring.assign(ringSize, 0.0f);
+        dryMask = padMask = static_cast<int64_t>(ringSize) - 1;
+        dryPosition = padPosition = 0;
         dryStep = static_cast<float>(1.0 / (.025 * sampleRate));
-        dryBlend = 1.0f;
-        dryFrom = dryTo = updateLatentPresence(true);
-        setLatencySamples(dryTo);
+        dryBlend = padBlend = 1.0f;
+        padFrom = padTo = 0;
+        // Playback is about to start, so the host is expecting to be told: this is the one place the figure moves
+        // without waiting for the transport to stop.
+        dryFrom = dryTo = reportedLatency = chainLatency(true);
+        setLatencySamples(reportedLatency);
+    }
+
+    // What the cards in the chain are really late by, never more than the rings can delay.
+    int chainLatency(bool immediately = false)
+    {
+        return juce::jmin(updateLatentPresence(immediately), maximumLatency);
+    }
+
+    // Whether the host's transport is moving. A host that offers no playhead, or no position in it, is one with
+    // no transport to upset -- a standalone build, a plugin scanner -- so there the figure is published at once.
+    static bool hostRolling(const juce::AudioPlayHead* playHead)
+    {
+        if (playHead == nullptr)
+            return false;
+        if (const auto position = playHead->getPosition())
+            return position->getIsPlaying();
+        return false;
+    }
+
+    // The latency pad: `padTo` samples of delay on everything that leaves the plugin, so the rack comes out
+    // exactly as late as the host was told however many late-answering cards are switched on right now. A change
+    // of length would click, so it crossfades from the old length to the new over the same 25 ms the dry path
+    // uses. At a length of nothing the sample read back is the one just written, which costs a copy and does
+    // nothing else.
+    void applyLatencyPad(juce::AudioBuffer<float>& audio, int channelCount)
+    {
+        if (padMask <= 0)
+            return;
+        auto* const* data = audio.getArrayOfWritePointers();
+        for (int i = 0; i < audio.getNumSamples(); ++i)
+        {
+            for (int c = 0; c < channelCount; ++c)
+            {
+                auto& ring = padRing[static_cast<size_t>(c)];
+                ring[static_cast<size_t>(padPosition & padMask)] = data[c][i];
+                const auto late = ring[static_cast<size_t>((padPosition - padTo) & padMask)];
+                data[c][i] = padFrom == padTo ? late
+                    : std::lerp(ring[static_cast<size_t>((padPosition - padFrom) & padMask)], late, padBlend);
+            }
+            ++padPosition;
+            if (padBlend < 1.0f && (padBlend += dryStep) >= 1.0f)
+            {
+                padBlend = 1.0f;
+                padFrom = padTo;
+            }
+        }
     }
 
     void releaseResources() override {}
@@ -1483,14 +1539,31 @@ public:
             InstanceMask::add(present, instance);
         }
         leavingCartridges.keepOnly(present);
-        // Spectral and Convolution cards in the signal path add their fixed latency; the host is told, and the dry
-        // path follows.
-        if (const auto latency = updateLatentPresence(); latency != dryTo)
+        // Cards in the signal path that answer late add their fixed latency. The dry path of Global Mix always
+        // follows what the chain is really late by, so Mix stays in phase whatever is switched on.
+        const auto latency = chainLatency();
+        if (latency != dryTo)
         {
             dryFrom = dryTo;
             dryTo = latency;
             dryBlend = 0.0f;
-            setLatencySamples(latency);
+        }
+        // The host, though, is only told while the transport is still -- see `reportedLatency`. An offline render
+        // is told at once: there is no transport to upset and the bounce has to come out in the right place.
+        if (latency != reportedLatency && (isNonRealtime() || !hostRolling(playHead)))
+        {
+            reportedLatency = latency;
+            setLatencySamples(reportedLatency);
+        }
+        // Until it is told, the output is padded by whatever the chain is short of that figure, so switching a
+        // card in or out moves nothing in time and the host's own compensation stays right. A card switched in
+        // while the transport rolls needs time the plugin has not got, so that way round the rack is late by the
+        // card's window until the transport next stops. Nothing goes quiet either way.
+        if (const auto pad = juce::jmax(0, reportedLatency - latency); pad != padTo)
+        {
+            padFrom = padTo;
+            padTo = pad;
+            padBlend = 0.0f;
         }
         const auto channelCount = audio.getNumChannels();
         auto* const* data = audio.getArrayOfWritePointers();
@@ -1572,6 +1645,7 @@ public:
             }
         }
         transport.process(audio, audio.getNumSamples());
+        applyLatencyPad(audio, channelCount);
         modulation.endBlock(audio.getNumSamples());
         for (size_t c = 0; c < outputPeaks.size(); ++c)
         {
@@ -3280,6 +3354,20 @@ private:
     int64_t dryPosition = 0, dryMask = 0;
     int dryFrom = 0, dryTo = 0;
     float dryBlend = 1.0f, dryStep = .01f;
+    // The pad that keeps the plugin exactly as late as the host already believes it is. See `reportedLatency`.
+    std::array<std::vector<float>, 2> padRing;
+    int64_t padPosition = 0, padMask = 0;
+    int padFrom = 0, padTo = 0;
+    float padBlend = 1.0f;
+    // What the host has been told the plugin is late by, and the most the chain can ever be late by.
+    //
+    // Switching a Spectral, Convolution, Shifty, SONIC CELL or Moodring card into the chain changes what the
+    // chain is really late by. Handing the host a new figure makes it rebuild its delay compensation, and a
+    // host asked to do that while the transport is rolling does not do it quietly: Logic stops and restarts
+    // playback, which from the user's chair is the song jumping back to where it started, and others mute the
+    // track for a bar or two while they re-align. So the figure the host holds only moves while the transport
+    // is still. While it is rolling the output is padded to that figure instead, and the card is heard at once.
+    int reportedLatency = 0, maximumLatency = 0;
     std::vector<float> blendBuffer;
     std::array<std::array<const std::atomic<float>*, parameterCount>, rack::cartridgeCopies> values {};
     std::array<EffectBank, rack::cartridgeCopies> banks;
