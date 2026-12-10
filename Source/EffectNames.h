@@ -14,7 +14,7 @@ struct EffectName
     const char* about; // a sentence or two for the tooltip on the cartridge's shelf
 };
 
-inline constexpr std::array<EffectName, 31> effectNames {{
+inline constexpr std::array<EffectName, 32> effectNames {{
     { "Warbler", "tape", "Tape wow and flutter: slow pitch drift and fast wobble, with dropouts, noise and aged colour." },
     { "Shiver", "tremolo", "Tremolo: pulses the volume in time with the tempo or at a free rate, with its own shape and stereo mode." },
     { "Ember", "saturation", "Saturation: warms and thickens the sound, from soft tape-like curves to a gritty pedal-style drive." },
@@ -45,6 +45,7 @@ inline constexpr std::array<EffectName, 31> effectNames {{
     { "False Memory", "falsememory", "Remembers a phrase and plays it back wrong, differently every time. An event keeps its attack where it was and borrows another event's body, pitch movement or ending; a quiet tail is promoted into a foreground note. Every version is built from the original recording, so it never degrades however far it drifts." },
     { "Molting", "molting", "Each sound it hears changes identity as it unfolds. A familiar attack opens into a stretched, bending body and then sheds into fragments, reversed material or a ringing decay. Which path a sound takes is decided from how it began, so two different sources come apart in two different ways." },
     { "Feral", "feral", "Your sound plays an unstable instrument. Three coupled resonators are driven by the incoming waveform, and because they are nonlinear a harder push does not just get louder: it bends, roughens and changes colour. Enough pressure breaks the connections between them into another arrangement." },
-    { "Alloy", "alloy", "Hear what the frequencies make between themselves. The card splits the sound into regions, pairs them up and keeps only what each pair creates together, discarding everything either region would have produced alone. A chord turns metallic and hollow; the interaction follows the notes because it is made of them." }
+    { "Alloy", "alloy", "Hear what the frequencies make between themselves. The card splits the sound into regions, pairs them up and keeps only what each pair creates together, discarding everything either region would have produced alone. A chord turns metallic and hollow; the interaction follows the notes because it is made of them." },
+    { "Sway", "sway", "Where the sound sits and how far it spreads, at a point in the chain you choose, with a cable on both. Pan it, widen it or collapse it to mono, and anchor the bottom in the middle so the low end survives a system that sums." }
 }};
 }

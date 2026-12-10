@@ -124,6 +124,10 @@ enum ModTarget
     moltingProtectTarget,
     feralInTrimTarget, feralOutTrimTarget,
     alloyInTrimTarget, alloyOutTrimTarget,
+    // Sway opens a FIFTH run of dot pairs, for the same reason the fourth exists: the fourth was closed the
+    // moment the knob targets above were appended after it. Dots first, then knobs.
+    swayDryDotTarget, swayWetDotTarget,
+    swayPanTarget, swayWidthTarget, swayAnchorTarget, swayMixTarget,
     modTargetCount
 };
 // A card's two dots, by module index. The pairs sit together at the end of ModTarget in Module order.
@@ -137,6 +141,9 @@ inline constexpr size_t dottedInSecondRun = 27;
 // And where the third gives way to the fourth. Modules 0 to 22 count along tapeDryDotTarget, 23 to 26 along
 // paradoxDryDotTarget, 27 and 28 along falseMemoryDryDotTarget, and 29 and up along feralDryDotTarget.
 inline constexpr size_t dottedInThirdRun = 29;
+// And where the fourth gives way to the fifth: 29 and 30 count along feralDryDotTarget, 31 and up along
+// swayDryDotTarget.
+inline constexpr size_t dottedInFourthRun = 31;
 inline constexpr ModTarget dryDotTarget(size_t module)
 {
     if (module < dottedInRun)
@@ -147,8 +154,11 @@ inline constexpr ModTarget dryDotTarget(size_t module)
     if (module < dottedInThirdRun)
         return static_cast<ModTarget>(static_cast<int>(falseMemoryDryDotTarget)
                                       + 2 * static_cast<int>(module - dottedInSecondRun));
-    return static_cast<ModTarget>(static_cast<int>(feralDryDotTarget)
-                                  + 2 * static_cast<int>(module - dottedInThirdRun));
+    if (module < dottedInFourthRun)
+        return static_cast<ModTarget>(static_cast<int>(feralDryDotTarget)
+                                      + 2 * static_cast<int>(module - dottedInThirdRun));
+    return static_cast<ModTarget>(static_cast<int>(swayDryDotTarget)
+                                  + 2 * static_cast<int>(module - dottedInFourthRun));
 }
 inline constexpr ModTarget wetDotTarget(size_t module)
 {
@@ -176,6 +186,7 @@ static_assert(dryDotTarget(30) == alloyDryDotTarget && wetDotTarget(30) == alloy
 static_assert(static_cast<int>(alloyWetDotTarget) - static_cast<int>(feralDryDotTarget) == 3,
               "The fourth run of dot pairs is no longer contiguous: a target was appended between them, and "
               "FERAL's and ALLOY's dots now land on whatever was inserted.");
+static_assert(dryDotTarget(31) == swayDryDotTarget && wetDotTarget(31) == swayWetDotTarget);
 
 using ModOffsets = std::array<float, modTargetCount>;
 // A cable drives one copy of an effect (the first, second, ... cartridge of its type in the rack), so offsets are kept per copy.
@@ -643,6 +654,10 @@ private:
         names.add("Feral Out Trim");
         names.add("Alloy In Trim");
         names.add("Alloy Out Trim");
+        names.add("Sway Dry Level");
+        names.add("Sway Wet Level");
+        for (const auto* knob : { "Pan", "Width", "Anchor", "Mix" })
+            names.add(juce::String("Sway ") + knob);
         // One name per target, or a cable lands on the wrong knob. The editor's own test walks every target and
         // checks each name against the parameter it is meant to drive; this catches the count on the spot.
         jassert(names.size() == static_cast<int>(modTargetCount));

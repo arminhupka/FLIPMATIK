@@ -35,14 +35,15 @@ struct Theme
 };
 
 // Panel colours follow the original hand-painted finishes.
-constexpr std::array<juce::uint32, 31> faceColours {
+constexpr std::array<juce::uint32, 32> faceColours {
     0xffc8b38c, 0xff8a3a2c, 0xff9c7040, 0xff44515b, 0xffc2581c, 0xff4e3444, 0xff5a613d, 0xff3c5a5f, 0xff2d2b52,
     0xff2b2e33, 0xff1f4a3b, 0xff2b2a5c, 0xff5b2e1c, 0xffd8c8a2, 0xff1f3d4a, 0xff4b1d3f, 0xff1b1b1f, 0xff4a2f1e, 0xff26361a,
     0xff53121f, 0xff14161c, 0xffa81c14, 0xff7fae9f,
     0xffb9c43a, 0xff5b2a6e,
     0xff1a2742, 0xff2f7f99,
     0xff6a5a7a, 0xff1d6b5a,
-    0xff5a2414, 0xff20405c };
+    0xff5a2414, 0xff20405c,
+    0xff3a3f5c };
 // Which ink a card's captions are printed in, and the proof that they can be read. A card's panel colour is
 // chosen for the card; the ink is then chosen for the panel, and getting that second choice wrong does not
 // crash anything or fail any test -- it just leaves every caption on the card a shade off its own background.
@@ -70,7 +71,8 @@ constexpr std::array<bool, faceColours.size()> creamInk {
     true,  true,  true,  true,  false, true,  true,  true,  true,  true,
     true,  true,  true,  false, false, true,  true,  true,
     true,  true,
-    true,  true };
+    true,  true,
+    true };
 constexpr int inkContrast(size_t card)
 {
     return apart(brightnessOf(faceColours[card]), brightnessOf(creamInk[card] ? creamArgb : inkArgb));
@@ -86,7 +88,7 @@ static_assert(everyCardCanBeRead(),
               "A card's captions cannot be read on its own panel. Either flip its entry in creamInk, or pick "
               "a lighter or darker panel for it in faceColours.");
 
-constexpr std::array<juce::uint32, 31> inspectorColours {
+constexpr std::array<juce::uint32, 32> inspectorColours {
     0xff4c443f, 0xff4d393a, 0xff4a3c31, 0xff384044, 0xff4f3e30, 0xff403742, 0xff3e4238, 0xff2f4044, 0xff2c2a42,
     0xff2a2d31, 0xff233a32, 0xff29284a, 0xff3e2a22, 0xff4a4237, 0xff22343c, 0xff3a2233, 0xff2a2224, 0xff33221a, 0xff1d2a14,
     0xff3a2026, 0xff1f2230, 0xff472220, 0xff3c4f48,
@@ -116,6 +118,10 @@ const Colour feralEmber { 0xffe8713a };
 const Colour feralRust { 0xff21100a };
 const Colour alloySteel { 0xff86c8e8};
 const Colour alloyNavy { 0xff0d1a2a };
+// Sway: a cold centre line and a warmer light at the edges, which is the card read at a glance -- the middle
+// is where the sound is anchored, the sides are how far either way it is allowed to go.
+const Colour swayCentre { 0xffd6dcff };
+const Colour swayEdge { 0xff5f7bd8 };
 
 // The VHS sleeve's rainbow, red through blue.
 constexpr std::array<juce::uint32, 5> vhsRainbow { 0xffe8362f, 0xfff28c1c, 0xfff5cf1d, 0xff3fb24c, 0xff2c7fd6 };
@@ -2738,6 +2744,41 @@ void alloyRow(juce::Graphics& g, AreaF band, juce::Random& random)
     }
 }
 
+// Sway's rule: brightest in the middle and falling away to both edges, rather than running one way like the
+// rest of them. The card is about a centre and a distance either side of it, and the rule says so.
+void swayRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.45f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    ColourGradient spread(swayEdge, x0, y, swayEdge, x1, y, false);
+    spread.addColour(.5, swayCentre);
+    g.setGradientFill(spread);
+    g.drawLine(x0, y, x1, y, 1.8f);
+}
+
+// The field seen from above: a centre post, and pairs of marks stepping out from it to either side, taller the
+// further out they go. The pairs are mirrored exactly, because what the card does to one side it does to the
+// other; only the post moves when Pan does.
+void swayField(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto base = band.getBottom() - 1.f;
+    const auto centre = band.getCentreX();
+    g.setColour(swayEdge.withAlpha(.45f));
+    g.drawLine(band.getX(), base, band.getRight(), base, 1.f);
+    g.setColour(swayCentre.withAlpha(.8f));
+    g.fillRect(AreaF(centre - .9f, base - band.getHeight() * .9f, 1.8f, band.getHeight() * .9f));
+    const auto steps = juce::jmax(2, static_cast<int>(band.getWidth() / 24.f));
+    for (int step = 1; step <= steps; ++step)
+    {
+        const auto out = static_cast<float>(step) / static_cast<float>(steps);
+        const auto reach = out * band.getWidth() * .48f;
+        const auto height = band.getHeight() * (.25f + .45f * out) * (.8f + .4f * random.nextFloat());
+        g.setColour(swayCentre.interpolatedWith(swayEdge, out).withAlpha(.3f + .45f * (1.f - out)));
+        for (const auto side : { -1.f, 1.f })
+            g.fillRect(AreaF(centre + side * reach - .8f, base - height, 1.6f, height));
+    }
+}
+
 void moltRule(juce::Graphics& g, float x0, float x1, float y)
 {
     g.setColour(Colours::black.withAlpha(.45f));
@@ -2981,7 +3022,7 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
                                                                      11.f, 7.f, 13.f, 9.f, 15.f, 10.f, 12.f, 9.f,
                                                                      6.f, 11.f, 9.f, 10.f, 7.f, 13.f, 15.f,
                                                                      11.f, 14.f, 10.f, 12.f, 9.f, 13.f,
-                                                                     7.f, 16.f };
+                                                                     7.f, 16.f, 12.f };
     // This list was four entries short of its own size, so Paradox, Moodring, TIME DEBT and RICOCHET read a
     // zero out of the tail and drew square plates while every other card's were rounded. It is the same defect
     // the list in cartridge() carries a static_assert against; this one now has its own.
@@ -3389,6 +3430,19 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
                 alloyRule(g, face.getX(), face.getRight(), split);
                 alloyRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f),
                          random);
+                break;
+            }
+            case 31: // Sway: slate flake under an indigo header, a rule brightest in the middle and the field.
+            {
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff232842), Colour(0xff0a0c16));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.12f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                swayRule(g, face.getX(), face.getRight(), split);
+                swayField(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f),
+                          random);
                 break;
             }
             case 24: // Moodring: plum flake under a near-black header, a glowing rule and the twelve classes.
@@ -4253,7 +4307,7 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
                                                                      8.f, 13.f, 11.f, 12.f, 9.f, 15.f, 17.f,
                                                                      13.f, 16.f, 12.f, 14.f,
                                                                      13.f, 15.f,
-                                                                     9.f, 18.f };
+                                                                     9.f, 18.f, 14.f };
     static_assert(corners.back() > 0.f, "every effect needs a corner radius; the last entry is still unset");
     const auto e = safeEffect(effect);
     const auto whole = area.toFloat().reduced(1);
@@ -4545,6 +4599,16 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
                 g.fillRect(header);
                 alloyRule(g, face.getX(), face.getRight(), split);
                 alloyRow(g, bottomBand.reduced(14, 1), random);
+                break;
+            case 31: // Sway: slate flake under an indigo header, a rule brightest in the middle and the field.
+                metalFlake(g, body, colour, random, 900);
+                verticalFill(g, header, Colour(0xff232842), Colour(0xff0a0c16));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.12f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                swayRule(g, face.getX(), face.getRight(), split);
+                swayField(g, bottomBand.reduced(14, 1), random);
                 break;
             case 24: // Moodring: plum flake under a near-black header, a glowing rule and the twelve classes.
                 metalFlake(g, body, colour, random, 2600);

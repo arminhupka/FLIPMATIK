@@ -1729,7 +1729,8 @@ constexpr std::array<FeatureKnobs, editorModuleCount> featured {{
     {{ "forget", "rearrange", "inherit", "mix" }},
     {{ "mutation", "stages", "scatter", "mix" }},
     {{ "obedience", "tension", "fracture", "mix" }},
-    {{ "reaction", "connections", "purity", "mix" }}
+    {{ "reaction", "connections", "purity", "mix" }},
+    {{ "pan", "width", "anchor", "mix" }}
 }};
 static_assert(featured.back().knobs[0] != nullptr, "every card needs its four face knobs named");
 
@@ -9684,22 +9685,29 @@ public:
             list.push_back(std::move(row));
         }
 
-        for (int bus = 0; bus < rack::busCount; ++bus)
+        // Three routes reach the output: the main chain and the two buses. Each gets a level and a place in the
+        // stereo field, so a rack can carry a mix down the middle and two more either side of it. Main is first,
+        // because it is the one the sound starts on.
+        const std::array<std::array<juce::String, 4>, 1 + rack::busCount> routes {{
+            { "main_return", "Main Return", "main_pan", "Main Pan" },
+            { "bus_a_return", "A Return", "bus_a_pan", "A Pan" },
+            { "bus_b_return", "B Return", "bus_b_pan", "B Pan" } }};
+        for (size_t route = 0; route < routes.size(); ++route)
         {
-            const juce::String id = bus == 0 ? "bus_a_return" : "bus_b_return";
-            auto* parameter = state.getParameter(id);
+            const auto colour = route == 0 ? juce::Colour(0xffa8bcc6) : patchBusColour(static_cast<int>(route) - 1);
+            auto* parameter = state.getParameter(routes[route][0]);
             if (parameter == nullptr)
                 continue;
-            auto tile = std::make_unique<ParameterTile>(state, *parameter, bus == 0 ? "A Return" : "B Return",
-                                                        modules.size(), patchBusColour(bus), false);
+            auto tile = std::make_unique<ParameterTile>(state, *parameter, routes[route][1],
+                                                        modules.size(), colour, false);
             addAndMakeVisible(*tile);
             returns.push_back(std::move(tile));
-            // Where that bus lands in the stereo field. A bus carries the wet of every card that taps it, so it
-            // is a mix of its own and wants placing like one.
-            if (auto* panning = state.getParameter(bus == 0 ? "bus_a_pan" : "bus_b_pan"))
+            // Where that route lands in the stereo field. A bus carries the wet of every card that taps it, so it
+            // is a mix of its own and wants placing like one; so is what comes down the chain.
+            if (auto* panning = state.getParameter(routes[route][2]))
             {
-                auto knob = std::make_unique<ParameterTile>(state, *panning, bus == 0 ? "A Pan" : "B Pan",
-                                                            modules.size(), patchBusColour(bus), false);
+                auto knob = std::make_unique<ParameterTile>(state, *panning, routes[route][3],
+                                                            modules.size(), colour, false);
                 addAndMakeVisible(*knob);
                 pans.push_back(std::move(knob));
             }
@@ -9759,11 +9767,11 @@ public:
         // The rails leave the list and run to their Return knobs. The long stretch is drawn here, under the
         // footer's tiles, so it may pass behind the other Return's caption; the last stretch and the plug are
         // drawn again in paintOverChildren, on top, so the cable visibly ends in its knob's socket.
-        for (int bus = 0; bus < rack::busCount; ++bus)
-            if (const auto run = returnRun(bus))
+        for (int route = 0; route <= rack::busCount; ++route)
+            if (const auto run = returnRun(route))
             {
-                cord::strokeCable(g, run->first, patchBusColour(bus), .9f, cableScale);
-                cord::strokeCable(g, run->second, patchBusColour(bus), .9f, cableScale);
+                cord::strokeCable(g, run->first, routeColour(route), .9f, cableScale);
+                cord::strokeCable(g, run->second, routeColour(route), .9f, cableScale);
             }
         if (list.empty())
         {
@@ -9777,11 +9785,11 @@ public:
     // panel it is plugged into, and the plug has to be drawn after the knob or the knob covers it.
     void paintOverChildren(juce::Graphics& g) override
     {
-        for (int bus = 0; bus < rack::busCount; ++bus)
-            if (const auto run = returnRun(bus))
+        for (int route = 0; route <= rack::busCount; ++route)
+            if (const auto run = returnRun(route))
             {
-                cord::strokeCable(g, run->second, patchBusColour(bus), .9f, cableScale);
-                cord::paintPlug(g, run->second.getCurrentPosition(), {}, patchBusColour(bus), 1.f, plugSize);
+                cord::strokeCable(g, run->second, routeColour(route), .9f, cableScale);
+                cord::paintPlug(g, run->second.getCurrentPosition(), {}, routeColour(route), 1.f, plugSize);
             }
     }
 
@@ -9832,6 +9840,17 @@ private:
         cord::Rope tapRope, feedRope;
     };
 
+    // Route 0 is the main chain, 1 and 2 the buses; Main wears the chain's own grey.
+    static juce::Colour routeColour(int route)
+    {
+        return route == 0 ? juce::Colour(0xffa8bcc6) : patchBusColour(route - 1);
+    }
+
+    // "A only" and "B only" sit after "A" and "B" in a Tap selector, so a stored index never moves. Both mean
+    // the same rail; what they add is that the card comes off the main path, which the chain line shows.
+    static int tappedBus(int selected) { return selected > rack::busCount ? selected - rack::busCount : selected; }
+    static bool tapsOnly(int selected) { return selected > rack::busCount; }
+
     // Where a row's own bits of the diagram sit, measured in from the right edge of the scrolling content.
     static int railRight(int bus) { return bus == 0 ? 60 : 24; }
     static constexpr int spineRight = 128;
@@ -9873,7 +9892,7 @@ private:
             const auto x = static_cast<float>(rows.getWidth() - railRight(bus));
             auto used = false;
             for (const auto& row : list)
-                used = used || row->tap.getSelectedItemIndex() == bus + 1
+                used = used || tappedBus(row->tap.getSelectedItemIndex()) == bus + 1
                             || row->feed.getSelectedItemIndex() == bus + 1;
             g.setColour(patchBusColour(bus).withAlpha(used ? .7f : .3f));
             g.drawLine(x, 0.f, x, floor, 2.6f);
@@ -9944,10 +9963,13 @@ private:
                 g.setColour(juce::Colours::white.withAlpha(.03f));
                 g.fillRect(row);
             }
-            const auto tapped = list[i]->tap.getSelectedItemIndex();
+            const auto tapped = tappedBus(list[i]->tap.getSelectedItemIndex());
+            const auto only = tapsOnly(list[i]->tap.getSelectedItemIndex());
             const auto fed = list[i]->feed.getSelectedItemIndex();
             g.setFont(readoutFont(12.f));
-            g.setColour(tapped > 0 || fed > 0 ? juce::Colours::white.withAlpha(.95f) : juce::Colour(0xff9fb0b8));
+            g.setColour(only ? patchBusColour(tapped - 1)
+                             : tapped > 0 || fed > 0 ? juce::Colours::white.withAlpha(.95f)
+                                                     : juce::Colour(0xff9fb0b8));
             g.drawText(list[i]->name, row.withWidth(nameWidth).translated(10, 0), juce::Justification::centredLeft);
 
             const auto here = node(static_cast<int>(i));
@@ -10023,34 +10045,37 @@ private:
     }
 
     // A little more air than the selectors need, so the cables between two rows have somewhere to hang.
-    static constexpr int rowHeight = 34, nameWidth = 120, boxWidth = 86;
+    // The panel is wider than it was, for the third route's knobs; the name and the two selectors take that room
+    // rather than leaving a gap between FEED and the diagram, and a selector now has to hold "A only" as well.
+    static constexpr int rowHeight = 34, nameWidth = 150, boxWidth = 112;
     // A panel's worth of cable rather than a deck's: a thinner lead, a smaller plug, a jack to match, and only a
     // fraction of the deck's slack, which over sixty pixels is the difference between a cable and a drainpipe.
     // The plug is smaller than the jack it sits in, so a ring of the socket shows round it: that collar is
     // the whole difference between a cable that ends somewhere and a cable that ends on something.
     static constexpr float plugSize = 8.f, socketSize = 11.f, cableScale = .66f, cableEase = .3f;
-    static constexpr int returnLane = 24;
+    static constexpr int returnLane = 32;
 
     // A Return cable, in two pieces: the long run from the rail to just above its knob, and the last stretch
     // down into the knob's socket. The run is drawn under the footer's tiles and the stretch over them, so the
     // cable passes behind the other Return's caption and still ends, visibly, in a socket.
     //
-    // Each bus takes its own lane out of the list -- A the higher one, because A's knob is the far one and its
-    // run crosses the whole panel, while B's drops almost straight down. On separate lanes neither crosses the
-    // other, and both leave the rail they belong to rather than meeting somewhere in the middle.
-    std::optional<std::pair<juce::Path, juce::Path>> returnRun(int bus) const
+    // Each route takes its own lane out of the list -- Main the highest, because its knob is the far one and
+    // its run crosses the whole panel, then A, then B, whose knob drops almost straight down. On separate lanes
+    // none crosses another, and each leaves the line it belongs to: the chain's spine for Main, its own rail
+    // for each bus.
+    std::optional<std::pair<juce::Path, juce::Path>> returnRun(int route) const
     {
-        if (returns.size() <= static_cast<size_t>(bus))
+        if (returns.size() <= static_cast<size_t>(route))
             return {};
-        auto* tile = returns[static_cast<size_t>(bus)].get();
+        auto* tile = returns[static_cast<size_t>(route)].get();
         const auto where = tile->knobSocket();
         if (!where)
             return {};
         const juce::Point<float> socket(where->x + static_cast<float>(tile->getX()),
                                         where->y + static_cast<float>(tile->getY()));
-        const auto railX = static_cast<float>(view.getRight() - 10 - railRight(bus));
+        const auto railX = static_cast<float>(view.getRight() - 10 - (route == 0 ? spineRight : railRight(route - 1)));
         const auto top = static_cast<float>(view.getBottom());
-        const auto lane = top + 7.f + static_cast<float>(bus) * 8.f;
+        const auto lane = top + 7.f + static_cast<float>(route) * 8.f;
         // The cable comes down to the right of the knob and turns in sideways, the way a hand would push a
         // plug home. Dropping straight onto the socket would run the cable through the Return's own caption,
         // which sits directly above it.
@@ -12248,8 +12273,9 @@ public:
         {
             const auto over = rackArea().withBottom(tray.getBottom());
             // Wide enough for the routing diagram beside the two selectors: the diagram is the panel's answer to
-            // "where does the sound go", so it gets room rather than the leftovers.
-            patchBay->setBounds(over.withSizeKeepingCentre(juce::jmin(640, over.getWidth() - 20),
+            // "where does the sound go", so it gets room rather than the leftovers. Wider again since the footer
+            // carries three routes rather than two: six knobs in 640 left each of them a thumbnail.
+            patchBay->setBounds(over.withSizeKeepingCentre(juce::jmin(800, over.getWidth() - 20),
                                                            juce::jmin(470, over.getHeight() - 10)));
             patchBay->toFront(false);
         }

@@ -31,9 +31,30 @@ constexpr double sampleRate = 48000.0;
 constexpr int blockSize = 256;
 constexpr double bpm = 120.0;
 
-// Module indices, as RackProcessor numbers them, and the gap between one copy of a card and the next.
-constexpr int moduleCount = 31, stretchModule = 8, spectralModule = 11, pitchModule = 15,
-              cellModule = 21, moodringModule = 24;
+// Module indices, as RackProcessor numbers them, and the gap between one copy of a card and the next. Both are
+// read out of the one list that defines them rather than written down here: an instance is copy * moduleCount +
+// effect, so a card appended to the rack moves every copy after the first, and a number copied into this file
+// quietly starts addressing the wrong card instead of failing. It has already happened once, when Sway took the
+// count from 31 to 32 and eight copies of three wide cards turned into a rack of something else entirely.
+constexpr int moduleCount = static_cast<int>(rack::effectNames.size());
+constexpr int moduleFor(const char* prefix)
+{
+    for (size_t i = 0; i < rack::effectNames.size(); ++i)
+    {
+        const auto* a = rack::effectNames[i].prefix;
+        const auto* b = prefix;
+        while (*a != 0 && *a == *b) { ++a; ++b; }
+        if (*a == 0 && *b == 0)
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+constexpr int stretchModule = moduleFor("stretch"), spectralModule = moduleFor("spectral"),
+              pitchModule = moduleFor("pitch"), cellModule = moduleFor("cell"),
+              moodringModule = moduleFor("moodring");
+static_assert(stretchModule >= 0 && spectralModule >= 0 && pitchModule >= 0 && cellModule >= 0
+                  && moodringModule >= 0,
+              "A card this test addresses by name is no longer in the rack under that parameter prefix.");
 
 void check(bool ok, const std::string& complaint)
 {

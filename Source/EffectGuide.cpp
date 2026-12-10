@@ -468,6 +468,14 @@ const std::vector<Card>& cards()
             { "alloy_in_trim", "How hard the sound is fed in." },
             { "alloy_out_trim", "The card's own output level." },
             { "alloy_protect", "Holds the card back from the levels it cannot come out of." } } },
+        { 31, "Modulation",
+          "Where the sound sits and how far it spreads, as a card rather than a mix decision at the end. Put it "
+          "anywhere in the chain, cable an LFO to Pan and it moves; cable one to Width and it breathes. Anchor "
+          "keeps the bottom in the middle, so none of it falls apart on a system that sums to mono.",
+          { { "sway_pan", "Where it sits, left to right. Constant power, so a sweep keeps its weight." },
+            { "sway_width", "Below the middle it closes towards mono, above it the sides are pushed apart." },
+            { "sway_anchor", "Everything under this stays in the middle however wide the rest is." },
+            { "sway_mix", "How much of the placed sound you hear against what came in." } } },
     };
     return all;
 }

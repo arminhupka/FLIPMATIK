@@ -28,6 +28,7 @@
 #include "Moodring.h"
 #include "TimeDebt.h"
 #include "Alloy.h"
+#include "Sway.h"
 #include "Feral.h"
 #include "Ricochet.h"
 #include "FalseMemory.h"
@@ -168,6 +169,13 @@ enum Parameter
     alloyTap, alloyFeed, alloyDryDot, alloyWetDot,
     // FALSE MEMORY's Space, appended after its second audition.
     falseMemorySpace,
+    // The main path's own return and pan. The two buses have had both since they existed; the chain itself had
+    // neither, which made Main the one route in the patch bay you could not place or level. Appended last.
+    mainReturn, mainPan,
+    // Sway. Appended after them, like everything else: the index a host automates and a saved session stores is
+    // the registration order, so nothing may be inserted mid-list.
+    swayActive, swayPan, swayWidth, swayAnchor, swayMix,
+    swayTap, swayFeed, swayDryDot, swayWetDot,
     parameterCount
 };
 
@@ -280,7 +288,10 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "alloy_active", "alloy_reaction", "alloy_connections", "alloy_purity", "alloy_weight", "alloy_mix",
     "alloy_asymmetry", "alloy_in_trim", "alloy_out_trim", "alloy_protect",
     "alloy_tap", "alloy_feed", "alloy_dry_dot", "alloy_wet_dot",
-    "falsememory_space"
+    "falsememory_space",
+    "main_return", "main_pan",
+    "sway_active", "sway_pan", "sway_width", "sway_anchor", "sway_mix",
+    "sway_tap", "sway_feed", "sway_dry_dot", "sway_wet_dot"
 };
 
 enum Module
@@ -289,7 +300,7 @@ enum Module
     reverseModule, reverbModule, stretchModule, vhsModule, grainModule, spectralModule, convolutionModule, resonatorModule,
     vocoderModule, pitchModule, destructorModule, tonewheelModule, slurryModule, compressorModule, pigmentModule,
     cellModule, riptideModule, paradoxModule, moodringModule, timeDebtModule, ricochetModule,
-    falseMemoryModule, moltingModule, feralModule, alloyModule, moduleCount
+    falseMemoryModule, moltingModule, feralModule, alloyModule, swayModule, moduleCount
 };
 using ChainOrder = std::array<Module, moduleCount>;
 // The chain as it runs. A custom rack holds at most cartridgeSlots cards, but a preset's fixed rack runs every effect
@@ -301,7 +312,7 @@ constexpr std::array cartridgePrefixes { "tape_", "tremolo_", "saturation_", "re
                                          "convolution_", "resonator_", "vocoder_", "pitch_", "distortion_",
                                          "tonewheel_", "slurry_", "compressor_", "pigment_", "cell_",
                                          "riptide_", "paradox_", "moodring_", "timedebt_", "ricochet_",
-                                         "falsememory_", "molting_", "feral_", "alloy_" };
+                                         "falsememory_", "molting_", "feral_", "alloy_", "sway_" };
 // The modules that existed when the patch buses were added. Their Tap and Feed were registered in one loop; a
 // module appended after them registers its own pair in its own block, so no earlier parameter ever moves.
 constexpr size_t patchedModules = compressorModule + 1;
@@ -311,13 +322,13 @@ constexpr std::array<Parameter, moduleCount> tapParameters {
     reverseTap, reverbTap, stretchTap, vhsTap, grainTap, spectralTap,
     convolutionTap, resonatorTap, vocoderTap, pitchTap, distortionTap, tonewheelTap,
     slurryTap, compressorTap, pigmentTap, cellTap, riptideTap, paradoxTap, moodringTap,
-    timeDebtTap, ricochetTap, falseMemoryTap, moltingTap, feralTap, alloyTap };
+    timeDebtTap, ricochetTap, falseMemoryTap, moltingTap, feralTap, alloyTap, swayTap };
 constexpr std::array<Parameter, moduleCount> feedParameters {
     tapeFeed, tremoloFeed, saturationFeed, resamplerFeed, chorusFeed, delayFeed,
     reverseFeed, reverbFeed, stretchFeed, vhsFeed, grainFeed, spectralFeed,
     convolutionFeed, resonatorFeed, vocoderFeed, pitchFeed, distortionFeed, tonewheelFeed,
     slurryFeed, compressorFeed, pigmentFeed, cellFeed, riptideFeed, paradoxFeed, moodringFeed,
-    timeDebtFeed, ricochetFeed, falseMemoryFeed, moltingFeed, feralFeed, alloyFeed };
+    timeDebtFeed, ricochetFeed, falseMemoryFeed, moltingFeed, feralFeed, alloyFeed, swayFeed };
 
 // The dry and wet level of each module, in Module order, so the chain can read them by index.
 constexpr std::array<Parameter, moduleCount> dryParameters {
@@ -327,7 +338,7 @@ constexpr std::array<Parameter, moduleCount> dryParameters {
     convolutionDryDot, resonatorDryDot, vocoderDryDot, pitchDryDot,
     distortionDryDot, tonewheelDryDot, slurryDryDot, compressorDryDot,
     pigmentDryDot, cellDryDot, riptideDryDot, paradoxDryDot, moodringDryDot,
-    timeDebtDryDot, ricochetDryDot, falseMemoryDryDot, moltingDryDot, feralDryDot, alloyDryDot };
+    timeDebtDryDot, ricochetDryDot, falseMemoryDryDot, moltingDryDot, feralDryDot, alloyDryDot, swayDryDot };
 constexpr std::array<Parameter, moduleCount> wetParameters {
     tapeWetDot, tremoloWetDot, saturationWetDot, resamplerWetDot,
     chorusWetDot, delayWetDot, reverseWetDot, reverbWetDot,
@@ -335,7 +346,7 @@ constexpr std::array<Parameter, moduleCount> wetParameters {
     convolutionWetDot, resonatorWetDot, vocoderWetDot, pitchWetDot,
     distortionWetDot, tonewheelWetDot, slurryWetDot, compressorWetDot,
     pigmentWetDot, cellWetDot, riptideWetDot, paradoxWetDot, moodringWetDot,
-    timeDebtWetDot, ricochetWetDot, falseMemoryWetDot, moltingWetDot, feralWetDot, alloyWetDot };
+    timeDebtWetDot, ricochetWetDot, falseMemoryWetDot, moltingWetDot, feralWetDot, alloyWetDot, swayWetDot };
 
 // Each card's own Mix, in Module order, so the rack can recover what the card actually added rather than
 // guessing at it. `parameterCount` means the card has no Mix of its own: its output IS its effect, with no
@@ -347,7 +358,7 @@ constexpr std::array<Parameter, moduleCount> mixParameters {
     convolutionMix, resonatorMix, vocoderMix, pitchMix,
     distortionMix, parameterCount, slurryMix, compressorMix,
     pigmentMix, cellMix, riptideMix, paradoxMix, moodringMix,
-    timeDebtMix, ricochetMix, falseMemoryMix, moltingMix, feralMix, alloyMix };
+    timeDebtMix, ricochetMix, falseMemoryMix, moltingMix, feralMix, alloyMix, swayMix };
 
 constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationActive, resamplerActive,
                                         chorusActive, delayActive, reverseActive, reverbActive, stretchActive,
@@ -356,7 +367,7 @@ constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationAc
                                         tonewheelActive, slurryActive, compressorActive, pigmentActive,
                                         cellActive, riptideActive, paradoxActive, moodringActive,
                                         timeDebtActive, ricochetActive, falseMemoryActive, moltingActive,
-                                        feralActive, alloyActive };
+                                        feralActive, alloyActive, swayActive };
 // Sessions saved before version 11 packed a custom rack of up to 12 cards into one 64-bit word: 5 bits per slot
 // (instance + 2; 0 ends the list, 1 is an empty slot), with the top bit marking the rack as custom.
 constexpr uint64_t legacyCustomRack = uint64_t{1} << 63;
@@ -514,6 +525,7 @@ struct EffectBank
     rack::Molting moltingEffect;
     rack::Feral feralEffect;
     rack::Alloy alloyEffect;
+    rack::Sway swayEffect;
     rack::AnalogMotion analogMotion;
     std::array<juce::SmoothedValue<float>, moduleCount> moduleWet;
     // A cartridge just put into the rack swells in from silence while its card drops out of the dock, instead of
@@ -798,7 +810,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     for (size_t i = 0; i < patchedModules; ++i)
     {
         const juce::String effect(rack::effectNames[i].name);
-        choice(tapParameters[i], effect + " Tap", { "Off", "A", "B" }, 0);
+        choice(tapParameters[i], effect + " Tap", { "Off", "A", "B", "A only", "B only" }, 0);
         choice(feedParameters[i], effect + " Feed", { "Main", "A", "B" }, 0);
     }
     number(busAReturn, "Bus A Return", "%", 0, 200, .1f, 100);
@@ -814,7 +826,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(pigmentDrive, "Pigment Drive", "%", 0, 100, .1f, 0);
     number(pigmentTilt, "Pigment Tilt", "%", -100, 100, .1f, 0);
     number(pigmentMix, "Pigment Mix", "%", 0, 100, .1f, 100);
-    choice(pigmentTap, "Pigment Tap", { "Off", "A", "B" }, 0);
+    choice(pigmentTap, "Pigment Tap", { "Off", "A", "B", "A only", "B only" }, 0);
     choice(pigmentFeed, "Pigment Feed", { "Main", "A", "B" }, 0);
     // SONIC CELL, to the specification's own parameter table. Mutation at 0 is the input itself, every protection
     // is on by default, and Evolve starts at nothing, so a card just inserted is the mildest version of itself.
@@ -843,7 +855,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     toggle(cellFreeze, "Sonic Cell Freeze", false);
     number(cellSeed, "Sonic Cell Seed", "", 1, 999, 1, 1);
     number(cellMix, "Sonic Cell Mix", "%", 0, 100, .1f, 100);
-    choice(cellTap, "Sonic Cell Tap", { "Off", "A", "B" }, 0);
+    choice(cellTap, "Sonic Cell Tap", { "Off", "A", "B", "A only", "B only" }, 0);
     choice(cellFeed, "Sonic Cell Feed", { "Main", "A", "B" }, 0);
     // Riptide. Spread at 0 is every band at speed one, which is the input exactly.
     // See docs/superpowers/specs/2026-12-07-riptide-design.md.
@@ -855,7 +867,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     choice(riptideCatch, "Riptide Catch", rack::Riptide::catchNames(), 0);
     number(riptideGrip, "Riptide Grip", "%", 0, 100, .1f, 25);
     number(riptideMix, "Riptide Mix", "%", 0, 100, .1f, 100);
-    choice(riptideTap, "Riptide Tap", { "Off", "A", "B" }, 0);
+    choice(riptideTap, "Riptide Tap", { "Off", "A", "B", "A only", "B only" }, 0);
     choice(riptideFeed, "Riptide Feed", { "Main", "A", "B" }, 0);
     toggle(transportStop, "Tape Stop", false);
     number(transportStopTime, "Tape Stop Time", "ms", 50, 4000, 1, 900, 700);
@@ -1023,7 +1035,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     toggle(paradoxHold, "Paradox Hold", false);
     number(paradoxTilt, "Paradox Tilt", "%", -100, 100, .1f, 0);
     number(paradoxTrim, "Paradox Trim", "%", 0, 200, .1f, 100);
-    choice(paradoxTap, "Paradox Tap", { "Off", "A", "B" }, 0);
+    choice(paradoxTap, "Paradox Tap", { "Off", "A", "B", "A only", "B only" }, 0);
     choice(paradoxFeed, "Paradox Feed", { "Main", "A", "B" }, 0);
     number(paradoxDryDot, "Paradox Dry Level", "%", 0, 100, .1f, 100);
     number(paradoxWetDot, "Paradox Wet Level", "%", 0, 100, .1f, 100);
@@ -1039,7 +1051,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     choice(moodringMood, "Moodring Mood", rack::Moodring::moodNames(), 0);
     choice(moodringKey, "Moodring Key", rack::Moodring::keyNames(), 0);
     number(moodringVoices, "Moodring Voices", "", 1, rack::moodVoices, 1, 6);
-    choice(moodringTap, "Moodring Tap", { "Off", "A", "B" }, 0);
+    choice(moodringTap, "Moodring Tap", { "Off", "A", "B", "A only", "B only" }, 0);
     choice(moodringFeed, "Moodring Feed", { "Main", "A", "B" }, 0);
     number(moodringDryDot, "Moodring Dry Level", "%", 0, 100, .1f, 100);
     number(moodringWetDot, "Moodring Wet Level", "%", 0, 100, .1f, 100);
@@ -1059,7 +1071,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(timeDebtSeed, "Time Debt Seed", "", 1, 64, 1, 1);
     toggle(timeDebtLock, "Time Debt Lock", false);
     number(timeDebtTexture, "Time Debt Texture", "%", 0, 100, .1f, 50);
-    choice(timeDebtTap, "Time Debt Tap", { "Off", "A", "B" }, 0);
+    choice(timeDebtTap, "Time Debt Tap", { "Off", "A", "B", "A only", "B only" }, 0);
     choice(timeDebtFeed, "Time Debt Feed", { "Main", "A", "B" }, 0);
     number(timeDebtDryDot, "Time Debt Dry Level", "%", 0, 100, .1f, 100);
     number(timeDebtWetDot, "Time Debt Wet Level", "%", 0, 100, .1f, 100);
@@ -1078,7 +1090,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(ricochetSeed, "Ricochet Seed", "", 1, 64, 1, 1);
     toggle(ricochetLock, "Ricochet Lock", false);
     toggle(ricochetFreeze, "Ricochet Freeze", false);
-    choice(ricochetTap, "Ricochet Tap", { "Off", "A", "B" }, 0);
+    choice(ricochetTap, "Ricochet Tap", { "Off", "A", "B", "A only", "B only" }, 0);
     choice(ricochetFeed, "Ricochet Feed", { "Main", "A", "B" }, 0);
     number(ricochetDryDot, "Ricochet Dry Level", "%", 0, 100, .1f, 100);
     number(ricochetWetDot, "Ricochet Wet Level", "%", 0, 100, .1f, 100);
@@ -1100,7 +1112,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     toggle(falseMemoryHoldTiming, "False Memory Hold Timing", false);
     toggle(falseMemoryHoldPitch, "False Memory Hold Pitch", false);
     toggle(falseMemoryHoldBody, "False Memory Hold Body", false);
-    choice(falseMemoryTap, "False Memory Tap", { "Off", "A", "B" }, 0);
+    choice(falseMemoryTap, "False Memory Tap", { "Off", "A", "B", "A only", "B only" }, 0);
     choice(falseMemoryFeed, "False Memory Feed", { "Main", "A", "B" }, 0);
     number(falseMemoryDryDot, "False Memory Dry Level", "%", 0, 100, .1f, 100);
     number(falseMemoryWetDot, "False Memory Wet Level", "%", 0, 100, .1f, 100);
@@ -1121,7 +1133,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(moltingProtect, "Molting Protect", "%", 0, 100, .1f, 50);
     toggle(moltingLock, "Molting Lock", false);
     toggle(moltingFreeze, "Molting Freeze", false);
-    choice(moltingTap, "Molting Tap", { "Off", "A", "B" }, 0);
+    choice(moltingTap, "Molting Tap", { "Off", "A", "B", "A only", "B only" }, 0);
     choice(moltingFeed, "Molting Feed", { "Main", "A", "B" }, 0);
     number(moltingDryDot, "Molting Dry Level", "%", 0, 100, .1f, 100);
     number(moltingWetDot, "Molting Wet Level", "%", 0, 100, .1f, 100);
@@ -1153,7 +1165,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(feralOutTrim, "Feral Out Trim", "%", 0, 100, .1f, 50);
     number(feralSense, "Feral Sensitivity", "%", 0, 100, .1f, 50);
     toggle(feralProtect, "Feral Protect", true);
-    choice(feralTap, "Feral Tap", { "Off", "A", "B" }, 0);
+    choice(feralTap, "Feral Tap", { "Off", "A", "B", "A only", "B only" }, 0);
     choice(feralFeed, "Feral Feed", { "Main", "A", "B" }, 0);
     number(feralDryDot, "Feral Dry Level", "%", 0, 100, .1f, 100);
     number(feralWetDot, "Feral Wet Level", "%", 0, 100, .1f, 100);
@@ -1170,10 +1182,22 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(alloyInTrim, "Alloy In Trim", "%", 0, 100, .1f, 50);
     number(alloyOutTrim, "Alloy Out Trim", "%", 0, 100, .1f, 50);
     toggle(alloyProtect, "Alloy Protect", true);
-    choice(alloyTap, "Alloy Tap", { "Off", "A", "B" }, 0);
+    choice(alloyTap, "Alloy Tap", { "Off", "A", "B", "A only", "B only" }, 0);
     choice(alloyFeed, "Alloy Feed", { "Main", "A", "B" }, 0);
     number(alloyDryDot, "Alloy Dry Level", "%", 0, 100, .1f, 100);
     number(alloyWetDot, "Alloy Wet Level", "%", 0, 100, .1f, 100);
+
+    // Sway. See Source/Dsp/Sway.h. Width's middle is unity, so a card dropped in and left alone sounds exactly
+    // like no card at all until something is turned -- which is what every other card here does too.
+    toggle(swayActive, "Sway Active", false);
+    number(swayPan, "Sway Pan", "", -100, 100, 1, 0);
+    number(swayWidth, "Sway Width", "%", 0, 100, .1f, 50);
+    number(swayAnchor, "Sway Anchor", "Hz", 20, 500, 1, 20, 120);
+    number(swayMix, "Sway Mix", "%", 0, 100, .1f, 100);
+    choice(swayTap, "Sway Tap", { "Off", "A", "B", "A only", "B only" }, 0);
+    choice(swayFeed, "Sway Feed", { "Main", "A", "B" }, 0);
+    number(swayDryDot, "Sway Dry Level", "%", 0, 100, .1f, 100);
+    number(swayWetDot, "Sway Wet Level", "%", 0, 100, .1f, 100);
 
     number(spectralLow, "Prism Low", "Hz", 20, 2000, 1, 20, 300);
     number(spectralHigh, "Prism High", "Hz", 500, 20000, 1, 20000, 2000);
@@ -1181,6 +1205,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     // of its own: centre is unity, either extreme is that side alone, constant power in between.
     number(busAPan, "Bus A Pan", "", -100, 100, 1, 0);
     number(busBPan, "Bus B Pan", "", -100, 100, 1, 0);
+    // The main path is a route like the two buses, so it is levelled and placed like one. At 100 % and centre it
+    // is exactly what the chain has always handed on, which is what a session that predates these two gets.
+    number(mainReturn, "Main Return", "%", 0, 200, .1f, 100);
+    number(mainPan, "Main Pan", "", -100, 100, 1, 0);
 
     for (auto& parameter : extraCopies)
         layout.add(std::move(parameter));
@@ -1274,6 +1302,7 @@ public:
             bank.moltingEffect.prepare(sampleRate, moltingControls(routed, layer));
             bank.feralEffect.prepare(sampleRate, feralControls(routed, layer));
             bank.alloyEffect.prepare(sampleRate, alloyControls(routed, layer));
+            bank.swayEffect.prepare(sampleRate, swayControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 rack::initialise(bank.moduleWet[i], sampleRate, value(enabledParameters[i], layer), powerSeconds);
@@ -1306,6 +1335,8 @@ public:
             rack::initialise(busReturn[b], sampleRate, percent(b == 0 ? busAReturn : busBReturn), .02);
             rack::initialise(busPan[b], sampleRate, percent(b == 0 ? busAPan : busBPan), .02);
         }
+        rack::initialise(mainReturnLevel, sampleRate, percent(mainReturn), .02);
+        rack::initialise(mainPanPlace, sampleRate, juce::jlimit(-1.0f, 1.0f, percent(mainPan)), .02);
         // Bypass crossfades to the dry path in about 20 ms; it never touches the transport, so the tape does not slow.
         rack::initialise(bypass, sampleRate, value(globalBypass) > .5f ? 1.0f : 0.0f, .02);
         transport.prepare(sampleRate, channels);
@@ -1503,6 +1534,8 @@ public:
             busReturn[b].setTargetValue(percent(b == 0 ? busAReturn : busBReturn));
             busPan[b].setTargetValue(juce::jlimit(-1.0f, 1.0f, percent(b == 0 ? busAPan : busBPan)));
         }
+        mainReturnLevel.setTargetValue(percent(mainReturn));
+        mainPanPlace.setTargetValue(juce::jlimit(-1.0f, 1.0f, percent(mainPan)));
         displayTempo.store(static_cast<float>(banks[0].delayEffect.currentTempo()), std::memory_order_relaxed);
         globals.setTargets(globalControls());
         mix.setTargetValue(percent(globalMix));
@@ -2552,7 +2585,13 @@ private:
             const auto& motion = motions[layer];
             const auto wet = bank.moduleWet[effect].getNextValue() * entryLevel(bank.moduleEntry[effect]);
             const auto feed = juce::jlimit(0, rack::busCount, option(feedParameters[effect], layer));
-            const auto tap = juce::jlimit(0, rack::busCount, option(tapParameters[effect], layer));
+            // "A only" and "B only" are the same two rails as "A" and "B", appended after them so a stored
+            // index never moves. What they add is that the card comes off the main path: everything it makes
+            // goes to its bus and the main path carries its input past it untouched. That was always possible
+            // -- Tap set with the Wet dot at nothing -- and nobody could be expected to find it.
+            const auto tapChoice = juce::jlimit(0, 2 * rack::busCount, option(tapParameters[effect], layer));
+            const auto sendOnly = tapChoice > rack::busCount;
+            const auto tap = sendOnly ? tapChoice - rack::busCount : tapChoice;
             // Named `frame` so every case below reads the same whether it is on the main path or on a bus.
             auto& frame = feed == 0 ? main : buses[static_cast<size_t>(feed - 1)];
             const auto before = frame;
@@ -2614,6 +2653,7 @@ private:
                 case moltingModule: bank.moltingEffect.process(frame, channelCount, wet); break;
                 case feralModule: bank.feralEffect.process(frame, channelCount, wet); break;
                 case alloyModule: bank.alloyEffect.process(frame, channelCount, wet); break;
+                case swayModule: bank.swayEffect.process(frame, channelCount, wet); break;
                 case moduleCount: jassertfalse; break;
             }
             // The card's dry and its wet, told apart properly.
@@ -2637,7 +2677,9 @@ private:
             // alone gives the sound as it arrived; Wet alone gives what the card made of it and nothing else.
             // Tap sends that same wet to the bus, so a bus now carries a card's sound rather than a subtraction.
             const auto dryLevel = bank.moduleDryDot[effect].getNextValue();
-            const auto wetLevel = bank.moduleWetDot[effect].getNextValue();
+            // The dot still has to be read every frame, or its smoother stops where the card was last heard.
+            const auto dottedWet = bank.moduleWetDot[effect].getNextValue();
+            const auto wetLevel = sendOnly ? 0.0f : dottedWet;
             const auto cardMixNow = bank.moduleMix[effect].getNextValue();
             const auto aligned = bank.alignedDry[effect].step(before);
             if (tap != 0 || dryLevel != 1.0f || wetLevel != 1.0f)
@@ -2655,7 +2697,12 @@ private:
                         frame[cs] = aligned[cs] * dryLevel * (1.0f - cardMixNow * wetLevel) + wetOnly * wetLevel;
                 }
         }
-        // The buses come back on top of the main path, which nothing above has taken anything away from.
+        // Three routes land in the output: what came down the chain, and whatever each bus was sent. Main is
+        // levelled and placed first, in itself; the buses are then added on top of it.
+        const auto mainLevel = mainReturnLevel.getNextValue();
+        const auto mainPlace = mainPanPlace.getNextValue();
+        if (mainLevel != 1.0f || mainPlace != 0.0f)
+            placeRoute(main, main, channelCount, mainLevel, mainPlace, false);
         if (patched)
             for (size_t b = 0; b < rack::busCount; ++b)
             {
@@ -2663,16 +2710,7 @@ private:
                 const auto pan = busPan[b].getNextValue();
                 if (level <= .0001f)
                     continue;
-                // Constant power, so a bus swept across the field keeps its weight: centre is unity on both
-                // sides rather than the -3 dB a linear law would leave in the middle.
-                const auto angle = (pan * .5f + .5f) * 1.5707963f;
-                const auto left = std::cos(angle) * 1.4142136f, right = std::sin(angle) * 1.4142136f;
-                for (int c = 0; c < channelCount; ++c)
-                {
-                    const auto cs = static_cast<size_t>(c);
-                    const auto side = channelCount > 1 ? (c == 0 ? left : right) : 1.0f;
-                    main[cs] += buses[b][cs] * level * side;
-                }
+                placeRoute(main, buses[b], channelCount, level, pan, true);
             }
         else
             for (size_t b = 0; b < rack::busCount; ++b)
@@ -2680,6 +2718,23 @@ private:
                 busReturn[b].getNextValue();
                 busPan[b].getNextValue();
             }
+    }
+
+    // A route at its own level and its own place in the field, either added to the output or replacing it.
+    // Constant power, so a route swept across the field keeps its weight: centre is unity on both sides rather
+    // than the -3 dB a linear law would leave in the middle.
+    static void placeRoute(std::array<float, 2>& out, const std::array<float, 2>& route, int channelCount,
+                           float level, float pan, bool add)
+    {
+        const auto angle = (pan * .5f + .5f) * 1.5707963f;
+        const auto left = std::cos(angle) * 1.4142136f, right = std::sin(angle) * 1.4142136f;
+        for (int c = 0; c < channelCount; ++c)
+        {
+            const auto cs = static_cast<size_t>(c);
+            const auto side = channelCount > 1 ? (c == 0 ? left : right) : 1.0f;
+            const auto placed = route[cs] * level * side;
+            out[cs] = add ? out[cs] + placed : placed;
+        }
     }
 
     float value(Parameter parameter, int layer = 0) const
@@ -2755,6 +2810,7 @@ private:
         bank.moltingEffect.setTargets(moltingControls(routed, layer));
         bank.feralEffect.setTargets(feralControls(routed, layer));
         bank.alloyEffect.setTargets(alloyControls(routed, layer));
+        bank.swayEffect.setTargets(swayControls(routed, layer));
     }
     float globalPitchAmount() const { return value(globalPitch) + .01f * value(globalDetune); }
 
@@ -2811,6 +2867,7 @@ private:
         result[moltingModule] = moltingModule;
         result[feralModule] = feralModule;
         result[alloyModule] = alloyModule;
+        result[swayModule] = swayModule;
         return result;
     }
 
@@ -3174,6 +3231,16 @@ private:
         return c;
     }
 
+    rack::SwayControls swayControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::SwayControls c;
+        c.pan = route(percent(swayPan, layer), m, rack::swayPanTarget, -1, 1);
+        c.width = route(percent(swayWidth, layer), m, rack::swayWidthTarget, 0, 1);
+        c.anchorHz = route(value(swayAnchor, layer), m, rack::swayAnchorTarget, 20, 500);
+        c.mix = route(percent(swayMix, layer), m, rack::swayMixTarget, 0, 1);
+        return c;
+    }
+
     rack::AlloyControls alloyControls(const rack::ModOffsets& m, int layer = 0) const
     {
         rack::AlloyControls c;
@@ -3331,6 +3398,8 @@ private:
     juce::ValueTree defaultState;
     std::atomic<int> machinesQuiet { 0 };
     std::array<juce::SmoothedValue<float>, rack::busCount> busReturn, busPan;
+    // The main path's own, which the patch bay now offers beside the two buses'.
+    juce::SmoothedValue<float> mainReturnLevel, mainPanPlace;
     // The SHAPE curve: edited on the message thread (and by state loading), published to the audio thread baked.
     std::array<rack::ShapeTableExchange, 2> shapeExchange;
     std::array<rack::ShapeCurve, 2> shapeModel;

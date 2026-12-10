@@ -12,12 +12,13 @@ add_executable(FLIPMATIKMoltingTest test_molting.cpp)
 add_executable(FLIPMATIKFeralTest test_feral.cpp)
 add_executable(FLIPMATIKAlloyTest test_alloy.cpp)
 add_executable(FLIPMATIKChainTest test_chain.cpp)
+add_executable(FLIPMATIKSwayTest test_sway.cpp)
 
 foreach(test_target IN ITEMS FLIPMATIKTransportTest FLIPMATIKEditorTest FLIPMATIKSpectralTest
                              FLIPMATIKVoicesTest FLIPMATIKPigmentTest
                              FLIPMATIKParadoxTest FLIPMATIKMoodringTest FLIPMATIKTimeDebtTest FLIPMATIKRicochetTest
                              FLIPMATIKFalseMemoryTest FLIPMATIKMoltingTest FLIPMATIKFeralTest
-                             FLIPMATIKAlloyTest FLIPMATIKChainTest)
+                             FLIPMATIKAlloyTest FLIPMATIKChainTest FLIPMATIKSwayTest)
     target_compile_features(${test_target} PRIVATE cxx_std_20)
     target_include_directories(${test_target} PRIVATE
         "${PROJECT_SOURCE_DIR}/Source"
@@ -39,6 +40,7 @@ add_test(NAME FLIPMATIK.Molting COMMAND FLIPMATIKMoltingTest)
 add_test(NAME FLIPMATIK.Feral COMMAND FLIPMATIKFeralTest)
 add_test(NAME FLIPMATIK.Alloy COMMAND FLIPMATIKAlloyTest)
 add_test(NAME FLIPMATIK.Chain COMMAND FLIPMATIKChainTest)
+add_test(NAME FLIPMATIK.Sway COMMAND FLIPMATIKSwayTest)
 add_test(NAME FLIPMATIK.Spectral COMMAND FLIPMATIKSpectralTest
     "${PROJECT_SOURCE_DIR}/Resources/Presets/004 BASIC FX/REVERSE/-OCTAVE 1-2.vstpreset")
 add_test(NAME FLIPMATIK.Editor COMMAND FLIPMATIKEditorTest
@@ -77,4 +79,5 @@ add_test(NAME FLIPMATIK.Editor COMMAND FLIPMATIKEditorTest
     "${CMAKE_CURRENT_BINARY_DIR}/editor-patch-bay.png"
     "${CMAKE_CURRENT_BINARY_DIR}/editor-new-cards.png"
     "${CMAKE_CURRENT_BINARY_DIR}/editor-cell-panel.png"
-    "${CMAKE_CURRENT_BINARY_DIR}/editor-pigment-panel.png")
+    "${CMAKE_CURRENT_BINARY_DIR}/editor-pigment-panel.png"
+    "${CMAKE_CURRENT_BINARY_DIR}/editor-sway.png")

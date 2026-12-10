@@ -633,6 +633,31 @@ void checkConvolutionCard(int argc, char** argv)
         snapshot(editor, argv[25]);
 }
 
+// Sway seats like any other card: Pan, Width, Anchor and Mix on its face, and it powers on as it goes in.
+// It is the rack's only card whose whole job is where the sound sits, so what is really being checked here is
+// that a card made entirely of two knobs and a filter is a card like the rest of them.
+void checkSwayCard(int argc, char** argv, int snapshotIndex)
+{
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto opened = openEditor(processor);
+    auto& editor = *opened;
+    drag(editor, "sway_cartridge", centre(editor, "add_slot"));
+    dispatch();
+    for (const auto* knob : { "pan", "width", "anchor", "mix" })
+        check(find(editor, (juce::String("sway_") + knob).toRawUTF8()) != nullptr,
+              (juce::String("The Sway card is missing ") + knob).toRawUTF8());
+    check(value(processor, "sway_active") == 1, "Inserting the Sway cartridge did not power it");
+    // Both of the knobs worth cabling have to be reachable by a cable, or the card is a mix decision again.
+    for (const auto* id : { "sway_pan", "sway_width", "sway_anchor", "sway_mix" })
+        check(rack::modulationKnobs.end() != std::find_if(rack::modulationKnobs.begin(), rack::modulationKnobs.end(),
+                                                          [id](const char* knob) { return juce::String(knob) == id; }),
+              (juce::String("No modulation target drives ") + id).toRawUTF8());
+    dispatch();
+    if (argc > snapshotIndex)
+        snapshot(editor, argv[snapshotIndex]);
+}
+
 // The Resonator and Vocoder cartridges seat like any other: a screen, a header selector and four knobs. Their
 // screens show the chord they play.
 void checkTunedCard(const char* name, std::initializer_list<const char*> knobs, const char* selector, int choices,
@@ -2499,7 +2524,12 @@ void checkPatchBay(int argc, char** argv, int snapshotIndex)
     // A row for each seated card, and sending Echolot's wet to bus A reaches the processor.
     auto& tap = control<juce::ComboBox>(editor, "delay_bay_tap");
     auto& feed = control<juce::ComboBox>(editor, "distortion_bay_feed");
-    check(tap.getNumItems() == 3 && feed.getNumItems() == 3, "The patch bay's selectors do not list Off, A and B");
+    // Tap offers each bus twice: as a send, which leaves the card on Main, and as "only", which does not. Feed
+    // is still Main, A or B.
+    check(tap.getNumItems() == 1 + 2 * rack::busCount && feed.getNumItems() == 1 + rack::busCount,
+          "The patch bay's selectors do not list Off, A, B, A only and B only");
+    check(tap.getItemText(3) == "A only" && tap.getItemText(4) == "B only",
+          "The send-only choices must come after A and B, or a saved session's Tap moves to another bus");
     check(value(processor, "delay_tap") == 0 && value(processor, "distortion_feed") == 0,
           "A fresh rack should have nothing patched");
     tap.setSelectedItemIndex(1, juce::sendNotificationSync);
@@ -2507,6 +2537,10 @@ void checkPatchBay(int argc, char** argv, int snapshotIndex)
     dispatch();
     check(value(processor, "delay_tap") == 1, "Choosing bus A for Echolot's Tap did not reach the processor");
     check(value(processor, "distortion_feed") == 1, "Choosing bus A for Destructor's Feed did not reach the processor");
+    // The main path is a route with a level and a place of its own, beside the two buses'.
+    for (const char* id : { "main_return", "main_pan", "bus_a_return", "bus_a_pan", "bus_b_return", "bus_b_pan" })
+        check(find(editor, id) != nullptr,
+              juce::String("The patch bay has no " + juce::String(id) + " control").toRawUTF8());
     if (argc > snapshotIndex)
         snapshot(editor, argv[snapshotIndex]);
 
@@ -2965,6 +2999,7 @@ int main(int argc, char** argv)
         checkFullRack(argc, argv);
         checkCardScreens(argc, argv, 34, 35, 36);
         checkPatchBay(argc, argv, 33);
+        checkSwayCard(argc, argv, 37);
         checkPigmentCard();
         checkLogoFlip(argc, argv);
         checkShapePage(argc, argv);
