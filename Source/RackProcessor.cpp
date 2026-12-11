@@ -1543,6 +1543,13 @@ public:
             bank.moltingEffect.beginBlock(moltingControls(routed, layer), playHead);
             bank.feralEffect.beginBlock(feralControls(routed, layer), playHead);
             bank.alloyEffect.beginBlock(alloyControls(routed, layer), playHead);
+            // Every card needs its controls refreshed HERE, once a block, as well as in applyRoutedTargets.
+            // applyRoutedTargets runs at the modulation rate, and the modulation rate only ticks while
+            // something is actually modulating -- so a card listed only there is frozen at whatever it was
+            // prepared with. Sway and Azimuth were, and since both are deliberately transparent at their
+            // defaults, they did nothing at all, however far their knobs were turned.
+            bank.swayEffect.setTargets(swayControls(routed, layer));
+            bank.azimuthEffect.setTargets(azimuthControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 bank.moduleWet[i].setTargetValue(value(enabledParameters[i], layer));

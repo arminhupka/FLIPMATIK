@@ -95,7 +95,22 @@ constexpr std::array<juce::uint32, 33> inspectorColours {
     0xff3f4420, 0xff3a2642,
     0xff252a3a, 0xff28434c,
     0xff352e3f, 0xff1e3a34,
-    0xff3a2318, 0xff23323f };
+    0xff3a2318, 0xff23323f,
+    0xff2e3348, 0xff423a24 };
+// Both colour tables are sized from faceColours, so widening them for a new card leaves a ZERO at the end
+// rather than a build error -- and a zero is transparent, not wrong-looking, so the card's panel simply has no
+// colour and its name goes almost invisible against the metal behind it. That is exactly what happened to Sway
+// and then to Azimuth. An alpha check catches it at build time, where a missing entry belongs.
+constexpr bool everyCardHasBothColours()
+{
+    for (size_t i = 0; i < faceColours.size(); ++i)
+        if ((faceColours[i] >> 24) != 0xff || (inspectorColours[i] >> 24) != 0xff)
+            return false;
+    return true;
+}
+static_assert(everyCardHasBothColours(),
+              "A card has no panel colour or no inspector colour: the table was widened but the value was never "
+              "added, so the entry is a transparent zero. Append one to BOTH faceColours and inspectorColours.");
 // Paradox's acid oscilloscope yellow over its own ink, and Moodring's plum and the glow it turns to.
 const Colour paradoxAcid { 0xffe4f05c };
 const Colour paradoxInk { 0xff23280f };
