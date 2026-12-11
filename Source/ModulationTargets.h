@@ -95,7 +95,8 @@ inline constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "azimuth_mix",
     "ricochet_spread", "ricochet_density",
     "whiplash_dry_dot", "whiplash_wet_dot",
-    "whiplash_rate", "whiplash_reach", "whiplash_cycle", "whiplash_overlap", "whiplash_mix" };
+    "whiplash_rate", "whiplash_reach", "whiplash_cycle", "whiplash_overlap", "whiplash_mix",
+    "whiplash_start", "whiplash_land" };
 
 
 // modulationKnobs is sized by modTargetCount, so a target appended to ModTarget without a name appended here

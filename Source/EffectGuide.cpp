@@ -512,6 +512,8 @@ const std::vector<Card>& cards()
             { "whiplash_mode", "What happens when it catches live: Catch stops there, Loop runs again, Chase halves its reach each pass and accelerates." },
             { "whiplash_cycle", "The length of the pieces it reads in. Short is grainy, long keeps more of the phrase." },
             { "whiplash_overlap", "How much those pieces cross over. More hides the joins, less keeps the edges." },
+            { "whiplash_start", "Where in the bar the throw back happens." },
+            { "whiplash_land", "The deadline for the rush. At 100% there is none, and it runs until it catches live." },
             { "whiplash_mix", "How much of the rush you hear against what came in." } } },
     };
     return all;

@@ -3512,8 +3512,8 @@ private:
         c.shape = juce::jlimit(0, 4, option(whiplashShape, layer));
         c.engine = juce::jlimit(0, 2, option(whiplashEngine, layer));
         c.mode = juce::jlimit(0, 2, option(whiplashMode, layer));
-        c.start = percent(whiplashStart, layer);
-        c.land = percent(whiplashLand, layer);
+        c.start = route(percent(whiplashStart, layer), m, rack::whiplashStartTarget, 0, 1);
+        c.land = route(percent(whiplashLand, layer), m, rack::whiplashLandTarget, 0, 1);
         return c;
     }
 

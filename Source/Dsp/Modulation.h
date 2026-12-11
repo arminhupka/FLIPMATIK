@@ -141,6 +141,9 @@ enum ModTarget
     // WHIPLASH opens a SEVENTH run of dot pairs, exactly as the note on Azimuth's said the next card would.
     whiplashDryDotTarget, whiplashWetDotTarget,
     whiplashRateTarget, whiplashReachTarget, whiplashCycleTarget, whiplashOverlapTarget, whiplashMixTarget,
+    // The two bars on WHIPLASH's screen. They arrived after the rest of its knobs, so they go here rather than
+    // beside them: a target inserted mid-list re-points every cable in every session already saved.
+    whiplashStartTarget, whiplashLandTarget,
     modTargetCount
 };
 // A card's two dots, by module index. The pairs sit together at the end of ModTarget in Module order.
@@ -741,7 +744,7 @@ private:
         names.add("Ricochet Density");
         names.add("Whiplash Dry Level");
         names.add("Whiplash Wet Level");
-        for (const auto* knob : { "Rate", "Reach", "Cycle", "Overlap", "Mix" })
+        for (const auto* knob : { "Rate", "Reach", "Cycle", "Overlap", "Mix", "Start", "Land" })
             names.add(juce::String("Whiplash ") + knob);
         // One name per target, or a cable lands on the wrong knob. The editor's own test walks every target and
         // checks each name against the parameter it is meant to drive; this catches the count on the spot.
