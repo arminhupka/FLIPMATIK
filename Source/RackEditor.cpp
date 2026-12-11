@@ -1,5 +1,7 @@
 #include "ModulationTargets.h"
 #include "RackEditor.h"
+
+#include "Dsp/MorphPath.h"
 #include "EffectGuide.h"
 #include "EffectNames.h"
 #include "RackPresets.h"
@@ -8921,6 +8923,28 @@ public:
         repaint();
     }
 
+    // Where the engine says the handle actually is. The processor publishes the travelled position rather than
+    // the dragged one, so with a path running this is the dot on the figure and without one it is the handle.
+    void setTravelled(float x, float y)
+    {
+        if (std::abs(x - liveX) + std::abs(y - liveY) < 1e-4f)
+            return;
+        liveX = x;
+        liveY = y;
+    }
+
+    bool pathRunning() const
+    {
+        auto* parameter = state.getParameter("xy_path");
+        return parameter != nullptr && parameter->getValue() > .5f;
+    }
+
+    float knob(const char* id) const
+    {
+        auto* parameter = state.getParameter(id);
+        return parameter != nullptr ? parameter->convertFrom0to1(parameter->getValue()) : 0.f;
+    }
+
     void paint(juce::Graphics& g) override
     {
         const auto area = getLocalBounds().toFloat().reduced(.5f);
@@ -8939,8 +8963,46 @@ public:
         g.setColour(mint.withAlpha(.25f));
         g.drawRect(pad, 1.f);
 
-        const juce::Point<float> at { pad.getX() + padX->getValue() * pad.getWidth(),
-                                      pad.getBottom() - padY->getValue() * pad.getHeight() };
+        // The path the handle travels, drawn round the handle it orbits. Faint, because it is the ground the dot
+        // moves over rather than a reading of its own, and skipped entirely when the path is switched off.
+        const juce::Point<float> centre { pad.getX() + padX->getValue() * pad.getWidth(),
+                                          pad.getBottom() - padY->getValue() * pad.getHeight() };
+        const auto travelling = pathRunning();
+        if (travelling)
+        {
+            rack::morph::Path figure;
+            figure.xFreq = static_cast<int>(std::lround(knob("xy_x_freq")));
+            figure.yFreq = static_cast<int>(std::lround(knob("xy_y_freq")));
+            figure.phase = knob("xy_phase") * .01f;
+            figure.size = knob("xy_size") * .01f;
+            figure.rotation = knob("xy_rotation");
+            juce::Path trace;
+            constexpr int samples = 480;
+            for (int i = 0; i <= samples; ++i)
+            {
+                const auto point = rack::morph::at(figure, static_cast<double>(i) / samples);
+                // Clamped to the pad the same way the engine clamps what it sends, so the drawing cannot promise
+                // a reach the routes will not deliver.
+                const juce::Point<float> on {
+                    pad.getX() + juce::jlimit(0.f, 1.f, padX->getValue() + point.x * .5f) * pad.getWidth(),
+                    pad.getBottom() - juce::jlimit(0.f, 1.f, padY->getValue() + point.y * .5f) * pad.getHeight() };
+                if (i == 0)
+                    trace.startNewSubPath(on);
+                else
+                    trace.lineTo(on);
+            }
+            g.setColour(juce::Colour(0xffc0a6ff).withAlpha(.45f));
+            g.strokePath(trace, juce::PathStrokeType(1.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            // Where the handle itself is, under the travelling dot, so the centre the figure orbits stays visible.
+            g.setColour(mint.withAlpha(.35f));
+            g.drawEllipse(juce::Rectangle<float>(7, 7).withCentre(centre), 1.f);
+        }
+
+        // The dot rides the published position when a path is running; otherwise it is the handle itself.
+        const auto at = travelling
+                      ? juce::Point<float> { pad.getX() + (liveX * .5f + .5f) * pad.getWidth(),
+                                             pad.getBottom() - (liveY * .5f + .5f) * pad.getHeight() }
+                      : centre;
         g.setColour(gold.withAlpha(.18f));
         g.drawVerticalLine(juce::roundToInt(at.x), pad.getY(), pad.getBottom());
         g.setColour(mint.withAlpha(.18f));
@@ -9070,6 +9132,9 @@ private:
     juce::RangedAudioParameter* padY;
     const juce::Colour mint { 0xff8ff5c4 }, gold { 0xffe6c15a };
     bool dragging = false;
+    // Where the engine says the handle has travelled to. The pad already repaints every frame, so these are read
+    // rather than pushed.
+    float liveX = 0, liveY = 0;
     juce::VBlankAttachment frames { this, [this] { if (isShowing()) repaint(); } };
 };
 
@@ -9265,8 +9330,23 @@ public:
     {
         juce::PopupMenu menu;
         const auto names = ShapeCurve::presetNames();
+        // Sixty-seven in one list is a scroll; the same sixty-seven in their groups is a choice. The groups come
+        // from the catalogue itself, in its order, so a shape added to a section lands in the right submenu.
+        juce::PopupMenu group;
+        juce::String open;
         for (int i = 0; i < names.size(); ++i)
-            menu.addItem(i + 1, names[i]);
+        {
+            if (const auto belongs = ShapeCurve::presetGroup(i); belongs != open)
+            {
+                if (open.isNotEmpty())
+                    menu.addSubMenu(open, group);
+                group.clear();
+                open = belongs;
+            }
+            group.addItem(i + 1, names[i]);
+        }
+        if (open.isNotEmpty())
+            menu.addSubMenu(open, group);
         menu.addSeparator();
         menu.addItem(100, "Clear");
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(juce::Rectangle<int>(at.x, at.y, 1, 1)),
@@ -9344,6 +9424,140 @@ private:
 };
 
 // One ready-made SHAPE curve, drawn on a small key: press it to give the open curve that shape.
+// The numbered strip under a grid of keys: one small button a page, the one being shown lit. Both the ready-made
+// shapes and the figure catalogue outgrew a single screen of ten, and they page the same way, so learning one
+// teaches the other. Drawn rather than built from child buttons, because at this size a row of numbers is less
+// code to draw than to assemble.
+class PageStrip final : public juce::Component
+{
+public:
+    std::function<void(int)> onPage;
+
+    void show(int pageCount, int current)
+    {
+        count = juce::jmax(1, pageCount);
+        shown = juce::jlimit(0, count - 1, current);
+        setVisible(count > 1);
+        repaint();
+    }
+
+    void setAccent(juce::Colour colour) { accent = colour; repaint(); }
+
+    void paint(juce::Graphics& g) override
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            const auto box = boxFor(i).toFloat();
+            const auto on = i == shown;
+            g.setColour(juce::Colour(on ? 0xff343a40 : 0xff1b1e22));
+            g.fillRoundedRectangle(box, 4);
+            g.setColour(on ? accent.withAlpha(.9f) : juce::Colours::black.withAlpha(.7f));
+            g.drawRoundedRectangle(box.reduced(.5f), 4, 1);
+            g.setFont(font(10.f, true));
+            g.setColour(on ? cream : cream.withAlpha(.45f));
+            g.drawText(juce::String(i + 1), box, juce::Justification::centred);
+        }
+    }
+
+    void mouseDown(const juce::MouseEvent& event) override
+    {
+        for (int i = 0; i < count; ++i)
+            if (boxFor(i).contains(event.getPosition()))
+            {
+                if (i != shown && onPage != nullptr)
+                    onPage(i);
+                return;
+            }
+    }
+
+    int pages() const { return count; }
+
+private:
+    juce::Rectangle<int> boxFor(int i) const
+    {
+        constexpr int width = 20, gap = 4;
+        return { i * (width + gap), 0, width, getHeight() };
+    }
+
+    int count = 1, shown = 0;
+    juce::Colour accent { 0xffc0a6ff };
+};
+
+// A key drawn with the figure it gives: the Lissajous trace of one entry in the catalogue, at the size and turn
+// the knobs are currently set to, so the grid shows what pressing it would actually draw rather than an icon.
+// Pressing one writes the two frequencies and the phase; it is not a mode, and the knobs stay free afterwards.
+class FigureButton final : public juce::Button
+{
+public:
+    FigureButton(const rack::morph::Figure& entry, int number)
+        : juce::Button(entry.name), figure(entry), index(number)
+    {
+        setTitle(juce::String(number) + ". " + entry.name);
+        setTooltip(juce::String(number) + ". " + entry.name);
+        setMouseClickGrabsKeyboardFocus(false);
+    }
+
+    void setAccent(juce::Colour colour) { accent = colour; repaint(); }
+    // Drawn with a ring when the knobs are sitting on this figure, which is how the picker reads back a choice it
+    // does not store.
+    void setChosen(bool on)
+    {
+        if (std::exchange(chosen, on) != on)
+            repaint();
+    }
+
+    void paintButton(juce::Graphics& g, bool over, bool down) override
+    {
+        const auto face = getLocalBounds().toFloat().reduced(1.f);
+        g.setGradientFill(juce::ColourGradient(juce::Colour(down ? 0xff1d2125 : 0xff343a40), 0, face.getY(),
+                                               juce::Colour(down ? 0xff262b30 : 0xff1c1f23), 0, face.getBottom(), false));
+        g.fillRoundedRectangle(face, 5);
+        g.setColour(juce::Colours::black.withAlpha(.8f));
+        g.drawRoundedRectangle(face, 5, 1.f);
+        if (chosen || over)
+        {
+            g.setColour(accent.withAlpha(chosen ? .9f : .55f));
+            g.drawRoundedRectangle(face.reduced(.5f), 5, chosen ? 1.6f : 1.2f);
+        }
+
+        // The number, small in the corner, so a figure can be named out loud and found on its page.
+        g.setFont(font(9.f, true));
+        g.setColour(cream.withAlpha(.4f));
+        g.drawText(juce::String(index), face.reduced(5.f, 3.f), juce::Justification::topLeft);
+
+        const auto room = face.reduced(10.f, 8.f).withTrimmedTop(4.f);
+        const auto half = juce::jmin(room.getWidth(), room.getHeight()) * .5f;
+        const auto middle = room.getCentre();
+        rack::morph::Path path;
+        path.xFreq = figure.xFreq;
+        path.yFreq = figure.yFreq;
+        path.phase = figure.phase;
+        path.size = 1.f;
+        juce::Path trace;
+        // Enough samples that the busiest ratio in the catalogue, 7:8, draws as a curve and not a polygon.
+        constexpr int samples = 320;
+        for (int i = 0; i <= samples; ++i)
+        {
+            const auto point = rack::morph::at(path, static_cast<double>(i) / samples);
+            const juce::Point<float> at(middle.x + point.x * half, middle.y - point.y * half);
+            if (i == 0)
+                trace.startNewSubPath(at);
+            else
+                trace.lineTo(at);
+        }
+        g.setColour(accent.withAlpha(down || over || chosen ? 1.f : .8f));
+        g.strokePath(trace, juce::PathStrokeType(1.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    const rack::morph::Figure& entry() const { return figure; }
+
+private:
+    rack::morph::Figure figure;
+    int index = 1;
+    bool chosen = false;
+    juce::Colour accent { 0xffc0a6ff };
+};
+
 class ShapeButton final : public juce::Button, private juce::Timer
 {
 public:
@@ -9441,13 +9655,16 @@ class ModDrawer final : public juce::Component
 {
 public:
     static constexpr int height = 252;
-    static constexpr int pages = 9;
-    static constexpr std::array<const char*, pages> names { "LFO 1", "LFO 2", "MACRO", "ENV", "SEQ", "X", "Y", "SHAPE", "SHAPE 2" };
+    static constexpr int pages = 10;
+    // PATH is the XY pad's travelling figure. It gets a page of its own rather than a corner of X and Y, because
+    // it is nine controls and a picker and it belongs to the pad rather than to either axis.
+    static constexpr std::array<const char*, pages> names { "LFO 1", "LFO 2", "MACRO", "ENV", "SEQ", "X", "Y", "SHAPE", "SHAPE 2", "PATH" };
     static constexpr std::array<juce::uint32, pages> colours { 0xffe0473c, 0xfff0b030, 0xff3c98e6, 0xff4fd18b, 0xffb07cf0,
-                                                               0xffe6c15a, 0xff8ff5c4, 0xffff6fae, 0xff5ad0e6 };
+                                                               0xffe6c15a, 0xff8ff5c4, 0xffff6fae, 0xff5ad0e6, 0xffc0a6ff };
 
     explicit ModDrawer(juce::AudioProcessorValueTreeState& state)
-        : steps(state), pad(state), syncs { state.getRawParameterValue("lfo_1_sync"), state.getRawParameterValue("lfo_2_sync") }
+        : parameters(state), steps(state), pad(state),
+          syncs { state.getRawParameterValue("lfo_1_sync"), state.getRawParameterValue("lfo_2_sync") }
     {
         setComponentID("mod_drawer");
         setTitle("Modulation drawer");
@@ -9469,7 +9686,9 @@ public:
             { "xy_x_amount", "xy_y_amount" },
             { "xy_x_amount", "xy_y_amount" },
             { "shape_length", "shape_trigger" },
-            { "shape2_length", "shape2_trigger" }
+            { "shape2_length", "shape2_trigger" },
+            { "xy_path", "xy_size", "xy_rotation", "xy_x_freq", "xy_y_freq", "xy_phase", "xy_rate", "xy_sync",
+              "xy_division" }
         }};
         for (size_t page = 0; page < controls.size(); ++page)
             for (const auto* id : controls[page])
@@ -9484,7 +9703,12 @@ public:
                         name = name.fromFirstOccurrenceOf(" ", false, false);
                     // Full-size controls in the Tape card's finish: black skirted knobs with aluminium caps,
                     // slide switches and wide selectors.
-                    auto tile = std::make_unique<ParameterTile>(state, *parameter, name, 0, cream, false);
+                    // The PATH page's two switches are compact. A full-size toggle is shifted up 13 px inside
+                    // its tile, so it needs about 80 of height before it clears its own caption -- and that
+                    // column has four controls to fit into 174. Compact drops the shift and the switch sits in
+                    // 44, which is what lets Rate keep the height to be a knob.
+                    const auto tight = juce::String(id) == "xy_path" || juce::String(id) == "xy_sync";
+                    auto tile = std::make_unique<ParameterTile>(state, *parameter, name, 0, cream, tight);
                     addChildComponent(*tile);
                     byId[id] = tile.get();
                     tiles[page].push_back(std::move(tile));
@@ -9520,6 +9744,30 @@ public:
         };
         addChildComponent(*dice);
         randomKey = std::move(dice);
+        // The figure catalogue: one key a figure, drawn with its own trace, ten to a page. Pressing one writes
+        // the frequencies and the phase onto the knobs, the way a shape key writes a curve.
+        for (size_t i = 0; i < rack::morph::figures.size(); ++i)
+        {
+            auto key = std::make_unique<FigureButton>(rack::morph::figures[i], static_cast<int>(i) + 1);
+            key->setComponentID("xy_figure_" + juce::String(i));
+            key->onClick = [this, i]
+            {
+                const auto& figure = rack::morph::figures[i];
+                setParameter("xy_x_freq", static_cast<float>(figure.xFreq));
+                setParameter("xy_y_freq", static_cast<float>(figure.yFreq));
+                setParameter("xy_phase", figure.phase * 100.f);
+                markChosenFigure();
+            };
+            addChildComponent(*key);
+            figureKeys.push_back(std::move(key));
+        }
+        for (auto* strip : { &shapePages, &figurePages })
+            addChildComponent(*strip);
+        shapePages.setComponentID("shape_pages");
+        figurePages.setComponentID("xy_figure_pages");
+        shapePages.onPage = [this](int page) { shapePage = page; select(current); };
+        figurePages.onPage = [this](int page) { figurePage = page; select(current); };
+
         flatten.setComponentID("shape_clear");
         flatten.onClick = [this] { shownShape().apply(ShapeCurve::fromText("0,0,0;1,0,0")); };
         setPaintingIsUnclipped(true);
@@ -9536,18 +9784,41 @@ public:
     {
         current = juce::jlimit(0, pages - 1, source);
         const auto xy = current == 5 || current == 6;
+        // The path is dialled while watching the pad, so the pad is on its page as well.
+        const auto onPath = current == 9;
         for (size_t i = 0; i < screens.size(); ++i)
             screens[i]->setVisible(static_cast<int>(i) == current);
         steps.setVisible(current == 4);
-        pad.setVisible(xy);
+        pad.setVisible(xy || onPath);
         const auto onShape = current == 7 || current == 8;
         shape.setVisible(current == 7);
         shape2.setVisible(current == 8);
-        for (auto* key : shapeKeys())
+        const auto accent = juce::Colour(colours[static_cast<size_t>(current)]);
+        const auto keys = shapeKeys();
+        const auto shapeSheets = (static_cast<int>(keys.size()) + keysPerPage - 1) / keysPerPage;
+        shapePage = juce::jlimit(0, juce::jmax(0, shapeSheets - 1), shapePage);
+        for (size_t i = 0; i < keys.size(); ++i)
         {
-            key->setAccent(juce::Colour(colours[static_cast<size_t>(current)]));
-            key->setVisible(onShape);
+            keys[i]->setAccent(accent);
+            keys[i]->setVisible(onShape && static_cast<int>(i) / keysPerPage == shapePage);
         }
+        shapePages.setAccent(accent);
+        shapePages.show(shapeSheets, shapePage);
+        shapePages.setVisible(onShape && shapeSheets > 1);
+
+        const auto figureSheets = (static_cast<int>(figureKeys.size()) + keysPerPage - 1) / keysPerPage;
+        figurePage = juce::jlimit(0, juce::jmax(0, figureSheets - 1), figurePage);
+        for (size_t i = 0; i < figureKeys.size(); ++i)
+        {
+            figureKeys[i]->setAccent(accent);
+            figureKeys[i]->setVisible(onPath && static_cast<int>(i) / keysPerPage == figurePage);
+        }
+        figurePages.setAccent(accent);
+        figurePages.show(figureSheets, figurePage);
+        figurePages.setVisible(onPath && figureSheets > 1);
+        if (onPath)
+            markChosenFigure();
+
         flatten.setVisible(onShape);
         random.setVisible(current == 4);
         clear.setVisible(current == 4);
@@ -9573,6 +9844,7 @@ public:
                     division->setAlpha(synced ? 1.f : .35f);
             }
         }
+        pad.setTravelled(now.x, now.y);
         screens[0]->push(now.lfo1);
         screens[1]->push(now.lfo2);
         screens[2]->push(now.macro);
@@ -9652,7 +9924,8 @@ public:
             const auto grid = shapeGridArea();
             g.drawFittedText("Draw an envelope and patch knobs from the " + juce::String(current == 7 ? "SHAPE" : "SHAPE 2")
                                  + " jack. Loop follows the transport, Bar starts it on every bar, Transient on every hit.",
-                             juce::Rectangle<int>(grid.getX(), grid.getBottom() + 10, grid.getWidth(), 42),
+                             // Below the numbered strip, which took the row this used to start on.
+                             juce::Rectangle<int>(grid.getX(), grid.getBottom() + 22, grid.getWidth(), 42),
                              juce::Justification::topLeft, 3);
         }
         if (current == 5 || current == 6)
@@ -9759,10 +10032,49 @@ public:
                 const auto keyWidth = (grid.getWidth() - gap * (columns - 1)) / columns;
                 const auto keyHeight = 48;
                 const auto keys = shapeKeys();
+                // Ten to a page, so a key's place on the grid is its place within its own page.
                 for (size_t i = 0; i < keys.size(); ++i)
-                    keys[i]->setBounds(juce::Rectangle<int>(grid.getX() + static_cast<int>(i % columns) * (keyWidth + gap),
-                                                            grid.getY() + static_cast<int>(i / columns) * (keyHeight + gap), keyWidth, keyHeight));
+                {
+                    const auto onPage = static_cast<int>(i) % keysPerPage;
+                    keys[i]->setBounds(juce::Rectangle<int>(grid.getX() + (onPage % columns) * (keyWidth + gap),
+                                                            grid.getY() + (onPage / columns) * (keyHeight + gap), keyWidth, keyHeight));
+                }
+                shapePages.setBounds(grid.getX(), grid.getBottom() + 3, grid.getWidth(), 14);
                 (void) rows;
+                break;
+            }
+            case 9:
+            {
+                // The switch and the two rate controls down the narrow column, the five shape knobs in a row
+                // across the rest, and the figure catalogue under them. The plate is 174 tall and all of this has
+                // to fit inside it, so the heights below are counted rather than chosen: a tile gives 16 px to its
+                // caption and the rest to the control, and a knob needs about 60 of that to be a knob and not
+                // just its readout.
+                auto column = left;
+                // The two switches share a row, which is the only way Rate gets the height to be a knob rather
+                // than its own readout. Stacked, the column runs out at exactly 174 and Rate is what loses.
+                auto switches = column.removeFromTop(44);
+                set("xy_path", switches.removeFromLeft(switches.getWidth() / 2));
+                set("xy_sync", switches);
+                set("xy_rate", column.removeFromTop(80));
+                set("xy_division", column.removeFromTop(48));
+
+                auto rest = right;
+                auto knobs = rest.removeFromTop(76);
+                const auto wide = knobs.getWidth() / 5;
+                for (const auto* id : { "xy_size", "xy_rotation", "xy_x_freq", "xy_y_freq", "xy_phase" })
+                    set(id, knobs.removeFromLeft(wide));
+
+                constexpr int gap = 5, columns = 5, keyHeight = 38;
+                const auto keyWidth = (rest.getWidth() - gap * (columns - 1)) / columns;
+                for (size_t i = 0; i < figureKeys.size(); ++i)
+                {
+                    const auto onPage = static_cast<int>(i) % keysPerPage;
+                    figureKeys[i]->setBounds(juce::Rectangle<int>(rest.getX() + (onPage % columns) * (keyWidth + gap),
+                                                                  rest.getY() + (onPage / columns) * (keyHeight + gap),
+                                                                  keyWidth, keyHeight));
+                }
+                figurePages.setBounds(rest.getX(), rest.getY() + 2 * (keyHeight + gap), rest.getWidth(), 14);
                 break;
             }
             case 3:
@@ -9814,6 +10126,7 @@ private:
     juce::Rectangle<int> contentArea() const { return getLocalBounds().withTrimmedTop(46).reduced(14, 0).withTrimmedBottom(20); }
     juce::Rectangle<int> controlArea() const { return contentArea().removeFromRight(470); }
 
+    juce::AudioProcessorValueTreeState& parameters;
     std::array<std::unique_ptr<ScopeScreen>, 4> screens;
     StepEditor steps;
     XyPad pad;
@@ -9831,6 +10144,41 @@ private:
     PanelKey random { "Random" }, clear { "Clear" }, flatten { "Clear" };
     std::vector<std::unique_ptr<ShapeButton>> presetKeys;
     std::unique_ptr<ShapeButton> randomKey;
+    // Writes a knob from the picker, in the host's own normalised terms and with a gesture round it, so the move
+    // lands in automation and undo the same as a drag would.
+    void setParameter(const char* id, float value)
+    {
+        if (auto* parameter = parameters.getParameter(id))
+        {
+            parameter->beginChangeGesture();
+            parameter->setValueNotifyingHost(parameter->convertTo0to1(value));
+            parameter->endChangeGesture();
+        }
+    }
+
+    // Lights whichever figure the frequencies and phase are currently sitting on, or none when the knobs have
+    // been moved off every one of them. This is how the picker reads back a choice it deliberately does not store.
+    void markChosenFigure()
+    {
+        const auto value = [this](const char* id)
+        {
+            auto* parameter = parameters.getParameter(id);
+            return parameter != nullptr ? parameter->convertFrom0to1(parameter->getValue()) : 0.f;
+        };
+        const auto xFreq = static_cast<int>(std::lround(value("xy_x_freq")));
+        const auto yFreq = static_cast<int>(std::lround(value("xy_y_freq")));
+        const auto phase = value("xy_phase") * .01f;
+        for (auto& key : figureKeys)
+        {
+            const auto& figure = key->entry();
+            key->setChosen(figure.xFreq == xFreq && figure.yFreq == yFreq && std::abs(figure.phase - phase) < 1e-3f);
+        }
+    }
+
+    std::vector<std::unique_ptr<FigureButton>> figureKeys;
+    PageStrip shapePages, figurePages;
+    int shapePage = 0, figurePage = 0;
+    static constexpr int keysPerPage = 10;
 
     // Every key of the grid in order: the ready-made shapes, then the random one.
     std::vector<ShapeButton*> shapeKeys() const

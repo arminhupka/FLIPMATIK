@@ -522,7 +522,9 @@ public:
         // opens unchanged.
         toggle("xy_path", "XY Path", false);
         number("xy_size", "XY Size", { 0, 100, .1f }, 45);
-        number("xy_rotation", "XY Rotation", { -180, 180, .1f }, 0, "\xc2\xb0");
+        // No unit. The readout double-encodes a degree sign -- it comes out "A\xc2\xb0" -- which is why the
+        // imager's own rotation is unitless too; see the note on it in RackProcessor.
+        number("xy_rotation", "XY Rotation", { -180, 180, .1f }, 0, "");
         number("xy_x_freq", "XY X Freq", { 1, 8, 1 }, 1);
         number("xy_y_freq", "XY Y Freq", { 1, 8, 1 }, 1);
         number("xy_phase", "XY Phase", { 0, 100, .1f }, 25);

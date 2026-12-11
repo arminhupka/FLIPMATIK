@@ -124,6 +124,22 @@ void dragWithin(juce::Component& target, juce::Point<float> from, juce::Point<fl
     target.mouseUp(event(to, {}, true));
 }
 
+// A press and release at one point, with the release marked as not dragged. dragWithin cannot stand in for this:
+// it reports every release as dragged, so anything guarded by mouseWasClicked -- the drawer's tabs, for one --
+// never fires.
+void clickWithin(juce::Component& target, juce::Point<float> at)
+{
+    const auto now = juce::Time::getCurrentTime();
+    const auto mouse = juce::Desktop::getInstance().getMainMouseSource();
+    auto event = [&](juce::ModifierKeys modifier, bool moved)
+    {
+        return juce::MouseEvent(mouse, at, modifier, 0.f, 0.f, 0.f, 0.f, 0.f, &target, &target,
+                                now, at, now, 1, moved);
+    };
+    target.mouseDown(event(juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), false));
+    target.mouseUp(event({}, false));
+}
+
 void snapshot(juce::Component& editor, const char* path)
 {
     juce::File file = juce::File::getCurrentWorkingDirectory().getChildFile(path);
@@ -1973,6 +1989,41 @@ void checkModDrawer(int argc, char** argv)
     }
     if (argc >= 22)
         snapshot(editor, argv[21]);
+
+    // The PATH page: the figure catalogue pages ten at a time, pressing a key writes the knobs that draw it, and
+    // the key then reads back as the chosen one. Nothing stores which figure was picked, so that read-back is the
+    // only thing tying the grid to the knobs, and it is worth a check of its own.
+    {
+        auto& strip = control<juce::Component>(editor, "xy_figure_pages");
+        check(!strip.isVisible(), "The figure picker's pages showed while the XY page was open");
+        // Reach the PATH page the way a producer does, by its tab: the tenth, at 14 + i * 84.
+        clickWithin(drawer, { 14.f + 9 * 84.f + 39.f, 24.f });
+        dispatch();
+        auto& first = control<juce::Component>(editor, "xy_figure_0");
+        check(first.isVisible() && control<juce::Component>(editor, "xy_size").isVisible(),
+              "The PATH tab did not open the figure catalogue");
+        check(strip.isVisible(), "36 figures did not page");
+
+        // Knot 3:2 is the third figure, and it is 3 against 2 at a quarter turn.
+        control<juce::Button>(editor, "xy_figure_2").onClick();
+        dispatch();
+        check(value(processor, "xy_x_freq") == 3 && value(processor, "xy_y_freq") == 2
+                  && std::abs(value(processor, "xy_phase") - 25.f) < .5f,
+              "Pressing Knot 3:2 did not write the knobs that draw it");
+
+        // The eleventh figure is on the second page, so it cannot be reached until the strip is used.
+        check(!control<juce::Component>(editor, "xy_figure_10").isVisible(),
+              "A figure from the second page showed on the first");
+        clickWithin(strip, { 30.f, 8.f });
+        dispatch();
+        check(control<juce::Component>(editor, "xy_figure_10").isVisible() && !first.isVisible(),
+              "The numbered strip did not turn to the second page");
+        if (argc >= 44)
+            snapshot(editor, argv[43]);
+        clickWithin(strip, { 8.f, 8.f });
+        dispatch();
+    }
+
     set(processor, "xy_y_target_1", 0);
     set(processor, "xy_x_amount", 50);
     set(processor, "xy_y_amount", 50);
