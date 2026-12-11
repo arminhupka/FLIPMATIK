@@ -2,6 +2,7 @@
 #include "RetroArt.h"
 #include "CartridgeArt.h"
 #include "EffectNames.h"
+#include "FlipmatikLabelsV2.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
@@ -1058,110 +1059,18 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
             g.drawLine(middle.x, middle.y - radius, middle.x, middle.y + radius, juce::jmax(.8f, h * .014f));
             break;
         }
-        case 25: // TIME DEBT: one wave, held open at the top of the bar and crowded shut at the end of it.
-        {
-            // The whole card as a single mark. It is the same wave throughout: the period is stretched while the
-            // debt is run up and squeezed while it is paid back, and it lands on the boundary it started from,
-            // which is the slab at the right.
-            verticalFill(g, a, Colour(0xff24375e), Colour(0xff070b14));
-            g.fillRect(a);
-            g.setColour(Colour(0xff41608f));
-            g.fillRect(AreaF(at(0.f, .49f), at(1.f, .51f)));
-            Path wave;
-            auto turns = 0.f;
-            for (int i = 0; i <= 120; ++i)
-            {
-                const auto u = static_cast<float>(i) / 120.f;
-                // Wide at the top of the bar, tight by the end of it: the debt, then the catching up.
-                const auto period = .060f + .150f * (1.f - u) * (1.f - u);
-                turns += (1.f / 120.f) / period;
-                const auto p = at(u, .50f + .34f * std::sin(turns * juce::MathConstants<float>::twoPi));
-                if (i == 0)
-                    wave.startNewSubPath(p);
-                else
-                    wave.lineTo(p);
-            }
-            stroke(wave, h * .085f, Colour(0xff9ad4ff));
-            g.setColour(Colour(0xffe8f4ff));
-            g.fillRect(AreaF(at(.955f, .06f), at(1.f, .94f)));
+        case 25: // TimeDebt
+            labelsV2::draw(g, a, labelsV2::Card::timeDebt);
             break;
-        }
-        case 26: // RICOCHET: two paths cross once and leave carrying each other's behaviour.
-        {
-            // The swap said in one mark. Each path runs straight through the collision and comes out the far
-            // side in the other's colour, so what changed hands is the thing you read rather than the hit.
-            verticalFill(g, a, Colour(0xff2f93ab), Colour(0xff05222a));
-            g.fillRect(a);
-            const auto node = at(.49f, .50f);
-            const auto amber = Colour(0xffffcf78), ice = Colour(0xff9df2e4);
-            const auto leg = [&](Point from, Point to, Colour colour)
-            {
-                Path p;
-                p.startNewSubPath(from);
-                p.lineTo(to);
-                stroke(p, h * .105f, colour);
-            };
-            leg(at(-.08f, .96f), node, amber);
-            leg(at(-.08f, .06f), node, ice);
-            leg(node, at(1.08f, .04f), ice);
-            leg(node, at(1.08f, .98f), amber);
-            g.setColour(Colour(0xff05222a));
-            g.fillEllipse(AreaF(node.x - h * .17f, node.y - h * .17f, h * .34f, h * .34f));
-            g.setColour(Colours::white);
-            g.fillEllipse(AreaF(node.x - h * .115f, node.y - h * .115f, h * .23f, h * .23f));
+        case 26: // Ricochet
+            labelsV2::draw(g, a, labelsV2::Card::ricochet);
             break;
-        }
-        case 27: // FALSE MEMORY: the same phrase printed twice, out of register.
-        {
-            // What it was sits behind what it plays, shifted and wrong in three places -- one event taller, one
-            // shorter, one missing. Two takes of one phrase, not a waveform and a copy of it.
-            verticalFill(g, a, Colour(0xff6f5c8c), Colour(0xff1b1327));
-            g.fillRect(a);
-            constexpr std::array<float, 7> was { .54f, .76f, .38f, .88f, .62f, .46f, .72f };
-            constexpr std::array<float, 7> plays { .54f, .76f, .86f, .88f, .20f, 0.f, .58f };
-            const auto bar = [&](float x, float base, float tall, float width, Colour colour)
-            {
-                if (tall <= .01f)
-                    return;
-                g.setColour(colour);
-                g.fillRect(AreaF(at(x, base - tall * .74f), at(x + width, base)));
-            };
-            // The take it no longer plays sits off its own feet as well as off its own place, so the pair reads
-            // as one phrase printed twice out of register rather than as two rows of something.
-            for (size_t i = 0; i < was.size(); ++i)
-                bar(.026f + static_cast<float>(i) * .133f, .97f, was[i], .062f, Colour(0xff50406e));
-            for (size_t i = 0; i < plays.size(); ++i)
-                bar(.074f + static_cast<float>(i) * .133f, .86f, plays[i], .062f, Colour(0xffe6c2ff));
+        case 27: // FalseMemory
+            labelsV2::draw(g, a, labelsV2::Card::falseMemory);
             break;
-        }
-        case 28: // MOLTING: one body breaking apart as it travels, and the husks it steps out of.
-        {
-            // A single band that starts whole and comes apart into smaller and smaller pieces, with two shells
-            // left open behind it. The shedding is the shape of the mark itself rather than a drawing of insects.
-            verticalFill(g, a, Colour(0xff2f9d86), Colour(0xff041612));
-            g.fillRect(a);
-            const auto amber = Colour(0xffffd49a);
-            auto x = .02f;
-            auto thick = .30f;
-            for (int k = 0; k < 8 && x < .98f; ++k)
-            {
-                const auto length = juce::jmax(.035f, .30f * std::pow(.74f, static_cast<float>(k)));
-                const auto x1 = juce::jmin(.99f, x + length);
-                Path piece;
-                piece.startNewSubPath(at(x, .74f - x * .46f));
-                piece.lineTo(at(x1, .74f - x1 * .46f));
-                stroke(piece, h * thick, amber);
-                x = x1 + .018f + .012f * static_cast<float>(k);
-                thick *= .80f;
-            }
-            for (const auto& [cx, cy, w] : { std::tuple { .20f, .88f, .20f }, std::tuple { .44f, .86f, .16f } })
-            {
-                const AreaF husk(at(cx - w * .5f, cy - w * .34f), at(cx + w * .5f, cy + w * .34f));
-                g.setColour(amber.withAlpha(.55f));
-                g.drawEllipse(husk, h * .045f);
-            }
+        case 28: // Molting
+            labelsV2::draw(g, a, labelsV2::Card::molting);
             break;
-        }
         case 29: // FERAL: three coupled nodes driven off their rest positions, with one coupling let go.
         {
             const auto w = a.getWidth();
@@ -1384,47 +1293,9 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
             }
             break;
         }
-        case 21: // SONIC CELL: the cells it learned from, and the one rebuilt out of them.
-        {
-            // The graft is the card, so the graft is the picture: two cells stand open on the left, and the
-            // material running out of them is what the third is filled with -- banded in their colours rather
-            // than drawn in its own.
-            verticalFill(g, a, Colour(0xff8f1a14), Colour(0xff230505));
-            g.fillRect(a);
-            band(.88f, .32f, .085f, Colour(0xffe8604a));
-            band(1.04f, .48f, .070f, Colour(0xfff5a06a));
-            band(.72f, .16f, .045f, Colour(0xffc23a28));
-            for (const auto& [x, y, w] : { std::tuple { .17f, .38f, .26f }, std::tuple { .37f, .70f, .20f } })
-            {
-                const AreaF cell(at(x - w * .5f, y - w * .78f), at(x + w * .5f, y + w * .78f));
-                g.setColour(Colour(0xff2a0606));
-                g.fillEllipse(cell);
-                g.setColour(Colour(0xffffd9b0));
-                g.drawEllipse(cell.reduced(h * .03f), h * .065f);
-            }
-            const AreaF grown(at(.62f, .08f), at(.95f, .86f));
-            g.setColour(Colour(0xff2a0606));
-            g.fillEllipse(grown);
-            // The borrowed material, laid in as chords across the cell. Clipping a band to the ellipse would say
-            // the same thing, but the chord is computed from the ellipse itself and cannot come out empty.
-            {
-                const auto inner = grown.reduced(h * .055f);
-                const auto midY = inner.getCentreY(), radiusY = inner.getHeight() * .5f;
-                const auto radiusX = inner.getWidth() * .5f;
-                for (int k = 0; k < 9; ++k)
-                {
-                    const auto offset = (static_cast<float>(k) + .5f) / 9.f * 2.f - 1.f;
-                    const auto half = radiusX * std::sqrt(juce::jmax(0.f, 1.f - offset * offset));
-                    const auto y = midY + offset * radiusY;
-                    g.setColour(k % 2 ? Colour(0xffffd9b0) : Colour(0xffe8604a));
-                    g.fillRect(AreaF(inner.getCentreX() - half, y - radiusY / 9.f * .78f,
-                                     half * 2.f, radiusY / 9.f * 1.56f));
-                }
-            }
-            g.setColour(Colour(0xffffd9b0));
-            g.drawEllipse(grown.reduced(h * .03f), h * .07f);
+        case 21: // SonicCell
+            labelsV2::draw(g, a, labelsV2::Card::sonicCell);
             break;
-        }
         case 20: // Pigment: a photograph's twelve hues standing as bars, with the scan window over them, on ink.
         {
             verticalFill(g, a, Colour(0xff1b1f2a), Colour(0xff06070a));
@@ -1546,64 +1417,12 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
             }
             break;
         }
-        case 32: // AZIMUTH: the image leaning, against the upright it was turned off.
-        {
-            // A stereo field is read as a shape standing up the middle, so turning the image is the shape going
-            // over. The faint ring is where it sat before; the solid one, banded across, is where it sits now.
-            verticalFill(g, a, Colour(0xff241c0a), Colour(0xff080601));
-            g.fillRect(a);
-            const auto brass = Colour(0xffd9a441);
-            const auto eye = at(.56f, .50f);
-            const auto ring = [&](float degrees, Colour colour, float width, bool chords)
-            {
-                const auto turn = juce::AffineTransform::rotation(juce::degreesToRadians(degrees), eye.x, eye.y);
-                Path shell;
-                shell.addEllipse(eye.x - h * .25f, eye.y - h * .46f, h * .50f, h * .92f);
-                shell.applyTransform(turn);
-                stroke(shell, h * width, colour);
-                if (!chords)
-                    return;
-                for (int k = 1; k <= 4; ++k)
-                {
-                    const auto t = -.45f + static_cast<float>(k) * .18f;
-                    const auto half = h * .25f * std::sqrt(juce::jmax(0.f, 1.f - (t / .46f) * (t / .46f)));
-                    Path line;
-                    line.startNewSubPath(eye.x - half, eye.y + h * t);
-                    line.lineTo(eye.x + half, eye.y + h * t);
-                    line.applyTransform(turn);
-                    stroke(line, h * .05f, colour.withAlpha(.8f));
-                }
-            };
-            // The edges the imager leaves where they are, which is half of what the card claims and what gives
-            // the picture the width of the label instead of a shape sitting in the middle of it.
-            g.setColour(brass.withAlpha(.5f));
-            g.fillRect(AreaF(at(.045f, .12f), at(.085f, .88f)));
-            g.fillRect(AreaF(at(.915f, .12f), at(.955f, .88f)));
-            ring(0.f, brass.withAlpha(.28f), .035f, false);
-            ring(-34.f, brass, .06f, true);
+        case 32: // Azimuth
+            labelsV2::draw(g, a, labelsV2::Card::azimuth);
             break;
-        }
-        case 33: // WHIPLASH: the bar thrown backwards, crowding into the downbeat it has to arrive on.
-        {
-            // Beats leaning back the way they came, packing tighter as the rush gathers, and the downbeat it is
-            // aimed at standing solid at the right. The lean is what makes it a throw back rather than a delay.
-            verticalFill(g, a, Colour(0xff3a1708), Colour(0xff0b0503));
-            g.fillRect(a);
-            auto x = .04f;
-            auto gap = .155f;
-            for (int k = 0; k < 10 && x < .86f; ++k)
-            {
-                Path beat;
-                beat.startNewSubPath(at(x, .92f));
-                beat.lineTo(at(x - .085f, .14f));
-                stroke(beat, h * (.065f + .006f * static_cast<float>(k)), Colour(0xffff9d42));
-                x += gap;
-                gap *= .78f;
-            }
-            g.setColour(Colour(0xffffe2b4));
-            g.fillRect(AreaF(at(.895f, .04f), at(.955f, .96f)));
+        case 33: // Whiplash
+            labelsV2::draw(g, a, labelsV2::Card::whiplash);
             break;
-        }
         default: // Reverb: nested rooms fading into the distance.
         {
             g.setColour(Colour(0xfffcd7ae));
