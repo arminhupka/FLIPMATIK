@@ -1574,6 +1574,53 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
             }
             break;
         }
+        case 31: // Sway: a sound standing off to one side of the field, and the field opening out from it.
+        {
+            // Sway had no label of its own and so fell through to Halo's nested rooms, which is the one card in
+            // the rack whose picture is ALSO concentric. Two cards wearing one picture is worse than a plain
+            // label, so these arcs sit on a baseline and run off both edges: a field seen from the front, not a
+            // room seen into. They are sized against the label's HEIGHT, not its width -- a label is about five
+            // times wider than it is tall, so arcs measured in widths come out as one pale blob.
+            verticalFill(g, a, Colour(0xff1b2142), Colour(0xff0a0d1c));
+            g.fillRect(a);
+            // The post stands right of centre, clear of the name plate every label carries bottom-left. A pan
+            // control pictured dead centre says nothing about what the knob is for.
+            const auto post = at(.58f, .90f);
+            // Brightest where the sound stands, fading as it spreads. Drawn widest first so the near ones land
+            // on top.
+            const std::array<Colour, 4> spread { Colour(0xff283262), Colour(0xff46579f),
+                                                 Colour(0xff7b92e4), Colour(0xffc3cdff) };
+            for (int k = static_cast<int>(spread.size()) - 1; k >= 0; --k)
+            {
+                const auto step = static_cast<float>(k);
+                Path dome;
+                dome.addCentredArc(post.x, post.y, h * (.42f + .74f * step), h * (.20f + .20f * step), 0.f,
+                                   -juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi, true);
+                dome.closeSubPath();
+                g.setColour(spread[spread.size() - 1 - static_cast<size_t>(k)]);
+                g.fillPath(dome);
+            }
+            // The post itself, rising clear of the innermost arc so the head reads against it.
+            const auto top = post.y - h * .62f;
+            g.setColour(Colour(0xff0a0d1c).withAlpha(.55f));
+            g.fillRect(AreaF(post.x - h * .035f, top, h * .07f, post.y - top));
+            g.setColour(Colour(0xfff2f4ff));
+            g.fillRect(AreaF(post.x - h * .018f, top, h * .036f, post.y - top));
+            g.fillEllipse(post.x - h * .075f, top - h * .075f, h * .15f, h * .15f);
+            // The ruler it stands on: the field it can be moved along, running the full width of the label.
+            g.setColour(Colour(0xff0a0d1c));
+            g.fillRect(AreaF(a.getX(), post.y, a.getWidth(), a.getBottom() - post.y));
+            g.setColour(Colour(0xff7b92e4));
+            g.fillRect(AreaF(a.getX(), post.y - h * .018f, a.getWidth(), h * .036f));
+            g.setColour(Colour(0xffc3cdff).withAlpha(.7f));
+            for (int tick = 0; tick <= 8; ++tick)
+            {
+                const auto x = at(.06f + .11f * static_cast<float>(tick), 0.f).x;
+                g.fillRect(AreaF(x - h * .013f, post.y + h * .025f, h * .026f,
+                                 h * (tick % 4 == 0 ? .055f : .032f)));
+            }
+            break;
+        }
         default: // Reverb: nested rooms fading into the distance.
         {
             g.setColour(Colour(0xfffcd7ae));
