@@ -18,13 +18,15 @@ add_executable(FLIPMATIKWhiplashTest test_whiplash.cpp)
 add_executable(FLIPMATIKStereoChainTest test_stereo_chain.cpp)
 add_executable(FLIPMATIKMorphPathTest test_morphpath.cpp)
 add_executable(FLIPMATIKShapesTest test_shapes.cpp)
+# Not a test: it draws every label to one sheet so the art can be looked at.
+add_executable(FLIPMATIKLabelSheet render_labels.cpp)
 
 foreach(test_target IN ITEMS FLIPMATIKTransportTest FLIPMATIKEditorTest FLIPMATIKSpectralTest
                              FLIPMATIKVoicesTest FLIPMATIKPigmentTest
                              FLIPMATIKParadoxTest FLIPMATIKMoodringTest FLIPMATIKTimeDebtTest FLIPMATIKRicochetTest
                              FLIPMATIKFalseMemoryTest FLIPMATIKMoltingTest FLIPMATIKFeralTest
                              FLIPMATIKAlloyTest FLIPMATIKChainTest FLIPMATIKSwayTest FLIPMATIKAzimuthTest FLIPMATIKStereoChainTest
-                             FLIPMATIKWhiplashTest FLIPMATIKMorphPathTest FLIPMATIKShapesTest)
+                             FLIPMATIKWhiplashTest FLIPMATIKMorphPathTest FLIPMATIKShapesTest FLIPMATIKLabelSheet)
     target_compile_features(${test_target} PRIVATE cxx_std_20)
     target_include_directories(${test_target} PRIVATE
         "${PROJECT_SOURCE_DIR}/Source"
@@ -97,4 +99,4 @@ add_test(NAME FLIPMATIK.Editor COMMAND FLIPMATIKEditorTest
     "${CMAKE_CURRENT_BINARY_DIR}/editor-azimuth-panel.png"
     "${CMAKE_CURRENT_BINARY_DIR}/editor-whiplash.png"
     "${CMAKE_CURRENT_BINARY_DIR}/editor-whiplash-panel.png"
-    "${CMAKE_CURRENT_BINARY_DIR}/editor-mod-path.png")
+    "${CMAKE_CURRENT_BINARY_DIR}/editor-mod-figures.png")

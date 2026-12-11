@@ -99,6 +99,9 @@ struct CardTile
     bool hero;
 };
 std::array<CardTile, 4> cardLayout(size_t effect);
+// The cartridge's printed paper label behind its plastic window: this card's illustration, under the grain,
+// inner shadow, reflection and glint that every label is seen through.
+void label(juce::Graphics&, AreaF window, size_t effect);
 // A display screen set into the card face, in the same 240 x 242 frame; empty for cards without one.
 Area cardScreen(size_t effect);
 // Cards with a quick selector keep a header strip for it; the others give their whole face to the controls.
