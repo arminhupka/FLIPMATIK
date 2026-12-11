@@ -1990,18 +1990,15 @@ void checkModDrawer(int argc, char** argv)
     if (argc >= 22)
         snapshot(editor, argv[21]);
 
-    // The PATH page: the figure catalogue pages ten at a time, pressing a key writes the knobs that draw it, and
-    // the key then reads back as the chosen one. Nothing stores which figure was picked, so that read-back is the
-    // only thing tying the grid to the knobs, and it is worth a check of its own.
+    // The travelling figure sits on the axis pages themselves. Its catalogue pages ten at a time, pressing a key
+    // writes the knobs that draw it, and the key then reads back as the chosen one. Nothing stores which figure
+    // was picked, so that read-back is the only thing tying the grid to the knobs, and it is worth its own check.
     {
         auto& strip = control<juce::Component>(editor, "xy_figure_pages");
-        check(!strip.isVisible(), "The figure picker's pages showed while the XY page was open");
-        // Reach the PATH page the way a producer does, by its tab: the tenth, at 14 + i * 84.
-        clickWithin(drawer, { 14.f + 9 * 84.f + 39.f, 24.f });
-        dispatch();
         auto& first = control<juce::Component>(editor, "xy_figure_0");
-        check(first.isVisible() && control<juce::Component>(editor, "xy_size").isVisible(),
-              "The PATH tab did not open the figure catalogue");
+        check(first.isVisible() && control<juce::Component>(editor, "xy_size").isVisible()
+                  && control<juce::Component>(editor, "xy_x_amount").isVisible(),
+              "The X page did not carry both the axis knobs and the figure catalogue");
         check(strip.isVisible(), "36 figures did not page");
 
         // Knot 3:2 is the third figure, and it is 3 against 2 at a quarter turn.

@@ -9826,12 +9826,12 @@ class ModDrawer final : public juce::Component
 {
 public:
     static constexpr int height = 252;
-    static constexpr int pages = 10;
-    // PATH is the XY pad's travelling figure. It gets a page of its own rather than a corner of X and Y, because
-    // it is nine controls and a picker and it belongs to the pad rather than to either axis.
-    static constexpr std::array<const char*, pages> names { "LFO 1", "LFO 2", "MACRO", "ENV", "SEQ", "X", "Y", "SHAPE", "SHAPE 2", "PATH" };
+    static constexpr int pages = 9;
+    // The travelling figure belongs to the pad rather than to either axis, so it lives on X and Y themselves
+    // rather than on a page of its own: both show the pad, and the pad is what the figure is dialled against.
+    static constexpr std::array<const char*, pages> names { "LFO 1", "LFO 2", "MACRO", "ENV", "SEQ", "X", "Y", "SHAPE", "SHAPE 2" };
     static constexpr std::array<juce::uint32, pages> colours { 0xffe0473c, 0xfff0b030, 0xff3c98e6, 0xff4fd18b, 0xffb07cf0,
-                                                               0xffe6c15a, 0xff8ff5c4, 0xffff6fae, 0xff5ad0e6, 0xffc0a6ff };
+                                                               0xffe6c15a, 0xff8ff5c4, 0xffff6fae, 0xff5ad0e6 };
 
     explicit ModDrawer(juce::AudioProcessorValueTreeState& state)
         : parameters(state), steps(state), pad(state),
@@ -9854,12 +9854,11 @@ public:
             { "macro_amount" },
             { "env_source", "env_attack", "env_release", "env_gain" },
             { "seq_division", "seq_unit", "seq_length", "seq_glide", "seq_swing" },
-            { "xy_x_amount", "xy_y_amount" },
+            { "xy_x_amount", "xy_y_amount", "xy_path", "xy_size", "xy_rotation", "xy_x_freq", "xy_y_freq",
+              "xy_phase", "xy_rate", "xy_sync", "xy_division" },
             { "xy_x_amount", "xy_y_amount" },
             { "shape_length", "shape_trigger" },
-            { "shape2_length", "shape2_trigger" },
-            { "xy_path", "xy_size", "xy_rotation", "xy_x_freq", "xy_y_freq", "xy_phase", "xy_rate", "xy_sync",
-              "xy_division" }
+            { "shape2_length", "shape2_trigger" }
         }};
         for (size_t page = 0; page < controls.size(); ++page)
             for (const auto* id : controls[page])
@@ -9954,13 +9953,13 @@ public:
     void select(int source)
     {
         current = juce::jlimit(0, pages - 1, source);
+        // The pad and the figure that travels over it are the whole of both axis pages.
         const auto xy = current == 5 || current == 6;
-        // The path is dialled while watching the pad, so the pad is on its page as well.
-        const auto onPath = current == 9;
+        const auto onPath = xy;
         for (size_t i = 0; i < screens.size(); ++i)
             screens[i]->setVisible(static_cast<int>(i) == current);
         steps.setVisible(current == 4);
-        pad.setVisible(xy || onPath);
+        pad.setVisible(xy);
         const auto onShape = current == 7 || current == 8;
         shape.setVisible(current == 7);
         shape2.setVisible(current == 8);
@@ -10183,10 +10182,38 @@ public:
                 break;
             case 5:
             case 6:
-                // Two matching knobs, the same size on both pages.
-                set("xy_x_amount", knob(left.withWidth(140)));
-                set("xy_y_amount", knob(left.withX(left.getX() + 140).withWidth(140)));
+            {
+                // Both axes and the figure that travels over them, on one page. The eight dials go in a row
+                // across the whole plate rather than down the narrow column: at 174 of height there is room
+                // for one row of knobs and one block beneath it, and the figure catalogue needs the block.
+                auto all = plate;
+                auto knobs = all.removeFromTop(76);
+                const auto wide = knobs.getWidth() / 8;
+                for (const auto* id : { "xy_x_amount", "xy_y_amount", "xy_rate", "xy_size", "xy_rotation",
+                                        "xy_x_freq", "xy_y_freq", "xy_phase" })
+                    set(id, knobs.removeFromLeft(wide));
+
+                auto column = all.withWidth(150);
+                // The two switches share a row. Stacked, they would take the height Division needs to stay a
+                // selector rather than a readout.
+                auto switches = column.removeFromTop(44);
+                set("xy_path", switches.removeFromLeft(switches.getWidth() / 2));
+                set("xy_sync", switches);
+                set("xy_division", column.removeFromTop(48));
+
+                auto rest = all.withTrimmedLeft(162);
+                constexpr int gap = 5, columns = 5, keyHeight = 38;
+                const auto keyWidth = (rest.getWidth() - gap * (columns - 1)) / columns;
+                for (size_t i = 0; i < figureKeys.size(); ++i)
+                {
+                    const auto onPage = static_cast<int>(i) % keysPerPage;
+                    figureKeys[i]->setBounds(juce::Rectangle<int>(rest.getX() + (onPage % columns) * (keyWidth + gap),
+                                                                  rest.getY() + (onPage / columns) * (keyHeight + gap),
+                                                                  keyWidth, keyHeight));
+                }
+                figurePages.setBounds(rest.getX(), rest.getY() + 2 * (keyHeight + gap), rest.getWidth(), 14);
                 break;
+            }
             case 7:
             case 8:
             {
@@ -10212,40 +10239,6 @@ public:
                 }
                 shapePages.setBounds(grid.getX(), grid.getBottom() + 3, grid.getWidth(), 14);
                 (void) rows;
-                break;
-            }
-            case 9:
-            {
-                // The switch and the two rate controls down the narrow column, the five shape knobs in a row
-                // across the rest, and the figure catalogue under them. The plate is 174 tall and all of this has
-                // to fit inside it, so the heights below are counted rather than chosen: a tile gives 16 px to its
-                // caption and the rest to the control, and a knob needs about 60 of that to be a knob and not
-                // just its readout.
-                auto column = left;
-                // The two switches share a row, which is the only way Rate gets the height to be a knob rather
-                // than its own readout. Stacked, the column runs out at exactly 174 and Rate is what loses.
-                auto switches = column.removeFromTop(44);
-                set("xy_path", switches.removeFromLeft(switches.getWidth() / 2));
-                set("xy_sync", switches);
-                set("xy_rate", column.removeFromTop(80));
-                set("xy_division", column.removeFromTop(48));
-
-                auto rest = right;
-                auto knobs = rest.removeFromTop(76);
-                const auto wide = knobs.getWidth() / 5;
-                for (const auto* id : { "xy_size", "xy_rotation", "xy_x_freq", "xy_y_freq", "xy_phase" })
-                    set(id, knobs.removeFromLeft(wide));
-
-                constexpr int gap = 5, columns = 5, keyHeight = 38;
-                const auto keyWidth = (rest.getWidth() - gap * (columns - 1)) / columns;
-                for (size_t i = 0; i < figureKeys.size(); ++i)
-                {
-                    const auto onPage = static_cast<int>(i) % keysPerPage;
-                    figureKeys[i]->setBounds(juce::Rectangle<int>(rest.getX() + (onPage % columns) * (keyWidth + gap),
-                                                                  rest.getY() + (onPage / columns) * (keyHeight + gap),
-                                                                  keyWidth, keyHeight));
-                }
-                figurePages.setBounds(rest.getX(), rest.getY() + 2 * (keyHeight + gap), rest.getWidth(), 14);
                 break;
             }
             case 3:
