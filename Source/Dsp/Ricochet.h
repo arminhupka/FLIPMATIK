@@ -63,6 +63,8 @@ struct RicochetControls
 {
     float population = .5f;   // 0 to 1; how many voices may be active at once
     float speed = .5f;        // 0 to 1; the simulation's pace and the traversal range it maps to
+    float spread = .7f;       // 0 to 1; how many octaves of traversal a particle's speed may reach
+    float density = .5f;      // 0 to 1; how often a new particle is launched, independently of speed
     float collision = .6f;    // 0 to 1; how much of each other's behaviour a pair exchanges
     float instability = .3f;  // 0 to 1; bounded variation of recipe and direction. NOT output gain.
     float mix = 1;
@@ -97,7 +99,12 @@ public:
     static juce::StringArray intervalNames() { return { "Off", "Octaves", "Fifths", "Minor Thirds", "Tritones" }; }
 
     static constexpr int tick = 64;            // control samples per simulation step
-    static constexpr float rateLow = .5f, rateHigh = 2.0f;
+    // Three octaves either way. It used to be one, and the pacing term below squeezed even that to a little
+    // over half at the default Speed -- so a voice read its material at roughly 0.8x to 1.3x and the card came
+    // out as a slightly smeared copy of its input whatever you did to it. That is not a taste call: it is the
+    // measured reason the thing sounded like it was doing nothing.
+    static constexpr float rateLow = .125f, rateHigh = 8.0f;
+    static constexpr float maxOctaves = 3.0f;
     static constexpr float referenceSpeed = 1.6f;   // the relative speed that counts as a full-strength impact
     static constexpr int collisionsPerTick = 4;     // the bounded budget; saturation is reported, not hidden
 
@@ -170,6 +177,8 @@ public:
     {
         population.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.population));
         speed.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.speed));
+        spread.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.spread));
+        density.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.density));
         collision.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.collision));
         instability.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.instability));
         lifetime.setTargetValue(juce::jlimit(0.0f, 1.0f, controls.lifetime));
@@ -198,6 +207,8 @@ public:
         const auto count = juce::jlimit(1, 2, channelCount);
         const auto populating = population.getNextValue();
         const auto pacing = speed.getNextValue();
+        const auto spreading = spread.getNextValue();
+        const auto crowding = density.getNextValue();
         const auto exchanging = collision.getNextValue();
         const auto wobbling = instability.getNextValue();
         const auto living = lifetime.getNextValue();
@@ -213,7 +224,7 @@ public:
         if (++sinceTick >= tick)
         {
             sinceTick = 0;
-            simulate(populating, pacing, exchanging, wobbling, living);
+            simulate(populating, pacing, spreading, crowding, exchanging, wobbling, living);
         }
 
         // Until a valid bank exists the card is its own input, and it says LEARNING. A card that answered with
@@ -294,7 +305,11 @@ public:
         out.impact = juce::jlimit(0.0f, 1.0f, relative / referenceSpeed);
         // A designed gentle collision still transfers something; an exchange of exactly nothing would make a
         // meeting of two particles at the same speed an event with no consequence, which reads as a bug.
-        out.exchange = juce::jlimit(0.0f, 1.0f, collision * (.15f + .85f * out.impact));
+        // The floor was .15, so a pair meeting at similar speeds exchanged about a seventh of the Collision
+        // setting -- and with the old narrow speed range almost every pair DID meet at similar speeds, which is
+        // why Collision read as a knob that did nothing. The floor is now .4: a gentle meeting is still gentler
+        // than a hard one, and it is still an event you can hear.
+        out.exchange = juce::jlimit(0.0f, 1.0f, collision * (.4f + .6f * out.impact));
         const auto restitution = .82f;
         const auto nudge = instability * .25f * (static_cast<float>(draw % 2001u) / 1000.0f - 1.0f);
         out.velocityA = restitution * velocityB + nudge;
@@ -303,9 +318,13 @@ public:
     }
 
     // The traversal rate a given speed maps to. Bounded, and the direction is the sign.
-    static float traversalFor(float velocity, float pacing)
+    // Spread is the range the particle speeds are read onto, and it is a control rather than a constant so the
+    // card can be both things: at nothing every voice reads at the speed its material was recorded at and the
+    // card is a pure scatterer, while wide open a voice may land three octaves either side of it.
+    static float traversalFor(float velocity, float pacing, float spreading = .7f)
     {
-        const auto octaves = juce::jlimit(-1.0f, 1.0f, velocity / referenceSpeed) * (.4f + .6f * pacing);
+        const auto reach = maxOctaves * juce::jlimit(0.0f, 1.0f, spreading) * (.4f + .6f * pacing);
+        const auto octaves = juce::jlimit(-1.0f, 1.0f, velocity / referenceSpeed) * reach;
         return juce::jlimit(rateLow, rateHigh, std::exp2(octaves));
     }
 
@@ -642,7 +661,8 @@ private:
         return juce::jlimit(1, ricochetVoices, 1 + static_cast<int>(std::lround(populating * (ricochetVoices - 1))));
     }
 
-    void simulate(float populating, float pacing, float exchanging, float wobbling, float living)
+    void simulate(float populating, float pacing, float spreading, float crowding, float exchanging,
+                  float wobbling, float living)
     {
         const auto elapsed = static_cast<float>(tick / sampleRate);
         const auto allowed = allowedVoices(populating);
@@ -653,14 +673,17 @@ private:
             if (voice.active)
                 ++activeNow;
         sinceLaunch += tick;
-        const auto gap = static_cast<int>(sampleRate * (.35 - .25 * pacing));
+        // The gap between launches used to be read off Speed, which tied how FAST the material is read to how
+        // OFTEN it is thrown -- two things a producer wants apart. Density owns it now, over a range wide enough
+        // to go from a sparse scatter to a stream.
+        const auto gap = static_cast<int>(sampleRate * (.5 - .46 * crowding));
         // Nothing new is launched once the input has been quiet for heardHold. Voices already in flight run out
         // their own lives, so the particle field carries across the gaps inside a groove -- which is the whole
         // point of the card -- and stops a short while after the track does, instead of never.
         if (learnedCount > 0 && activeNow < allowed && sinceLaunch >= gap && sinceHeard < heardHold)
         {
             sinceLaunch = 0;
-            launch(pacing, wobbling, living);
+            launch(pacing, spreading, wobbling, living);
         }
 
         // ---- integrate, with swept collision detection -----------------------------------------------------
@@ -678,13 +701,13 @@ private:
             {
                 voice.position = -voice.position;
                 voice.velocity = std::abs(voice.velocity);
-                retune(voice, pacing);
+                retune(voice, pacing, spreading);
             }
             else if (voice.position > 1)
             {
                 voice.position = 2.0f - voice.position;
                 voice.velocity = -std::abs(voice.velocity);
-                retune(voice, pacing);
+                retune(voice, pacing, spreading);
             }
             voice.age += tick;
             if (voice.age >= voice.life)
@@ -728,7 +751,7 @@ private:
                 juce::ignoreUnused(gapBefore);
                 engaged = 1;
                 ++spent;
-                strike(a, b, exchanging, wobbling, pacing);
+                strike(a, b, exchanging, wobbling, pacing, spreading);
             }
         if (spent < collisionsPerTick)
             saturation *= .98f;
@@ -740,7 +763,7 @@ private:
         shownActive.store(counted, std::memory_order_relaxed);
     }
 
-    void launch(float pacing, float wobbling, float living)
+    void launch(float pacing, float spreading, float wobbling, float living)
     {
         // The newest eligible events first, so a card dropped on a loop plays what it has just heard.
         auto chosen = -1;
@@ -787,13 +810,16 @@ private:
                        * (1.0f + wobbling * .4f * (static_cast<float>(roll % 1001u) / 1000.0f - .5f));
         voice.radius = juce::jlimit(.02f, .14f,
                                     .03f + .11f * static_cast<float>(event.length) / juce::jmax(1.0f, static_cast<float>(eventCapacity)));
-        voice.traversal = traversalFor(voice.velocity, pacing);
+        voice.traversal = traversalFor(voice.velocity, pacing, spreading);
         voice.direction = voice.velocity >= 0 ? 1.0f : -1.0f;
         voice.read = voice.direction > 0 ? 0.0 : static_cast<double>(juce::jmax(0, event.length - 4));
         voice.otherRead = voice.read;
         voice.otherDirection = voice.direction;
+        // Up to four seconds rather than two: at the slow end of the new traversal range a voice needs the room
+        // to get through its material at all, and a long life is what turns the card into a pad instead of a
+        // shower of fragments.
         voice.life = juce::jmax(static_cast<int>(sampleRate * .12),
-                               static_cast<int>(sampleRate * (.25 + 1.75 * living)));
+                               static_cast<int>(sampleRate * (.25 + 3.75 * living)));
         voice.contour = event.pitchCents;
         voice.envelope = event.envelope;
         voice.colour.fill(0.0f);
@@ -821,9 +847,9 @@ private:
         voice.slot = -1;
     }
 
-    void retune(Voice& voice, float pacing)
+    void retune(Voice& voice, float pacing, float spreading)
     {
-        const auto wanted = traversalFor(voice.velocity, pacing);
+        const auto wanted = traversalFor(voice.velocity, pacing, spreading);
         voice.traversal = wanted;
         const auto direction = voice.velocity >= 0 ? 1.0f : -1.0f;
         if (direction != voice.direction)
@@ -840,7 +866,7 @@ private:
         voice.direction = direction;
     }
 
-    void strike(Voice& a, Voice& b, float exchanging, float wobbling, float pacing)
+    void strike(Voice& a, Voice& b, float exchanging, float wobbling, float pacing, float spreading)
     {
         // Snapshots first. Both outcomes come from the state before the collision, so the exchange is reciprocal
         // whatever order they are written in.
@@ -854,14 +880,15 @@ private:
 
         a.velocity = out.velocityA;
         b.velocity = out.velocityB;
-        exchangeInto(a, beforeA, beforeB, out, pacing, 0);
-        exchangeInto(b, beforeB, beforeA, out, pacing, 1);
+        exchangeInto(a, beforeA, beforeB, out, pacing, spreading, 0);
+        exchangeInto(b, beforeB, beforeA, out, pacing, spreading, 1);
     }
 
     // One recipient, one donor, one coordinated recipe. The branch a pair takes is chosen from the impact and
     // from what the two events ARE -- a tonal contour only goes to a recipient that can carry one -- and the
     // choice is deterministic.
-    void exchangeInto(Voice& into, const Voice& was, const Voice& donor, const Outcome& out, float pacing, int side)
+    void exchangeInto(Voice& into, const Voice& was, const Voice& donor, const Outcome& out, float pacing,
+                      float spreading, int side)
     {
         if (into.slot < 0 || donor.slot < 0)
             return;
@@ -870,7 +897,7 @@ private:
         const auto exchange = out.exchange;
 
         // ---- time: the outgoing speed becomes a traversal rate, its sign a direction -----------------------
-        into.traversal = traversalFor(into.velocity, pacing);
+        into.traversal = traversalFor(into.velocity, pacing, spreading);
         const auto direction = into.velocity >= 0 ? 1.0f : -1.0f;
         // A strong head-on impact may reverse a participant; a gentle one preserves direction.
         if (direction != was.direction && out.impact > .35f)
@@ -1089,7 +1116,7 @@ private:
     std::array<std::array<int, ricochetVoices>, ricochetVoices> cooldown {};
     std::array<Coefficients, ricochetBands> coefficients {};
     std::array<Coefficients, ricochetShape> shapeCoefficients {};
-    juce::SmoothedValue<float> population, speed, collision, instability, lifetime, mix, ready;
+    juce::SmoothedValue<float> population, speed, spread, density, collision, instability, lifetime, mix, ready;
     std::array<std::atomic<float>, ricochetVoices> shownPosition {}, shownVelocity {}, shownLevel {};
     std::array<std::atomic<int>, ricochetVoices> shownSource {};
     std::array<std::atomic<float>, ricochetEvents> shownStored {};

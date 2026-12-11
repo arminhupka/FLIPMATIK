@@ -92,7 +92,8 @@ inline constexpr std::array<const char*, modTargetCount> modulationKnobs {
     "sway_pan", "sway_width", "sway_anchor", "sway_mix",
     "azimuth_dry_dot", "azimuth_wet_dot",
     "azimuth_rotation", "azimuth_width", "azimuth_asymmetry", "azimuth_shuffle", "azimuth_shuffle_hz",
-    "azimuth_mix" };
+    "azimuth_mix",
+    "ricochet_spread", "ricochet_density" };
 
 
 // modulationKnobs is sized by modTargetCount, so a target appended to ModTarget without a name appended here

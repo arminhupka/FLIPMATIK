@@ -162,11 +162,83 @@ void speedBecomesTraversal()
     check(forward > 1.5f, "full speed did not speed the traversal up: " + std::to_string(forward));
     check(backward < .7f, "full speed the other way did not slow the traversal down: " + std::to_string(backward));
     for (float v = -4; v <= 4; v += .1f)
+        for (const auto spreading : { 0.0f, .25f, .55f, 1.0f })
+        {
+            const auto r = rack::Ricochet::traversalFor(v, 1.0f, spreading);
+            check(r >= rack::Ricochet::rateLow - 1.0e-4f && r <= rack::Ricochet::rateHigh + 1.0e-4f,
+                  "the traversal rate left its bounds at " + std::to_string(v) + ": " + std::to_string(r));
+        }
+}
+
+// RC-02b. Spread is the range, and the range is the reason the card was inaudible. At nothing every voice reads
+// its material at the speed it was recorded at; wide open the same particle speed lands three octaves away. The
+// numbers are printed because "does it do more now" is a question with an answer, not a matter of opinion.
+void spreadIsTheRange()
+{
+    for (const auto pacing : { .25f, .5f, 1.0f })
+        check(std::abs(rack::Ricochet::traversalFor(1.6f, pacing, 0.0f) - 1.0f) < 1.0e-5f
+                  && std::abs(rack::Ricochet::traversalFor(-1.6f, pacing, 0.0f) - 1.0f) < 1.0e-5f,
+              "Spread at nothing still moved the traversal rate off the recorded speed");
+
+    // What the card could reach BEFORE this rework, at the setting it ships at: one octave of range, squeezed by
+    // the pacing term to a little over half of it.
+    const auto wasUp = std::exp2(1.0f * (.4f + .6f * .5f));
+    // Read off the shipped control rather than a literal, so moving the default moves what is measured here.
+    const auto shipped = rack::RicochetControls {}.spread;
+    const auto nowUp = rack::Ricochet::traversalFor(1.6f, .5f, shipped);
+    const auto nowDown = rack::Ricochet::traversalFor(-1.6f, .5f, shipped);
+    const auto wideUp = rack::Ricochet::traversalFor(1.6f, 1.0f, 1.0f);
+    const auto wideDown = rack::Ricochet::traversalFor(-1.6f, 1.0f, 1.0f);
+    std::cout << "  ricochet: at the default Speed a full-tilt particle used to reach " << wasUp
+              << "x and now reaches " << nowUp << "x (down to " << nowDown << "x); wide open, "
+              << wideUp << "x to " << wideDown << "x\n";
+    check(nowUp > wasUp * 1.4f,
+          "the shipped Spread is no wider than the range that made the card inaudible: " + std::to_string(nowUp));
+    check(wideUp > 7.5f && wideDown < .14f,
+          "Spread wide open did not reach three octaves either way: " + std::to_string(wideUp) + " and "
+              + std::to_string(wideDown));
+    // A knob that only widens is a knob you cannot use to get back. Every step up must be a step out.
+    auto previous = 1.0f;
+    for (float spreading = .1f; spreading <= 1.0f; spreading += .1f)
     {
-        const auto r = rack::Ricochet::traversalFor(v, 1.0f);
-        check(r >= rack::Ricochet::rateLow - 1.0e-4f && r <= rack::Ricochet::rateHigh + 1.0e-4f,
-              "the traversal rate left its bounds at " + std::to_string(v) + ": " + std::to_string(r));
+        const auto reach = rack::Ricochet::traversalFor(1.6f, 1.0f, spreading);
+        check(reach > previous, "Spread did not widen the range at " + std::to_string(spreading));
+        previous = reach;
     }
+}
+
+// RC-02c. Density launches particles and Speed no longer does. They were one control, which tied how FAST the
+// material is read to how OFTEN it is thrown.
+void densityIsItsOwnControl()
+{
+    const auto busyAt = [](float crowding, float pacing)
+    {
+        rack::RicochetControls controls;
+        controls.density = crowding;
+        controls.speed = pacing;
+        controls.lifetime = .2f;
+        rack::Ricochet card;
+        card.setPresent(true, true);
+        card.prepare(rate, controls);
+        const auto x = fixture(10);
+        through(controls, x, &card);
+        auto seen = 0;
+        for (auto level : card.picture().level)
+            if (level > 0)
+                ++seen;
+        return std::make_pair(card.collisionCount(), seen);
+    };
+    const auto sparse = busyAt(0.0f, .5f);
+    const auto packed = busyAt(1.0f, .5f);
+    const auto fast = busyAt(0.0f, 1.0f);
+    std::cout << "  ricochet: density 0 gave " << sparse.first << " collisions, density 100 gave "
+              << packed.first << ", and speed alone gave " << fast.first << "\n";
+    check(packed.first > sparse.first * 2,
+          "Density did not change how busy the card is: " + std::to_string(sparse.first) + " against "
+              + std::to_string(packed.first));
+    check(std::abs(fast.first - sparse.first) < std::max(4, sparse.first),
+          "Speed is still driving the launch rate: " + std::to_string(sparse.first) + " against "
+              + std::to_string(fast.first));
 }
 
 // ---- the card -------------------------------------------------------------------------------------------------
@@ -479,6 +551,8 @@ int main()
     {
         theRuleIsAnExchange();
         speedBecomesTraversal();
+        spreadIsTheRange();
+        densityIsItsOwnControl();
         mixZeroIsTheInput();
         itLearnsAndCollides();
         collisionZeroIsTheBaseline();

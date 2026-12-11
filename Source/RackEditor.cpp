@@ -1725,7 +1725,11 @@ constexpr std::array<FeatureKnobs, editorModuleCount> featured {{
     {{ "recast", "fold", "pulse", "mix" }},
     {{ "flip", "grip", "body", "mix" }},
     {{ "borrow", "pressure", "repay", "mix" }},
-    {{ "population", "speed", "collision", "mix" }},
+    // RICOCHET carries Spread rather than Speed. Speed sets the simulation's pace and Spread sets how far a
+    // particle's pace carries its material from the speed it was recorded at -- and that second one is the
+    // difference between a card that transforms what you feed it and a card that hands back a smeared copy.
+    // Speed is still a knob, on the panel, where a second-order control belongs.
+    {{ "population", "spread", "collision", "mix" }},
     {{ "forget", "rearrange", "inherit", "mix" }},
     {{ "mutation", "stages", "scatter", "mix" }},
     {{ "obedience", "tension", "fracture", "mix" }},
@@ -4334,6 +4338,333 @@ private:
     bool hovered = false;
 };
 
+// The two stereo cards' faces.
+//
+// Neither needs a word from the audio thread: everything they draw is a function of their own knobs, so they
+// read the parameters straight and repaint only when one of them moves. That makes them exact rather than
+// smoothed, costs the audio thread nothing, and means a card shows what it is set to even in silence -- which
+// is what you want while you are still deciding what to set it to.
+class StereoFieldScreen : public juce::Component, private juce::Timer
+{
+public:
+    StereoFieldScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix,
+                      std::initializer_list<const char*> watched)
+        : on(state.getRawParameterValue(prefix + "active"))
+    {
+        for (const auto* id : watched)
+            knobs.push_back(state.getRawParameterValue(prefix + id));
+        held.assign(knobs.size(), 1.0e9f);
+        setComponentID(prefix + "screen");
+        setInterceptsMouseClicks(false, false);
+        startTimerHz(30);
+    }
+
+protected:
+    float knob(size_t i) const { return knobs[i]->load(std::memory_order_relaxed); }
+    bool powered() const { return on->load(std::memory_order_relaxed) >= .5f; }
+
+    // The sunken instrument face these are drawn on. Returns the room left inside it.
+    juce::Rectangle<float> bezel(juce::Graphics& g, juce::Colour glow) const
+    {
+        const auto area = getLocalBounds().toFloat().reduced(.5f);
+        g.setColour(juce::Colours::white.withAlpha(.14f));
+        g.drawRoundedRectangle(area.translated(0, 1), 5, 1);
+        g.setColour(juce::Colour(0xff090c16));
+        g.fillRoundedRectangle(area, 5);
+        g.setGradientFill(juce::ColourGradient(glow.withAlpha(.12f), area.getCentreX(), area.getBottom(),
+                                               juce::Colours::transparentBlack, area.getCentreX(), area.getY(),
+                                               false));
+        g.fillRoundedRectangle(area, 5);
+        g.setColour(juce::Colours::black.withAlpha(.6f));
+        g.drawRoundedRectangle(area, 5, 1);
+        return area.reduced(7, 5);
+    }
+
+private:
+    void timerCallback() override
+    {
+        auto moved = powered() != wasOn;
+        wasOn = powered();
+        for (size_t i = 0; i < knobs.size(); ++i)
+            if (held[i] != knob(i))
+            {
+                held[i] = knob(i);
+                moved = true;
+            }
+        if (moved)
+            repaint();
+    }
+
+    const std::atomic<float>* on;
+    std::vector<const std::atomic<float>*> knobs;
+    std::vector<float> held;
+    bool wasOn = false;
+};
+
+// AZIMUTH: the field seen from above, listener at the bottom, the sound as a cone opening away from them.
+//
+// The cone is the card. Its bearing is Rotation, its opening is Width, one of its two sides is shortened by
+// Asymmetry, and the dimmer cone behind it is how much wider Shuffle is making the low end. Reading it tells
+// you the thing the numbers do not: that Rotation TURNS the cone while Asymmetry only slides what is inside it.
+class AzimuthScreen final : public StereoFieldScreen
+{
+public:
+    AzimuthScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : StereoFieldScreen(state, prefix, { "rotation", "width", "asymmetry", "shuffle" })
+    {
+        setTitle("Stereo field of the Azimuth card");
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const juce::Colour brass(0xffd9a94e), lit(0xff7fe6c4);
+        auto room = bezel(g, brass);
+        const auto alpha = powered() ? 1.f : .35f;
+        // A half disc wants a box twice as wide as it is tall, so in the panel's tall column it leaves a band
+        // of slack above it. S1 spends that space on a second reading of the same thing, and so does this: a
+        // scale from hard left to hard right with the image laid across it. The cone says which way the sound
+        // is pointing; the bar says how much of the field between your speakers it is actually occupying.
+        const auto bar = room.getHeight() > room.getWidth() * .55f
+                       ? room.removeFromTop(26.f).reduced(2.f, 6.f)
+                       : juce::Rectangle<float>();
+
+        // A half disc wants a box twice as wide as it is tall. The card's strip is wider than that and the
+        // panel's column is taller, so the disc is sized to whichever of the two runs out first and then
+        // centred in the room, rather than sat on its floor with the slack all above it.
+        const auto reach = juce::jmin(room.getHeight() * .92f, room.getWidth() * .46f);
+        const auto apex = juce::Point<float>(room.getCentreX(), room.getCentreY() + reach * .5f);
+        const auto at = [apex](float angle, float radius)
+        {
+            return juce::Point<float>(apex.x + std::sin(angle) * radius, apex.y - std::cos(angle) * radius);
+        };
+        constexpr auto quarter = juce::MathConstants<float>::halfPi;
+
+        const auto bearing = juce::jlimit(-1.f, 1.f, knob(0) * .01f) * quarter;
+        const auto spread = juce::jlimit(-1.f, 2.f, knob(1) * .01f);
+        const auto lean = juce::jlimit(-1.f, 1.f, knob(2) * .01f);
+        const auto lift = juce::jlimit(0.f, 1.f, knob(3) * .01f);
+        // Asymmetry trims one side and never boosts the other, exactly as the card does it.
+        const auto nearLeft = juce::jmin(1.f, 1.f - lean), nearRight = juce::jmin(1.f, 1.f + lean);
+
+        // A cone of a given opening, with its two edges reaching as far as Asymmetry lets them.
+        const auto cone = [&](float half, float radius)
+        {
+            juce::Path wedge;
+            wedge.startNewSubPath(apex);
+            constexpr int steps = 28;
+            for (int i = 0; i <= steps; ++i)
+            {
+                const auto t = static_cast<float>(i) / steps;
+                const auto angle = juce::jlimit(-quarter, quarter, bearing - half + 2 * half * t);
+                wedge.lineTo(at(angle, radius * (nearLeft + (nearRight - nearLeft) * t)));
+            }
+            wedge.closeSubPath();
+            return wedge;
+        };
+
+        // The widest Width draws about seventy degrees of the ninety, deliberately. Shuffle widens the cone on
+        // top of whatever Width has already set, and a cone pinned to the edge of the field has nowhere left to
+        // be widened to -- at Width 150 % and Shuffle 70 % the two were the same shape and the card showed
+        // nothing at all for Shuffle. The opening is a reading of a setting, not a measured angle, so the
+        // headroom costs nothing and keeps both controls legible together at every width.
+        const auto half = juce::jmin(quarter, std::abs(spread) * .39f * quarter);
+        // Shuffle's cone sits behind: the same sound, as wide as its low end is being pushed.
+        // Shuffle's cone sits behind the sound's own: the low end reaching further out than the rest of it.
+        // Outlined rather than filled, or at a wide setting the two cones are one shape and say nothing.
+        if (lift > .005f && half > .004f)
+        {
+            const auto wider = juce::jmin(quarter, half * (1.f + .9953f * lift));
+            const auto ghost = cone(wider, reach * .97f);
+            g.setColour(brass.withAlpha(.14f * alpha));
+            g.fillPath(ghost);
+            g.setColour(brass.withAlpha(.65f * alpha));
+            const float dashes[] { 3.f, 3.f };
+            juce::Path outline;
+            juce::PathStrokeType(1.f).createDashedStroke(outline, ghost, dashes, 2);
+            g.fillPath(outline);
+        }
+        if (half > .004f)
+        {
+            const auto body = cone(half, reach * .97f);
+            juce::ColourGradient depth(lit.withAlpha(.80f * alpha), apex.x, apex.y,
+                                       lit.withAlpha(.08f * alpha), apex.x, apex.y - reach, false);
+            g.setGradientFill(depth);
+            g.fillPath(body);
+            g.setColour(lit.withAlpha(.55f * alpha));
+            g.strokePath(body, juce::PathStrokeType(1.f));
+        }
+        else
+        {
+            // Width at nothing is not an empty picture: it is a single line, which is what mono looks like here.
+            g.setColour(lit.withAlpha(.7f * alpha));
+            g.drawLine({ apex, at(bearing, reach * .97f) }, 1.6f);
+        }
+        // Below zero the sides are swapped, and the card should say so rather than looking like any other width.
+        if (spread < 0)
+        {
+            g.setColour(juce::Colour(0xffff8f6b).withAlpha(.8f * alpha));
+            for (const auto side : { -1.f, 1.f })
+                g.drawLine({ at(bearing + side * half * .55f, reach * .40f),
+                             at(bearing - side * half * .55f, reach * .72f) }, 1.f);
+        }
+
+        // The field last, over the cones: a frame hidden behind the thing it frames gives nothing to read
+        // the thing against.
+        juce::Path field;
+        field.addCentredArc(apex.x, apex.y, reach, reach, 0, -quarter, quarter, true);
+        g.setColour(brass.withAlpha(.5f * alpha));
+        g.strokePath(field, juce::PathStrokeType(1.f));
+        g.drawLine(apex.x - reach, apex.y, apex.x + reach, apex.y, 1.f);
+        for (const auto mark : { -1.f, -.5f, 0.f, .5f, 1.f })
+        {
+            const auto angle = mark * quarter;
+            const auto major = mark == 0.f || std::abs(mark) == 1.f;
+            g.setColour(brass.withAlpha((major ? .75f : .45f) * alpha));
+            g.drawLine({ at(angle, reach * (major ? .82f : .89f)), at(angle, reach) }, major ? 1.3f : .9f);
+        }
+
+        // Where the middle of the image actually ends up, which is the bearing itself.
+        g.setColour(juce::Colours::white.withAlpha(.9f * alpha));
+        g.drawLine({ apex, at(bearing, reach * .97f) }, 1.f);
+        const auto head = at(bearing, reach * .97f);
+        g.fillEllipse(head.x - 2.2f, head.y - 2.2f, 4.4f, 4.4f);
+
+        if (bar.isEmpty())
+            return;
+        // Hard left to hard right, with the ends of the image where they actually fall. The same two numbers
+        // the cone is drawn from, read along the line the speakers are on instead of around the arc.
+        const auto track = bar.withSizeKeepingCentre(bar.getWidth(), 7.f);
+        g.setColour(juce::Colours::black.withAlpha(.45f * alpha));
+        g.fillRoundedRectangle(track, 3.5f);
+        const auto onBar = [&bar](float angle)
+        {
+            return bar.getCentreX() + juce::jlimit(-1.f, 1.f, angle / quarter) * bar.getWidth() * .5f;
+        };
+        const auto segment = [&](float spanL, float spanR, float height)
+        {
+            const auto left = onBar(bearing - spanL), right = onBar(bearing + spanR);
+            return juce::Rectangle<float>(juce::jmin(left, right), track.getCentreY() - height * .5f,
+                                          juce::jmax(2.f, std::abs(right - left)), height);
+        };
+        if (lift > .005f && half > .004f)
+        {
+            const auto wider = juce::jmin(quarter, half * (1.f + .9953f * lift));
+            g.setColour(brass.withAlpha(.45f * alpha));
+            g.drawRoundedRectangle(segment(wider * nearLeft, wider * nearRight, 7.f), 3.5f, 1.f);
+        }
+        g.setColour(lit.withAlpha(.75f * alpha));
+        g.fillRoundedRectangle(segment(half * nearLeft, half * nearRight, 5.f), 2.5f);
+        g.setColour(juce::Colours::white.withAlpha(.9f * alpha));
+        g.fillRect(onBar(bearing) - .7f, track.getY() - 2.f, 1.4f, track.getHeight() + 4.f);
+        g.setColour(brass.withAlpha(.5f * alpha));
+        for (const auto mark : { -1.f, 0.f, 1.f })
+            g.fillRect(onBar(mark * quarter) - .5f, track.getBottom() + 2.f, 1.f, 3.f);
+    }
+};
+
+// SWAY: the image seen from the front, position across and frequency up.
+//
+// The shape is the sound. How far it reaches either side of its centre line is Width, where that line sits is
+// Pan, and the taper at the bottom is Anchor holding the low end in the middle while the rest spreads. That
+// taper is the whole reason the card has an Anchor at all, and a number on a knob never shows it.
+class SwayScreen final : public StereoFieldScreen
+{
+public:
+    SwayScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : StereoFieldScreen(state, prefix, { "pan", "width", "anchor" })
+    {
+        setTitle("Stereo image of the Sway card");
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const juce::Colour edge(0xff5f7bd8), core(0xffd6dcff);
+        const auto room = bezel(g, edge);
+        const auto alpha = powered() ? 1.f : .35f;
+
+        const auto place = juce::jlimit(-1.f, 1.f, knob(0) * .01f);
+        const auto spread = juce::jlimit(0.f, 2.f, knob(1) * .02f);   // 50 % is unity, so 0..100 maps to 0..2
+        const auto anchorHz = juce::jlimit(20.f, 500.f, knob(2));
+
+        const auto centre = room.getCentreX() + place * room.getWidth() * .30f;
+        const auto nominal = room.getWidth() * .145f;
+        // Frequency runs up the face, twenty hertz to twenty thousand, which is where the taper has to be read.
+        const auto hertzAt = [&room](float y)
+        {
+            const auto t = (room.getBottom() - y) / room.getHeight();
+            return 20.f * std::pow(1000.f, t);
+        };
+        // What survives of the sides at a frequency, by the card's own law: the anchor's pole splits the side
+        // signal, the part above the corner is spread and the part below it is held at unity.
+        const auto halfWidthAt = [&](float y)
+        {
+            const auto f = hertzAt(y);
+            const auto scale = std::sqrt(f * f + anchorHz * anchorHz);
+            const auto above = f / scale, below = anchorHz / scale;
+            return nominal * (above * spread + below * juce::jmin(spread, 1.f));
+        };
+
+        // Decade lines, so the taper can be read against a frequency rather than just looking like a shape.
+        for (const auto decade : { 100.f, 1000.f, 10000.f })
+        {
+            const auto y = room.getBottom()
+                         - room.getHeight() * std::log(decade / 20.f) / std::log(1000.f);
+            g.setColour(edge.withAlpha(.16f * alpha));
+            g.drawLine(room.getX(), y, room.getRight(), y, .8f);
+        }
+
+        constexpr int steps = 40;
+        // The sound, twice: the whole of it faintly, and a brighter core inside it, so the picture reads as an
+        // image with a density rather than a slab with an edge.
+        const auto shapeOf = [&](float scale)
+        {
+            juce::Path path;
+            for (int i = 0; i <= steps; ++i)
+            {
+                const auto y = room.getBottom() - room.getHeight() * static_cast<float>(i) / steps;
+                const auto x = centre - juce::jmax(.6f, halfWidthAt(y) * scale);
+                if (i == 0) path.startNewSubPath(x, y); else path.lineTo(x, y);
+            }
+            for (int i = steps; i >= 0; --i)
+            {
+                const auto y = room.getBottom() - room.getHeight() * static_cast<float>(i) / steps;
+                path.lineTo(centre + juce::jmax(.6f, halfWidthAt(y) * scale), y);
+            }
+            path.closeSubPath();
+            return path;
+        };
+        juce::Path body = shapeOf(1.f);
+        juce::ColourGradient lit(core.withAlpha(.34f * alpha), centre, room.getY(),
+                                 edge.withAlpha(.16f * alpha), centre, room.getBottom(), false);
+        g.setGradientFill(lit);
+        g.fillPath(body);
+        juce::ColourGradient dense(core.withAlpha(.62f * alpha), centre, room.getY(),
+                                   edge.withAlpha(.34f * alpha), centre, room.getBottom(), false);
+        g.setGradientFill(dense);
+        g.fillPath(shapeOf(.45f));
+        g.setColour(core.withAlpha(.6f * alpha));
+        g.strokePath(body, juce::PathStrokeType(1.f));
+
+        // The centre line the sound is hung on, and the corner the anchor works below.
+        g.setColour(core.withAlpha(.75f * alpha));
+        g.drawLine(centre, room.getY(), centre, room.getBottom(), 1.f);
+        const auto corner = room.getBottom()
+                          - room.getHeight() * std::log(anchorHz / 20.f) / std::log(1000.f);
+        g.setColour(juce::Colour(0xffe8c26a).withAlpha(.6f * alpha));
+        for (float x = room.getX(); x < room.getRight(); x += 6.f)
+            g.fillRect(x, corner - .5f, 3.f, 1.f);
+
+        // Left, centre and right along the bottom, so the picture has somewhere to be read against.
+        g.setColour(edge.withAlpha(.45f * alpha));
+        for (const auto mark : { -1.f, -.5f, 0.f, .5f, 1.f })
+        {
+            const auto x = room.getCentreX() + mark * room.getWidth() * .46f;
+            const auto major = mark == 0.f || std::abs(mark) == 1.f;
+            g.fillRect(x - .6f, room.getBottom() - (major ? 5.f : 3.f), 1.2f, major ? 5.f : 3.f);
+        }
+    }
+};
+
 class CartridgeDrawer final : public juce::Component
 {
 public:
@@ -4437,6 +4768,16 @@ public:
         {
             alloyScreen = std::make_unique<AlloyScreen>(state, prefix);
             addAndMakeVisible(*alloyScreen);
+        }
+        if (prefix.endsWith("sway_"))
+        {
+            swayScreen = std::make_unique<SwayScreen>(state, prefix);
+            addAndMakeVisible(*swayScreen);
+        }
+        if (prefix.endsWith("azimuth_"))
+        {
+            azimuthScreen = std::make_unique<AzimuthScreen>(state, prefix);
+            addAndMakeVisible(*azimuthScreen);
         }
         patchKey = std::make_unique<PatchKey>(state, prefix);
         // The card's two levels, on the dock bar beside the patch key. Built unconditionally: every card has them.
@@ -4804,6 +5145,10 @@ public:
             feralScreen->setBounds(retro::cardScreen(type));
         if (alloyScreen)
             alloyScreen->setBounds(retro::cardScreen(type));
+        if (swayScreen)
+            swayScreen->setBounds(retro::cardScreen(type));
+        if (azimuthScreen)
+            azimuthScreen->setBounds(retro::cardScreen(type));
         if (!tapeValues.empty())
             reels.setBounds(retro::tapeWindowBounds(getLocalBounds()).getSmallestIntegerContainer());
     }
@@ -4952,6 +5297,8 @@ private:
     std::unique_ptr<MoltingScreen> moltingScreen;
     std::unique_ptr<FeralScreen> feralScreen;
     std::unique_ptr<AlloyScreen> alloyScreen;
+    std::unique_ptr<SwayScreen> swayScreen;
+    std::unique_ptr<AzimuthScreen> azimuthScreen;
     std::unique_ptr<ImpulseScreen> impulseScreen;
     std::unique_ptr<ResonatorScreen> resonatorScreen;
     std::unique_ptr<VocoderScreen> vocoderScreen;
@@ -6151,6 +6498,18 @@ public:
         }
         // Pigment's panel carries the photograph at a size you can actually read. On the card it is the width of a
         // postage stamp, which is enough to tell you a picture is loaded and not enough to tell you which one.
+        // Sway and Azimuth are pictures of where the sound is, and where the sound is cannot be read off four
+        // numbers. The drawer's copy is 224 px wide; this one is the width of the panel, which is where you can
+        // actually see what a degree of rotation or a hertz of anchor did.
+        if (!global && (type == 31 || type == 32))
+        {
+            if (type == 31)
+                stereoField = std::make_unique<SwayScreen>(state, prefix);
+            else
+                stereoField = std::make_unique<AzimuthScreen>(state, prefix);
+            stereoField->setComponentID(prefix + "panel_field");
+            addAndMakeVisible(*stereoField);
+        }
         if (pigmentInstance >= 0)
         {
             photograph = std::make_unique<PigmentScreen>(state, prefix);
@@ -6627,7 +6986,11 @@ public:
         // were the part you had to go looking for. It now stands in a column down the left, a little under a
         // third of the width, beside the controls rather than on top of them. Its height is the window's, set
         // once the window is placed, so the two always end level.
-        const auto pictureColumn = photograph != nullptr
+        // The stereo fields take the same column for the same reason, and gain more by it than the photograph
+        // does: Sway's picture runs frequency up its height, so a tall box is the shape it wanted all along,
+        // and a half disc in a letterboxed band across the top is mostly empty band.
+        const auto wantsColumn = photograph != nullptr || stereoField != nullptr;
+        const auto pictureColumn = wantsColumn
                                  ? area.removeFromLeft(juce::roundToInt(static_cast<float>(area.getWidth()) * .3f))
                                  : juce::Rectangle<int>();
         area.removeFromTop(wellRim);
@@ -6637,8 +7000,11 @@ public:
         if (gridHeight < area.getHeight())
             area = area.withSizeKeepingCentre(area.getWidth(), gridHeight);
         view.setBounds(area);
+        const auto column = pictureColumn.withTrimmedRight(10).withY(area.getY()).withHeight(area.getHeight());
         if (photograph != nullptr)
-            photograph->setBounds(pictureColumn.withTrimmedRight(10).withY(area.getY()).withHeight(area.getHeight()));
+            photograph->setBounds(column);
+        if (stereoField != nullptr)
+            stereoField->setBounds(column);
         const int gutter = gridHeight > view.getHeight() ? view.getScrollBarThickness() : 0;
         grid.setSize(view.getWidth() - gutter, gridHeight);
         auto top = 0;
@@ -7173,6 +7539,7 @@ private:
     Area plate, captionArea, lampArea, source;
     EchoEnvelope envelope;
     std::unique_ptr<ResponseScreen> response;
+    std::unique_ptr<StereoFieldScreen> stereoField;
     std::vector<ParameterTile*> arranged;
     int customColumns = 0;
     StretchMap map { false };

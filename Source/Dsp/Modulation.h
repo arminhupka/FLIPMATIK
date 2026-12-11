@@ -134,6 +134,9 @@ enum ModTarget
     azimuthDryDotTarget, azimuthWetDotTarget,
     azimuthRotationTarget, azimuthWidthTarget, azimuthAsymmetryTarget, azimuthShuffleTarget,
     azimuthShuffleHzTarget, azimuthMixTarget,
+    // Ricochet's two new knobs. They go at the end like everything else, not back beside Ricochet's own block:
+    // a cable is stored as a target index, so inserting one there would move every cable drawn since.
+    ricochetSpreadTarget, ricochetDensityTarget,
     modTargetCount
 };
 // A card's two dots, by module index. The pairs sit together at the end of ModTarget in Module order.
@@ -673,6 +676,8 @@ private:
         names.add("Azimuth Wet Level");
         for (const auto* knob : { "Rotation", "Width", "Asymmetry", "Shuffle", "Shuffle Freq", "Mix" })
             names.add(juce::String("Azimuth ") + knob);
+        names.add("Ricochet Spread");
+        names.add("Ricochet Density");
         // One name per target, or a cable lands on the wrong knob. The editor's own test walks every target and
         // checks each name against the parameter it is meant to drive; this catches the count on the spot.
         jassert(names.size() == static_cast<int>(modTargetCount));

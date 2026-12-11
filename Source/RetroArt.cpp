@@ -199,12 +199,15 @@ bool hasHeader(size_t effect)
     return effect == 0 || effect == 4 || effect == 5 || effect == 7 || effect == 8 || effect == 9 || effect == 10 || effect == 11
         || effect == 12 || effect == 13 || effect == 14 || effect == 15 || effect == 16 || effect == 18
         || effect == 19 || effect == 20 || effect == 21 || effect == 22 || effect == 23 || effect == 24
-        || effect == 25 || effect == 26 || effect == 27 || effect == 28 || effect == 29 || effect == 30;
+        || effect == 25 || effect == 26 || effect == 27 || effect == 28 || effect == 29 || effect == 30
+        || effect == 31 || effect == 32;
 }
 // Every card whose face art draws a header band belongs in the list above, and a card left out of it is not a
 // cosmetic matter: cardLayout stretches a headerless card's controls up from y = 44 to y = 16, which walks them
 // straight through the screen area cardScreen reserves. TIME DEBT and RICOCHET both draw a header, and both
-// were missing here; the editor suite's overlap check is what caught it.
+// were missing here; the editor suite's overlap check is what caught it. Sway and Azimuth were the next two:
+// both draw a header in their face art and neither was listed, so their knobs were being stretched up over the
+// band the art had already painted. The same check caught it the moment they were given screens.
 
 // Card layouts are written for controls between y = 44 and 226. Cards without a header stretch that range
 // up to y = 16, so their controls and ornaments grow into the space.
@@ -4300,7 +4303,11 @@ std::array<CardTile, 4> cardLayout(size_t effect)
         // FERAL: the node network and its pressure fill the top, knobs in a row below.
         case 29:
         // ALLOY: the band graph fills the top, knobs in a row below.
-        case 30: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
+        case 30:
+        // Sway: the stereo image fills the top, knobs in a row below it.
+        case 31:
+        // Azimuth: the stereo field fills the top, knobs in a row below it.
+        case 32: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
         default: return { small(6, 46, 84, 84), hero(96, 46, 138, 98), small(6, 138, 84, 86), small(118, 144, 100, 82) };
     }
 }
@@ -4308,7 +4315,7 @@ std::array<CardTile, 4> cardLayout(size_t effect)
 Area cardScreen(size_t effect)
 {
     const auto e = safeEffect(effect);
-    return (e >= 8 && e <= 15) || (e >= 19 && e <= 30) ? Area(8, 50, 224, 80) : Area();
+    return (e >= 8 && e <= 15) || (e >= 19 && e <= 32) ? Area(8, 50, 224, 80) : Area();
 }
 
 void electricFrame(juce::Graphics& g, AreaF frame, float reach, float intensity, juce::uint32 seed)

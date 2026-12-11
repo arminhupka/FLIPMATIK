@@ -640,7 +640,9 @@ void checkConvolutionCard(int argc, char** argv)
 // `face` are the four printed on the card itself; `rest` are the ones that only appear once its full panel is
 // opened. Both have to be cabled, only the face four have to be findable on a closed card.
 void checkStereoCard(const char* prefix, std::initializer_list<const char*> face,
-                     std::initializer_list<const char*> rest, int argc, char** argv, int snapshotIndex)
+                     std::initializer_list<const char*> rest,
+                     std::initializer_list<std::pair<const char*, float>> settings,
+                     int argc, char** argv, int snapshotIndex, int panelSnapshot)
 {
     const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
     auto& processor = *owner;
@@ -667,9 +669,34 @@ void checkStereoCard(const char* prefix, std::initializer_list<const char*> face
               (juce::String("No modulation target drives ") + tag + "_" + knob).toRawUTF8());
     check(value(processor, (tag + "_active").toRawUTF8()) == 1,
           (juce::String("Inserting the ") + tag + " cartridge did not power it").toRawUTF8());
+    // Both cards carry a picture of where the sound is, and a picture of the defaults is a picture of nothing
+    // happening. Move them off centre so the snapshot shows the display doing its job.
+    check(find(editor, (tag + "_screen").toRawUTF8()) != nullptr,
+          (juce::String("The ") + tag + " card has no screen").toRawUTF8());
+    for (const auto& knob : settings)
+        set(processor, tag + "_" + knob.first, knob.second);
+    dispatch();
     dispatch();
     if (argc > snapshotIndex)
         snapshot(editor, argv[snapshotIndex]);
+
+    // The panel carries the same picture at a size you can read a setting off, the way Pigment's does. On the
+    // card it is a 224 px strip, which tells you the sound is off to one side and not how far.
+    click(editor, (tag + "_controls").toRawUTF8());
+    dispatch();
+    check(find(editor, "effects_inspector") != nullptr,
+          (juce::String("The ") + tag + " card did not open its panel").toRawUTF8());
+    auto* big = find(editor, (tag + "_panel_field").toRawUTF8());
+    check(big != nullptr && big->isVisible(),
+          (juce::String("The ") + tag + " panel has no stereo field on it").toRawUTF8());
+    const auto& strip = control<juce::Component>(editor, (tag + "_screen").toRawUTF8());
+    check(big->getWidth() * big->getHeight() > strip.getWidth() * strip.getHeight() * 2,
+          (juce::String("The ") + tag + " panel's field is no bigger than the strip on its card: "
+           + juce::String(big->getWidth()) + "x" + juce::String(big->getHeight()) + " against "
+           + juce::String(strip.getWidth()) + "x" + juce::String(strip.getHeight())).toRawUTF8());
+    dispatch();
+    if (argc > panelSnapshot)
+        snapshot(editor, argv[panelSnapshot]);
 }
 
 // The Resonator and Vocoder cartridges seat like any other: a screen, a header selector and four knobs. Their
@@ -3013,9 +3040,11 @@ int main(int argc, char** argv)
         checkFullRack(argc, argv);
         checkCardScreens(argc, argv, 34, 35, 36);
         checkPatchBay(argc, argv, 33);
-        checkStereoCard("sway", { "pan", "width", "anchor", "mix" }, {}, argc, argv, 37);
+        checkStereoCard("sway", { "pan", "width", "anchor", "mix" }, {},
+                        { { "pan", -40.f }, { "width", 85.f }, { "anchor", 220.f } }, argc, argv, 37, 39);
         checkStereoCard("azimuth", { "rotation", "width", "asymmetry", "shuffle" }, { "shuffle_hz", "mix" },
-                        argc, argv, 38);
+                        { { "rotation", 28.f }, { "width", 150.f }, { "asymmetry", 35.f }, { "shuffle", 70.f } },
+                        argc, argv, 38, 40);
         checkPigmentCard();
         checkLogoFlip(argc, argv);
         checkShapePage(argc, argv);

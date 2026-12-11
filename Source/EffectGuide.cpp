@@ -10,7 +10,12 @@ const juce::StringArray& categories()
     // hunting for backwards material wants the two or three cards that make it and nothing else. FLIPMATIK last,
     // because it is the one tag that is about what a card is rather than what it treats, and it is kept for the
     // cards that generate new material instead of treating what is played: the strange ones.
-    static const juce::StringArray all { "Reverb", "Delay", "Reverse", "Pitch", "Granular", "Spectral",
+    //
+    // Time is a process by that same rule and was simply missing. It is not Delay: a delay repeats material at a
+    // later moment and leaves the material alone, while these cards stretch, compress, displace or reverse the
+    // material's own time axis. Somebody after half-time or a slowed phrase was being sent to Granular, which is
+    // a tag about HOW those cards work rather than what they are wanted for.
+    static const juce::StringArray all { "Reverb", "Delay", "Reverse", "Time", "Pitch", "Granular", "Spectral",
                                          "Filter", "Distortion", "Dynamics", "Modulation", "Tape", "Lo-fi",
                                          "Generative", "FLIPMATIK" };
     return all;
@@ -141,7 +146,7 @@ const std::vector<Card>& cards()
             { "delay_note_right", "The right side's own note value." },
             { "delay_timing_right", "The right side's own straight, dotted or triplet." },
             { "delay_feedback_right", "The right side's own feedback." } } },
-        { 6, "Reverse, Delay",
+        { 6, "Reverse, Time, Delay",
           "Reverse. It records a slice of what you play and plays that slice backwards, in time with the track, "
           "so notes swell up to where they started instead of decaying away from it.",
           { { "reverse_type", "How the backwards slice is made and smoothed." },
@@ -164,7 +169,7 @@ const std::vector<Card>& cards()
             { "reverb_mod_rate", "How fast the tail moves, so it never sits still." },
             { "reverb_mod_depth", "How far it moves." },
             { "reverb_saturation", "Drives the space itself." } } },
-        { 8, "Granular, Pitch",
+        { 8, "Time, Granular, Pitch",
           "Time stretching, live and in time. A tempo-synced program decides where the sound slows down; inside "
           "that region it crawls through what you played while the pitch holds, then lands back on the beat.",
           { { "stretch_engine", "Which stretcher does the work, each with its own way of holding pitch." },
@@ -376,7 +381,7 @@ const std::vector<Card>& cards()
             { "moodring_mood", "Which way the chord goes: minor, major, suspended and the rest." },
             { "moodring_key", "The key it is working in, or Auto to find it." },
             { "moodring_voices", "How many notes at once it will try to move." } } },
-        { 25, "Delay, Pitch, FLIPMATIK",
+        { 25, "Time, Delay, Pitch, FLIPMATIK",
           "It borrows time from a phrase and then makes the phrase pay it back, landing on the beat. The sound "
           "is pulled out of time and arrives late, and the repayment is planned so it is square again by the bar.",
           { { "timedebt_borrow", "How much time is taken out of the phrase." },
@@ -390,10 +395,13 @@ const std::vector<Card>& cards()
             { "timedebt_seed", "The number its plans are drawn from." },
             { "timedebt_lock", "Keeps the plan it has instead of making a new one for each phrase." },
             { "timedebt_texture", "How much the borrowed time is allowed to change the sound as well as its timing." } } },
-        { 26, "Granular, Generative, FLIPMATIK",
+        { 26, "Time, Granular, Generative, FLIPMATIK",
           "Sounds thrown into a box. They fly, collide, swap behaviours with whatever they hit and rebound as "
           "something new, so one hit becomes a scatter of related hits that are all slightly each other.",
           { { "ricochet_population", "How many sounds are in the box at once." },
+            { "ricochet_spread", "How far a sound's speed carries it from the pitch it went in at. At nothing "
+                                 "they come back the pitch they left; wide open, three octaves either side." },
+            { "ricochet_density", "How often a new sound is thrown in." },
             { "ricochet_speed", "How fast they travel, and so how soon they come back." },
             { "ricochet_collision", "How much two sounds take from each other when they meet." },
             { "ricochet_instability", "How far their paths wander from where they were thrown." },
@@ -403,7 +411,7 @@ const std::vector<Card>& cards()
             { "ricochet_seed", "The number the throws are drawn from." },
             { "ricochet_lock", "Keeps the pattern it has instead of rolling a new one." },
             { "ricochet_freeze", "Stops taking new sounds in: what is in the box keeps going." } } },
-        { 27, "Granular, Generative, FLIPMATIK",
+        { 27, "Time, Granular, Generative, FLIPMATIK",
           "It misremembers what you played. The phrase comes back with some events forgotten, some moved, and "
           "some inheriting another event's pitch or body -- a memory of the part rather than a copy of it. Every "
           "generation is reproducible from its seed.",
@@ -426,7 +434,7 @@ const std::vector<Card>& cards()
             { "falsememory_range", "How far pitches are allowed to move when they do." },
             { "falsememory_interval", "Which intervals it is allowed to move them by." },
             { "falsememory_space", "How much of the phrase's own silence survives. At nothing, no gaps at all." } } },
-        { 28, "Granular, Reverse, FLIPMATIK",
+        { 28, "Time, Granular, Reverse, FLIPMATIK",
           "One sound changing identity as it unfolds. Each event is given a few stages to pass through: the "
           "attack says what it was, the middle changes its length, its pitch and its colour, and the last stage "
           "sheds it -- into fragments, backwards, or a ringing body.",

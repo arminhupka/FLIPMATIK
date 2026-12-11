@@ -180,6 +180,10 @@ enum Parameter
     // Azimuth. Appended after Sway for the same reason Sway was appended after Alloy.
     azimuthActive, azimuthRotation, azimuthWidth, azimuthAsymmetry, azimuthShuffle, azimuthShuffleHz,
     azimuthMix, azimuthTap, azimuthFeed, azimuthDryDot, azimuthWetDot,
+    // Ricochet grew two controls long after its own block was written. They go HERE, at the end, not beside the
+    // rest of Ricochet's: a saved session stores parameter indices, and inserting in the middle would re-point
+    // every index after it onto the wrong knob in every project anybody has already saved.
+    ricochetSpread, ricochetDensity,
     parameterCount
 };
 
@@ -297,7 +301,8 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "sway_active", "sway_pan", "sway_width", "sway_anchor", "sway_mix",
     "sway_tap", "sway_feed", "sway_dry_dot", "sway_wet_dot",
     "azimuth_active", "azimuth_rotation", "azimuth_width", "azimuth_asymmetry", "azimuth_shuffle",
-    "azimuth_shuffle_hz", "azimuth_mix", "azimuth_tap", "azimuth_feed", "azimuth_dry_dot", "azimuth_wet_dot"
+    "azimuth_shuffle_hz", "azimuth_mix", "azimuth_tap", "azimuth_feed", "azimuth_dry_dot", "azimuth_wet_dot",
+    "ricochet_spread", "ricochet_density"
 };
 
 enum Module
@@ -1088,6 +1093,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     toggle(ricochetActive, "Ricochet Active", false);
     number(ricochetPopulation, "Ricochet Population", "%", 0, 100, .1f, 50);
     number(ricochetSpeed, "Ricochet Speed", "%", 0, 100, .1f, 50);
+    number(ricochetSpread, "Ricochet Spread", "%", 0, 100, .1f, 70);
+    number(ricochetDensity, "Ricochet Density", "%", 0, 100, .1f, 50);
     number(ricochetCollision, "Ricochet Collision", "%", 0, 100, .1f, 60);
     number(ricochetInstability, "Ricochet Instability", "%", 0, 100, .1f, 30);
     number(ricochetMix, "Ricochet Mix", "%", 0, 100, .1f, 100);
@@ -3188,6 +3195,8 @@ private:
         rack::RicochetControls c;
         c.population = route(percent(ricochetPopulation, layer), m, rack::ricochetPopulationTarget, 0, 1);
         c.speed = route(percent(ricochetSpeed, layer), m, rack::ricochetSpeedTarget, 0, 1);
+        c.spread = route(percent(ricochetSpread, layer), m, rack::ricochetSpreadTarget, 0, 1);
+        c.density = route(percent(ricochetDensity, layer), m, rack::ricochetDensityTarget, 0, 1);
         c.collision = route(percent(ricochetCollision, layer), m, rack::ricochetCollisionTarget, 0, 1);
         c.instability = route(percent(ricochetInstability, layer), m, rack::ricochetInstabilityTarget, 0, 1);
         c.lifetime = route(percent(ricochetLifetime, layer), m, rack::ricochetLifetimeTarget, 0, 1);
