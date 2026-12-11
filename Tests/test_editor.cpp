@@ -3098,8 +3098,9 @@ int main(int argc, char** argv)
                         argc, argv, 38, 40);
         // Whiplash seats and draws like the stereo cards: a face, a picture, and the same picture larger on
         // the panel. Wound up and reaching most of a bar, so the snapshot shows the rate curve doing something.
-        checkStereoCard("whiplash", { "rate", "reach", "cycle", "mix" }, { "overlap" },
-                        { { "rate", 5.f }, { "reach", 85.f }, { "shape", 1.f }, { "mode", 2.f } },
+        checkStereoCard("whiplash", { "rate", "reach", "cycle", "mix" }, { "overlap", "start", "land" },
+                        { { "rate", 5.f }, { "reach", 85.f }, { "shape", 1.f }, { "mode", 2.f },
+                          { "start", 12.5f }, { "land", 75.f } },
                         argc, argv, 41, 42);
         checkPigmentCard();
         checkLogoFlip(argc, argv);

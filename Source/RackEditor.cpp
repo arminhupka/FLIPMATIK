@@ -4395,10 +4395,16 @@ private:
                 held[i] = knob(i);
                 moved = true;
             }
-        if (moved)
+        if (moved || livePictureMoved())
             repaint();
     }
 
+protected:
+    // A screen with a live feed from the audio thread says so here, and is repainted at the same 30 Hz as the
+    // knobs rather than keeping a timer of its own.
+    virtual bool livePictureMoved() { return false; }
+
+private:
     const std::atomic<float>* on;
     std::vector<const std::atomic<float>*> knobs;
     std::vector<float> held;
@@ -4681,7 +4687,56 @@ public:
     WhiplashScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
         : KnobDrivenScreen(state, prefix, { "rate", "reach", "shape", "mode" })
     {
-        setTitle("The bar Whiplash runs through");
+        setTitle("The bar Whiplash runs through: drag the S and L bars to mark the run out");
+    }
+
+    // The two bars are parameters, so the screen can move them. Until they are attached it takes no clicks, the
+    // way the stretcher's map does with no program on it.
+    void attach(juce::RangedAudioParameter* start, juce::RangedAudioParameter* land)
+    {
+        bars = { start, land };
+        setInterceptsMouseClicks(start != nullptr && land != nullptr, false);
+    }
+
+    void setSource(std::function<WhiplashPreview()> feed) { source = std::move(feed); }
+
+    void mouseMove(const juce::MouseEvent& event) override { setHovered(barAt(event.position)); }
+    void mouseExit(const juce::MouseEvent&) override { setHovered(-1); }
+
+    void mouseDown(const juce::MouseEvent& event) override
+    {
+        dragging = barAt(event.position);
+        if (dragging < 0)
+            return;
+        bars[static_cast<size_t>(dragging)]->beginChangeGesture();
+        moveBar(event);
+    }
+
+    void mouseDrag(const juce::MouseEvent& event) override
+    {
+        if (dragging >= 0)
+            moveBar(event);
+    }
+
+    void mouseUp(const juce::MouseEvent& event) override
+    {
+        if (dragging >= 0)
+            bars[static_cast<size_t>(dragging)]->endChangeGesture();
+        dragging = -1;
+        setHovered(barAt(event.position));
+        repaint();
+    }
+
+    void mouseDoubleClick(const juce::MouseEvent& event) override
+    {
+        const auto bar = barAt(event.position);
+        if (bar < 0)
+            return;
+        auto* parameter = bars[static_cast<size_t>(bar)];
+        parameter->beginChangeGesture();
+        parameter->setValueNotifyingHost(parameter->getDefaultValue());
+        parameter->endChangeGesture();
+        repaint();
     }
 
     void paint(juce::Graphics& g) override
@@ -4775,7 +4830,108 @@ public:
         g.fillEllipse(head - 2.4f, ceiling - 2.4f, 4.8f, 4.8f);
         g.setColour(flare.withAlpha(.85f * alpha));
         g.fillRect(right - 1.4f, ceiling, 1.4f, base - ceiling + 6.f);
+
+        // Where the program has actually got to, and the two bars marking the run out. Without these the screen
+        // was a drawing of the settings and nothing else -- it never showed the card doing anything.
+        const auto lane = juce::Rectangle<float>(room.getX(), base + 2.f, room.getWidth(), 5.f);
+        g.setColour(juce::Colours::black.withAlpha(.45f * alpha));
+        g.fillRoundedRectangle(lane, 2.5f);
+        g.setColour(ember.withAlpha(.5f * alpha));
+        g.fillRoundedRectangle(lane.withWidth(juce::jmax(2.f, lane.getWidth() * live.phase)), 2.5f);
+        if (live.rushing)
+        {
+            // Lit while the head is actually rushing, so the bar reads as the card working and not just a clock.
+            g.setColour(flare.withAlpha(.95f * alpha));
+            g.fillRoundedRectangle(lane.withWidth(juce::jmax(2.f, lane.getWidth() * live.phase)).removeFromRight(3.f), 1.5f);
+        }
+        drawBar(g, room, base, startBar, alpha);
+        drawBar(g, room, base, landBar, alpha);
     }
+
+protected:
+    bool livePictureMoved() override
+    {
+        if (source == nullptr)
+            return false;
+        auto now = source();
+        // A bar being dragged is the editor's to show, not the processor's, or it snaps back under the pointer.
+        if (dragging >= 0)
+            now.start = live.start, now.land = live.land;
+        if (now == live)
+            return false;
+        live = now;
+        return true;
+    }
+
+private:
+    static constexpr int startBar = 0, landBar = 1;
+
+    float position(int bar) const { return bar == startBar ? live.start : live.land; }
+
+    int barAt(juce::Point<float> point) const
+    {
+        if (bars[0] == nullptr || bars[1] == nullptr)
+            return -1;
+        const auto room = getLocalBounds().toFloat().reduced(.5f).reduced(7, 5);
+        if (point.y < room.getY() - 4 || point.y > room.getBottom() + 4)
+            return -1;
+        auto best = -1;
+        auto nearest = 7.f;
+        // LAND first, so where the two meet it is the end of the run that comes away under the pointer.
+        for (const auto bar : { landBar, startBar })
+            if (const auto distance = std::abs(point.x - (room.getX() + room.getWidth() * position(bar)));
+                distance < nearest)
+            {
+                nearest = distance;
+                best = bar;
+            }
+        return best;
+    }
+
+    void setHovered(int bar)
+    {
+        if (std::exchange(hovered, bar) != bar)
+        {
+            setMouseCursor(bar >= 0 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+            repaint();
+        }
+    }
+
+    void moveBar(const juce::MouseEvent& event)
+    {
+        const auto room = getLocalBounds().toFloat().reduced(.5f).reduced(7, 5);
+        auto amount = juce::jlimit(0.f, 1.f, (event.position.x - room.getX()) / juce::jmax(1.f, room.getWidth()));
+        // Sixteenths unless alt is held, the same grid and the same escape as the stretcher's map.
+        if (!event.mods.isAltDown())
+            amount = std::round(amount * 16.f) / 16.f;
+        auto* parameter = bars[static_cast<size_t>(dragging)];
+        parameter->setValueNotifyingHost(parameter->convertTo0to1(amount * 100.f));
+        (dragging == startBar ? live.start : live.land) = amount;
+        repaint();
+    }
+
+    void drawBar(juce::Graphics& g, juce::Rectangle<float> room, float base, int bar, float alpha) const
+    {
+        const juce::Colour amberish(0xffe6a85a), creamish(0xfff6ddb4);
+        const auto colour = (bar == startBar ? amberish : creamish).withAlpha(alpha);
+        const auto lit = bar == hovered || bar == dragging;
+        const auto x = room.getX() + room.getWidth() * position(bar);
+        g.setColour(colour.withMultipliedAlpha(lit ? 1.f : .75f));
+        g.fillRect(x - (lit ? 1.f : .6f), room.getY(), lit ? 2.f : 1.2f, base - room.getY());
+        const auto tab = juce::Rectangle<float>(12.f, 10.f).withCentre({ x, room.getY() + 4.f });
+        g.setColour(juce::Colours::black.withAlpha(.5f * alpha));
+        g.fillRoundedRectangle(tab.translated(0, 1), 2);
+        g.setColour(lit ? colour.brighter(.25f) : colour);
+        g.fillRoundedRectangle(tab, 2);
+        g.setColour(juce::Colour(0xff2a1206).withAlpha(alpha));
+        g.setFont(font(9.f, true));
+        g.drawText(bar == startBar ? "S" : "L", tab, juce::Justification::centred, false);
+    }
+
+    std::array<juce::RangedAudioParameter*, 2> bars { nullptr, nullptr };
+    std::function<WhiplashPreview()> source;
+    WhiplashPreview live;
+    int hovered = -1, dragging = -1;
 };
 
 class CartridgeDrawer final : public juce::Component
@@ -4895,6 +5051,7 @@ public:
         if (prefix.endsWith("whiplash_"))
         {
             whiplashScreen = std::make_unique<WhiplashScreen>(state, prefix);
+            whiplashScreen->attach(state.getParameter(prefix + "start"), state.getParameter(prefix + "land"));
             addAndMakeVisible(*whiplashScreen);
         }
         patchKey = std::make_unique<PatchKey>(state, prefix);
@@ -5058,6 +5215,12 @@ public:
 
     // Supplies the live Stretch program for the screen on a Stretch card.
     std::function<StretchPreview()> stretchSource;
+    // The same for WHIPLASH, whose screen shows where its program has got to.
+    void setWhiplashSource(std::function<WhiplashPreview()> feed)
+    {
+        if (whiplashScreen != nullptr)
+            whiplashScreen->setSource(std::move(feed));
+    }
 
     // Supplies the ringing notes for the screen on a Resonator card.
     void setResonatorSource(std::function<ResonatorPicture()> source)
@@ -6627,6 +6790,7 @@ public:
             // A band across the top rather than the left column the stereo cards take: this picture is a BAR,
             // read left to right, and a tall narrow box is the one shape it cannot be drawn in.
             whiplashBand = std::make_unique<WhiplashScreen>(state, prefix);
+            whiplashBand->attach(state.getParameter(prefix + "start"), state.getParameter(prefix + "land"));
             whiplashBand->setComponentID(prefix + "panel_field");
             addAndMakeVisible(*whiplashBand);
         }
@@ -7198,6 +7362,13 @@ public:
     juce::TextButton close { "Close" };
 
     // The same three callbacks the card's own screen gets, so dropping a photograph on the big view works too.
+    // Where the panel's WHIPLASH screen reads the live program from, so its bar shows the card running.
+    void setWhiplashSource(std::function<WhiplashPreview()> feed)
+    {
+        if (whiplashBand != nullptr)
+            whiplashBand->setSource(std::move(feed));
+    }
+
     void setPigmentSources(std::function<PigmentPicture()> picture, std::function<PigmentDna()> held,
                            std::function<void(const PigmentDna&)> dropped)
     {
@@ -7671,7 +7842,7 @@ private:
     EchoEnvelope envelope;
     std::unique_ptr<ResponseScreen> response;
     std::unique_ptr<KnobDrivenScreen> stereoField;
-    std::unique_ptr<KnobDrivenScreen> whiplashBand;
+    std::unique_ptr<WhiplashScreen> whiplashBand;
     std::vector<ParameterTile*> arranged;
     int customColumns = 0;
     StretchMap map { false };
@@ -13659,6 +13830,7 @@ private:
                     slot->drawer->onScrub = [this](bool engaged, float speed) { model.scrubTape(engaged, speed); };
                     if (juce::String(modules[type].prefix) == "stretch")
                         slot->drawer->stretchSource = [this, instance] { return model.stretchPreview(instance); };
+                        slot->drawer->setWhiplashSource([this, instance] { return model.whiplashPreview(instance); });
                     if (juce::String(modules[type].prefix) == "grain")
                         slot->drawer->setGrainSource([this, instance] { return model.grainPicture(instance); });
                     if (juce::String(modules[type].prefix) == "spectral")
@@ -13928,18 +14100,21 @@ public:
             if (slot->instance == instance)
                 origin = getLocalArea(&rack, slot->getBounds());
         inspect(modules[type].name, prefix, false, prefix.endsWith("delay_") ? instance : -1, origin,
-                prefix.endsWith("stretch_") ? instance : -1, prefix.endsWith("pigment_") ? instance : -1);
+                prefix.endsWith("stretch_") ? instance : -1, prefix.endsWith("pigment_") ? instance : -1,
+                prefix.endsWith("whiplash_") ? instance : -1);
         inspectedInstance = instance;
     }
 
     // `origin` is where the panel unfolds from, in this component's coordinates; the shared panels come out
     // of the options button.
     void inspect(const juce::String& title, const juce::String& prefix, bool global, int delayInstance = -1,
-                 Area origin = {}, int stretchInstance = -1, int pigmentInstance = -1)
+                 Area origin = {}, int stretchInstance = -1, int pigmentInstance = -1, int whiplashInstance = -1)
     {
         inspectedInstance = -1;
         inspector = std::make_unique<CartridgeInspector>(processor, state, title, prefix, global, art,
                                                           delayInstance, stretchInstance, pigmentInstance);
+        if (whiplashInstance >= 0)
+            inspector->setWhiplashSource([this, whiplashInstance] { return model.whiplashPreview(whiplashInstance); });
         if (pigmentInstance >= 0)
             inspector->setPigmentSources([this, pigmentInstance] { return model.pigmentPicture(pigmentInstance); },
                                          [this] { return model.pigmentDna(); },

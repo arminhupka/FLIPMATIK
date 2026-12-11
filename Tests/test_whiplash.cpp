@@ -320,6 +320,91 @@ void theModesDiffer()
                                    + " against " + std::to_string(once));
 }
 
+// WH-10. Land ends the rush where it is told to, and Start moves where the rush begins. These are the two bars
+// on the screen, and the card marks its program out with them the way Taffy marks out its stretch.
+void theBarsMarkTheRun()
+{
+    // How much of the second half of a run the card spends rushing, for a given pair of bars. Loop mode, so the
+    // only thing that stops a rush is the Land deadline.
+    const auto rushesWith = [](float start, float land)
+    {
+        rack::WhiplashControls c;
+        c.rate = 8;
+        c.reach = .8f;
+        c.length = 1;
+        c.mode = rack::Whiplash::loop;
+        c.start = start;
+        c.land = land;
+        rack::Whiplash card;
+        card.prepare(rate, c);
+        Transport transport;
+        const auto x = sweep(4);
+        size_t busy = 0;
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            if (i % 256 == 0)
+            {
+                transport.ppq = static_cast<double>(i) / rate * 2.0;
+                card.beginBlock(c, &transport, 256);
+            }
+            std::array<float, 2> frame { x[i], x[i] };
+            card.process(frame, 2, 1.0f);
+            if (i >= x.size() / 2 && card.isRushing())
+                ++busy;
+        }
+        return static_cast<double>(busy) / static_cast<double>(x.size() / 2);
+    };
+
+    // The whole bar: loop never stops rushing, which is what WH-07 already measures.
+    const auto whole = rushesWith(0.f, 1.f);
+    // Land at a quarter: the rush has to be over by then, so most of the program is live audio.
+    const auto quarter = rushesWith(0.f, .25f);
+    std::cout << "  whiplash: the whole bar rushes for " << whole * 100 << "% of the run, and landing at a "
+                 "quarter for " << quarter * 100 << "%\n";
+    check(whole > .95, "the whole bar did not keep rushing: " + std::to_string(whole));
+    check(quarter < .6, "landing at a quarter did not end the rush early: " + std::to_string(quarter));
+    check(quarter > .02, "landing at a quarter stopped the card rushing at all: " + std::to_string(quarter));
+
+    // Start moves WHERE in the bar the rush happens, not how much of it there is -- in catch up the rush takes
+    // as long as it takes whenever it begins. So the measurement is which half of the program it falls in.
+    const auto rushesLateIn = [](float start)
+    {
+        rack::WhiplashControls c;
+        c.rate = 4;
+        c.reach = .5f;
+        c.length = 2;
+        c.mode = rack::Whiplash::catchUp;
+        c.start = start;
+        c.land = 1.f;
+        rack::Whiplash card;
+        card.prepare(rate, c);
+        Transport transport;
+        const auto x = sweep(4);
+        size_t early = 0, late = 0;
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            if (i % 256 == 0)
+            {
+                transport.ppq = static_cast<double>(i) / rate * 2.0;
+                card.beginBlock(c, &transport, 256);
+            }
+            std::array<float, 2> frame { x[i], x[i] };
+            card.process(frame, 2, 1.0f);
+            if (i >= x.size() / 2 && card.isRushing())
+                (card.displayPhase() < .5f ? early : late) += 1;
+        }
+        const auto total = early + late;
+        return total == 0 ? 0.0 : static_cast<double>(late) / static_cast<double>(total);
+    };
+    const auto fromTheTop = rushesLateIn(0.f);
+    const auto fromHalfway = rushesLateIn(.5f);
+    std::cout << "  whiplash: starting at the top, " << fromTheTop * 100 << "% of the rushing falls in the second "
+                 "half of the bar; starting halfway, " << fromHalfway * 100 << "%\n";
+    check(fromTheTop < .4, "starting at the top rushed mostly in the second half: " + std::to_string(fromTheTop));
+    check(fromHalfway > .6, "starting halfway did not move the rush into the second half: "
+                                + std::to_string(fromHalfway));
+}
+
 // WH-08. Silence in, silence out -- no self-oscillation, no grain noise, nothing invented out of an empty
 // buffer. This is also what catches a card reading the zeroes behind a freshly started transport.
 void silenceStaysSilent()
@@ -371,6 +456,7 @@ int main()
     aFasterRateCatchesUpSooner();
     tapeRaisesThePitchAndGrainsDoNot();
     theModesDiffer();
+    theBarsMarkTheRun();
     silenceStaysSilent();
     itSurvivesEverything();
     if (failures == 0)

@@ -73,12 +73,26 @@ struct StretchPreview
     bool operator==(const StretchPreview&) const = default;
 };
 
+// WHIPLASH's program as its screen draws it, plus where the audio thread currently is in it. The card already
+// published all of this; until now nothing read it.
+struct WhiplashPreview
+{
+    float phase = 0;            // where the program has got to, 0 to 1
+    float start = 0, land = 1;  // the two bars, as positions in that program
+    float reach = 0;            // how far back the head is thrown, as a share of the program
+    float leadSeconds = 0;      // how far behind live the head still is
+    float rate = 1;
+    bool active = false, rushing = false;
+    bool operator==(const WhiplashPreview&) const = default;
+};
+
 class EditorModel
 {
 public:
     virtual ~EditorModel() = default;
     virtual DelayPreview delayPreview(int instance) const = 0;
     virtual StretchPreview stretchPreview(int instance) const = 0;
+    virtual WhiplashPreview whiplashPreview(int instance) const = 0;
     // Where the grains of a Grain card are now, for its screen.
     virtual GrainPicture grainPicture(int instance) const = 0;
 

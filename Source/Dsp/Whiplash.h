@@ -30,6 +30,11 @@ struct WhiplashControls
 {
     float rate = 2;        // 1 to 8; how much faster than real time the replay runs
     float reach = .6f;     // 0 to 1; how far back into the program it jumps before rushing
+    // Where in the program the rush begins and where it has to be over, as Taffy marks out its stretch. Land at
+    // 1 means "however long it takes to catch live", which is what the card did before these existed, so a
+    // session saved without them opens unchanged.
+    float start = 0;
+    float land = 1;
     float cycle = 998;     // grain length, in samples at 44.1k, like Taffy's
     float overlap = .25f;
     float mix = 1;
@@ -137,6 +142,9 @@ public:
     {
         targets.rate = std::clamp(controls.rate, lowestRate, highestRate);
         targets.reach = std::clamp(controls.reach, 0.0f, 1.0f);
+        targets.start = std::clamp(controls.start, 0.0f, 1.0f);
+        // Never before the start, or the deadline would already have passed when the rush begins.
+        targets.land = std::clamp(controls.land, targets.start, 1.0f);
         targets.cycle = std::clamp(controls.cycle, 20.0f, maximumCycle);
         targets.overlap = std::clamp(controls.overlap, 0.0f, .5f);
         mix.setTargetValue(std::clamp(controls.mix, 0.0f, 1.0f));
@@ -191,12 +199,23 @@ public:
         const auto rate = rateAt(targets, was);
         lastRate = rate;
 
+        // Whether a mark in the program was passed over this sample, counting the wrap. Both bars are positions
+        // in the cycle, so both are read the same way.
+        const auto crossed = [was, at = phase, wrapped](double mark)
+        {
+            return wrapped ? (mark >= was || mark < at) : (mark >= was && mark < at);
+        };
+
         if (requestLanding && rushing)
             land();
         requestLanding = false;
+        // Land is a deadline, not a destination: the head stops where it has got to. At 1 it never fires, since
+        // no phase reaches it, and the rush runs until it catches live of its own accord.
+        if (rushing && targets.land < 1 && crossed(targets.land))
+            land();
         // Every program starts with a jump into the recent past. There is no future to read, so the lead the
         // head needs has to be bought before the rush, never during it.
-        if (wrapped || (!rushing && landing == 0 && firstProgram))
+        if (crossed(targets.start) || (!rushing && landing == 0 && firstProgram))
         {
             firstProgram = false;
             reachLeft = targets.reach;

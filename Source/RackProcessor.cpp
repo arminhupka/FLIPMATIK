@@ -188,6 +188,9 @@ enum Parameter
     // WHIPLASH, the speed-up card. Appended after Ricochet's two for the same reason they were appended here.
     whiplashActive, whiplashRate, whiplashReach, whiplashLength, whiplashShape, whiplashEngine, whiplashMode,
     whiplashCycle, whiplashOverlap, whiplashMix, whiplashTap, whiplashFeed, whiplashDryDot, whiplashWetDot,
+    // Appended after the rest, so no parameter already here moves: where in the program the rush starts and
+    // where it has to be over. See the note on the enum about this list being append-only.
+    whiplashStart, whiplashLand,
     parameterCount
 };
 
@@ -309,7 +312,8 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "ricochet_spread", "ricochet_density",
     "whiplash_active", "whiplash_rate", "whiplash_reach", "whiplash_length", "whiplash_shape", "whiplash_engine",
     "whiplash_mode", "whiplash_cycle", "whiplash_overlap", "whiplash_mix", "whiplash_tap", "whiplash_feed",
-    "whiplash_dry_dot", "whiplash_wet_dot"
+    "whiplash_dry_dot", "whiplash_wet_dot",
+    "whiplash_start", "whiplash_land"
 };
 
 enum Module
@@ -762,6 +766,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(stretchRatio, "Taffy Ratio", "x", 1, 20, .01f, 2, 4);
     number(stretchStart, "Taffy Start", "%", 0, 100, .1f, 0);
     number(stretchLand, "Taffy Land", "%", 0, 100, .1f, 75);
+    // WHIPLASH marks its program out the same way. Land defaults to the whole bar, which means the rush runs
+    // until it catches live by itself -- what the card did before these two existed.
+    number(whiplashStart, "Whiplash Start", "%", 0, 100, .1f, 0);
+    number(whiplashLand, "Whiplash Land", "%", 0, 100, .1f, 100);
     number(stretchCycle, "Taffy Cycle", "smp", 20, 4000, 1, 998, 700);
     number(stretchOverlap, "Taffy Overlap", "%", 0, 50, .1f, 25);
     number(stretchMix, "Taffy Mix", "%", 0, 100, .1f, 100);
@@ -2530,6 +2538,15 @@ private:
                  effect.displayRatio(), controls.shape, value(stretchActive, layer) > .5f, effect.displayStretching() };
     }
 
+    rack::WhiplashPreview whiplashPreview(int instance) const override
+    {
+        const auto layer = instance / moduleCount;
+        const auto controls = whiplashControls({}, layer);
+        const auto& effect = banks[layer].whiplashEffect;
+        return { effect.displayPhase(), controls.start, controls.land, controls.reach, effect.displayLeadSeconds(),
+                 effect.displayRate(), value(whiplashActive, layer) > .5f, effect.displayRushing() };
+    }
+
     std::array<float, 2> takeOutputPeaks() override
     {
         return { outputPeaks[0].exchange(0.0f, std::memory_order_relaxed),
@@ -3495,6 +3512,8 @@ private:
         c.shape = juce::jlimit(0, 4, option(whiplashShape, layer));
         c.engine = juce::jlimit(0, 2, option(whiplashEngine, layer));
         c.mode = juce::jlimit(0, 2, option(whiplashMode, layer));
+        c.start = percent(whiplashStart, layer);
+        c.land = percent(whiplashLand, layer);
         return c;
     }
 
