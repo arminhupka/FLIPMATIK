@@ -3,6 +3,7 @@
 #include "../CartridgeCopies.h"
 #include "../EffectNames.h"
 #include "Effects.h"
+#include "MorphPath.h"
 #include "ShapeCurve.h"
 
 #include <cstdint>
@@ -315,6 +316,16 @@ struct ShapeSettings
     std::array<Route, 4> routes;
 };
 
+// The XY pad's travelling path (see MorphPath.h): a Lissajous figure orbiting wherever the handle was left,
+// at its own rate or locked to the transport like an LFO.
+struct MorphSettings
+{
+    bool active = false, sync = false;
+    morph::Path path;
+    float rate = .5f;
+    int division = 5;
+};
+
 struct ModulationSettings
 {
     std::array<LfoSettings, 2> lfos;
@@ -323,6 +334,9 @@ struct ModulationSettings
     // The XY pad: two more macros, moved together by dragging on the pad.
     std::array<Route, 4> xRoutes, yRoutes;
     float x = 0, y = 0;
+    // The travelling path the pad's handle takes when it is running. The pad's own position stays the centre it
+    // orbits, so a path at rest changes nothing about how X and Y behaved before this was added.
+    MorphSettings morph;
     EnvSettings env;
     SeqSettings seq;
     // Two independent SHAPE sources; the first keeps the original `shape_` parameter ids.
@@ -366,6 +380,11 @@ public:
         padY = state.getRawParameterValue("xy_y_amount");
         bindRoutes(state, "xy_x_", xRoutes, true);
         bindRoutes(state, "xy_y_", yRoutes, true);
+        pathParameters = { state.getRawParameterValue("xy_path"),
+                           state.getRawParameterValue("xy_size"), state.getRawParameterValue("xy_rotation"),
+                           state.getRawParameterValue("xy_x_freq"), state.getRawParameterValue("xy_y_freq"),
+                           state.getRawParameterValue("xy_phase"), state.getRawParameterValue("xy_rate"),
+                           state.getRawParameterValue("xy_sync"), state.getRawParameterValue("xy_division") };
         env = { state.getRawParameterValue("env_source"), state.getRawParameterValue("env_attack"),
                 state.getRawParameterValue("env_release"), state.getRawParameterValue("env_gain") };
         bindRoutes(state, "env_", envRoutes, false);
@@ -392,9 +411,11 @@ public:
 
     static void add(juce::AudioProcessorValueTreeState::ParameterLayout& layout)
     {
-        const auto toggle = [&layout](const juce::String& id, const juce::String& name)
+        // Starts on, because every source that existed when this was written does. A later one that must start
+        // off says so rather than arriving switched on in sessions that predate it.
+        const auto toggle = [&layout](const juce::String& id, const juce::String& name, bool startsOn = true)
         {
-            layout.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { id, 1 }, name, true));
+            layout.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { id, 1 }, name, startsOn));
         };
         const auto choice = [&layout](const juce::String& id, const juce::String& name,
                                       juce::StringArray choices, int defaultIndex)
@@ -495,6 +516,22 @@ public:
         }
         // Added after the rest so no earlier parameter moves: how the sequencer counts its steps.
         choice("seq_unit", "SEQ Unit", { "%", "Semitones", "Octaves" }, 0);
+
+        // Added after that, for the same reason: the XY pad's travelling path. Off by default, and at rest it
+        // leaves the pad doing exactly what it did before the path existed, so a session saved without these
+        // opens unchanged.
+        toggle("xy_path", "XY Path", false);
+        number("xy_size", "XY Size", { 0, 100, .1f }, 45);
+        number("xy_rotation", "XY Rotation", { -180, 180, .1f }, 0, "\xc2\xb0");
+        number("xy_x_freq", "XY X Freq", { 1, 8, 1 }, 1);
+        number("xy_y_freq", "XY Y Freq", { 1, 8, 1 }, 1);
+        number("xy_phase", "XY Phase", { 0, 100, .1f }, 25);
+        juce::NormalisableRange<float> pathRate { .01f, 20, .001f };
+        pathRate.setSkewForCentre(1.0f);
+        number("xy_rate", "XY Rate", pathRate, .25f, "Hz");
+        toggle("xy_sync", "XY Sync", true);
+        choice("xy_division", "XY Division", { "1/64", "1/32", "1/16", "1/8", "1/4", "1/2",
+                "1 Bar", "2 Bars", "4 Bars", "8 Bars" }, 6);
     }
 
     // Where the processor publishes each SHAPE curve the user drew.
@@ -515,6 +552,20 @@ public:
         output.y = raw(padY) * .02f - 1;
         output.xRoutes = readRoutes(xRoutes);
         output.yRoutes = readRoutes(yRoutes);
+        output.morph.active = raw(pathParameters.active) > .5f;
+        output.morph.sync = raw(pathParameters.sync) > .5f;
+        output.morph.rate = raw(pathParameters.rate);
+        output.morph.division = bounded(pathParameters.division, 9);
+        // There is no parameter for the chosen figure. Pressing one in the picker writes the two frequencies and
+        // the phase, exactly as pressing a ready-made shape writes a curve, and the picker reads back which
+        // figure the knobs are sitting on. That keeps one source of truth and leaves the knobs free of a mode.
+        {
+            output.morph.path.xFreq = juce::jlimit(1, 8, static_cast<int>(std::lround(raw(pathParameters.xFreq))));
+            output.morph.path.yFreq = juce::jlimit(1, 8, static_cast<int>(std::lround(raw(pathParameters.yFreq))));
+            output.morph.path.phase = raw(pathParameters.phase) * .01f;
+            output.morph.path.size = raw(pathParameters.size) * .01f;
+            output.morph.path.rotation = raw(pathParameters.rotation);
+        }
         output.env = { raw(env.attack), raw(env.release), raw(env.gain), raw(env.source) > .5f, readRoutes(envRoutes) };
         output.seq.division = bounded(seq.division, 5);
         output.seq.length = juce::jlimit(1, 16, static_cast<int>(std::lround(raw(seq.length))));
@@ -752,6 +803,14 @@ private:
     const Value* macro = nullptr;
     const Value* padX = nullptr;
     const Value* padY = nullptr;
+    struct PathValues
+    {
+        const Value* active = nullptr; const Value* size = nullptr;
+        const Value* rotation = nullptr; const Value* xFreq = nullptr; const Value* yFreq = nullptr;
+        const Value* phase = nullptr; const Value* rate = nullptr; const Value* sync = nullptr;
+        const Value* division = nullptr;
+    };
+    PathValues pathParameters;
     EnvValues env {};
     SeqValues seq {};
     MotionValues globalMotion {};
@@ -766,6 +825,7 @@ public:
         sampleRate = rate;
         tempo = 120;
         clocks = {};
+        pathClock = {};
         sequencer = {};
         shapers = {};
         for (auto& shaper : shapers)
@@ -813,6 +873,22 @@ public:
             clockRoutes = clockRoutes || clock.routed;
         }
         {
+            // The pad's path counts turns the way an LFO counts cycles, synced or free, so a figure locked to
+            // 1 Bar closes exactly on the bar.
+            const auto& morphing = config.morph;
+            constexpr std::array barMultipliers { 1.0, 2.0, 4.0, 8.0 };
+            const auto beats = morphing.division < 6 ? beatsForDivision(morphing.division, 0)
+                                                     : beatsPerBar * barMultipliers[static_cast<size_t>(morphing.division - 6)];
+            pathClock.step = morphing.sync ? tempo / (60.0 * beats * sampleRate) : morphing.rate / sampleRate;
+            if (morphing.sync && ppq)
+                pathClock.cycles = *ppq / beats;
+            // The path only has to run when it is on and the pad feeds something; its reach being zero leaves it
+            // sitting on the centre, which is what the pad alone already does.
+            pathClock.routed = morphing.active && morphing.path.size > 0
+                            && (hasValidRoute(config.xRoutes) || hasValidRoute(config.yRoutes));
+            clockRoutes = clockRoutes || pathClock.routed;
+        }
+        {
             constexpr std::array stepBeats { .125, .25, .5, 1.0, 2.0 };
             const auto beats = config.seq.division < 5 ? stepBeats[static_cast<size_t>(config.seq.division)] : beatsPerBar;
             sequencer.step = tempo / (60.0 * beats * sampleRate);
@@ -847,6 +923,9 @@ public:
         envelopeGain = juce::Decibels::decibelsToGain(config.env.gain);
         routed = clockRoutes || (restless(config.macro, config.macroRoutes) && hasValidRoute(config.macroRoutes))
               || sequencer.routed || shapers[0].routed || shapers[1].routed
+              // A running path moves both axes even with the handle parked dead centre, where `restless` reads
+              // the pad as still. Without this the engine sleeps and the path never turns.
+              || (pathClock.routed && (hasValidRoute(config.xRoutes) || hasValidRoute(config.yRoutes)))
               || (restless(config.x, config.xRoutes) && hasValidRoute(config.xRoutes))
               || (restless(config.y, config.yRoutes) && hasValidRoute(config.yRoutes))
               || hasValidRoute(config.env.routes);
@@ -897,8 +976,13 @@ public:
             published[i].store(controls.lfos[i].active ? waveform(controls.lfos[i].shape, clocks[i].cycles, i) : 0.0f,
                                std::memory_order_relaxed);
         published[2].store(controls.macro, std::memory_order_relaxed);
-        published[5].store(controls.x, std::memory_order_relaxed);
-        published[6].store(controls.y, std::memory_order_relaxed);
+        {
+            // The pad draws its handle from these, so they carry where the path has actually reached rather than
+            // where the handle was dragged to.
+            const auto travelled = pathAt(pathClock.cycles);
+            published[5].store(juce::jlimit(-1.f, 1.f, controls.x + travelled.x), std::memory_order_relaxed);
+            published[6].store(juce::jlimit(-1.f, 1.f, controls.y + travelled.y), std::memory_order_relaxed);
+        }
         published[3].store(envelope, std::memory_order_relaxed);
         const auto [step, value] = sequence(sequencer.cycles);
         published[4].store(value, std::memory_order_relaxed);
@@ -911,6 +995,7 @@ public:
         }
         for (auto& clock : clocks)
             clock.cycles += clock.step * samples;
+        pathClock.cycles += pathClock.step * samples;
         sequencer.cycles += sequencer.step * samples;
     }
 
@@ -934,6 +1019,8 @@ public:
             if (clocks[i].routed && std::any_of(controls.lfos[i].routes.begin(), controls.lfos[i].routes.end(), matches))
                 return true;
         return (restless(controls.macro, controls.macroRoutes) && std::any_of(controls.macroRoutes.begin(), controls.macroRoutes.end(), matches))
+            || (pathClock.routed && (std::any_of(controls.xRoutes.begin(), controls.xRoutes.end(), matches)
+                                  || std::any_of(controls.yRoutes.begin(), controls.yRoutes.end(), matches)))
             || (restless(controls.x, controls.xRoutes) && std::any_of(controls.xRoutes.begin(), controls.xRoutes.end(), matches))
             || (restless(controls.y, controls.yRoutes) && std::any_of(controls.yRoutes.begin(), controls.yRoutes.end(), matches))
             || std::any_of(controls.env.routes.begin(), controls.env.routes.end(), matches)
@@ -986,6 +1073,12 @@ private:
         }
     }
 
+    // Where the path has reached, or the centre when it is not running.
+    morph::Point pathAt(double turns) const
+    {
+        return pathClock.routed ? morph::at(controls.morph.path, turns) : morph::Point {};
+    }
+
     ModLayers evaluate(int offset) const
     {
         ModLayers result {};
@@ -999,8 +1092,11 @@ private:
             if (clocks[i].routed)
                 add(controls.lfos[i].routes, waveform(controls.lfos[i].shape, clocks[i].cycles + clocks[i].step * offset, i));
         add(controls.macroRoutes, controls.macro);
-        add(controls.xRoutes, controls.x);
-        add(controls.yRoutes, controls.y);
+        // The handle is the centre and the path orbits it, so the two add. Clamped because a handle parked in a
+        // corner with a wide path would otherwise drive past what dragging alone can reach.
+        const auto travelled = pathAt(pathClock.cycles + pathClock.step * offset);
+        add(controls.xRoutes, juce::jlimit(-1.f, 1.f, controls.x + travelled.x));
+        add(controls.yRoutes, juce::jlimit(-1.f, 1.f, controls.y + travelled.y));
         add(controls.env.routes, envelope, true);
         if (sequencer.routed)
             add(controls.seq.routes, sequence(sequencer.cycles + sequencer.step * offset).second);
@@ -1045,6 +1141,8 @@ private:
     std::array<Clock, 2> clocks;
     Clock sequencer;
     std::array<Clock, 2> shapers;
+    // The XY pad's travelling path. One clock, because both axes are read off the same turn.
+    Clock pathClock;
     std::array<bool, 2> shaperArmed { true, true };
     std::array<std::atomic<float>, 2> publishedShapePhase {};
     float envelope = 0, attackCoefficient = 0, releaseCoefficient = 0, envelopeGain = 1;

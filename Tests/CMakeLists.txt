@@ -16,13 +16,14 @@ add_executable(FLIPMATIKSwayTest test_sway.cpp)
 add_executable(FLIPMATIKAzimuthTest test_azimuth.cpp)
 add_executable(FLIPMATIKWhiplashTest test_whiplash.cpp)
 add_executable(FLIPMATIKStereoChainTest test_stereo_chain.cpp)
+add_executable(FLIPMATIKMorphPathTest test_morphpath.cpp)
 
 foreach(test_target IN ITEMS FLIPMATIKTransportTest FLIPMATIKEditorTest FLIPMATIKSpectralTest
                              FLIPMATIKVoicesTest FLIPMATIKPigmentTest
                              FLIPMATIKParadoxTest FLIPMATIKMoodringTest FLIPMATIKTimeDebtTest FLIPMATIKRicochetTest
                              FLIPMATIKFalseMemoryTest FLIPMATIKMoltingTest FLIPMATIKFeralTest
                              FLIPMATIKAlloyTest FLIPMATIKChainTest FLIPMATIKSwayTest FLIPMATIKAzimuthTest FLIPMATIKStereoChainTest
-                             FLIPMATIKWhiplashTest)
+                             FLIPMATIKWhiplashTest FLIPMATIKMorphPathTest)
     target_compile_features(${test_target} PRIVATE cxx_std_20)
     target_include_directories(${test_target} PRIVATE
         "${PROJECT_SOURCE_DIR}/Source"
@@ -45,6 +46,7 @@ add_test(NAME FLIPMATIK.Feral COMMAND FLIPMATIKFeralTest)
 add_test(NAME FLIPMATIK.Alloy COMMAND FLIPMATIKAlloyTest)
 add_test(NAME FLIPMATIK.Chain COMMAND FLIPMATIKChainTest)
 add_test(NAME FLIPMATIK.Sway COMMAND FLIPMATIKSwayTest)
+add_test(NAME FLIPMATIK.MorphPath COMMAND FLIPMATIKMorphPathTest)
 add_test(NAME FLIPMATIK.Azimuth COMMAND FLIPMATIKAzimuthTest)
 add_test(NAME FLIPMATIK.Whiplash COMMAND FLIPMATIKWhiplashTest)
 add_test(NAME FLIPMATIK.StereoChain COMMAND FLIPMATIKStereoChainTest)
