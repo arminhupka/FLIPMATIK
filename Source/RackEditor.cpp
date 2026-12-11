@@ -1735,7 +1735,9 @@ constexpr std::array<FeatureKnobs, editorModuleCount> featured {{
     {{ "obedience", "tension", "fracture", "mix" }},
     {{ "reaction", "connections", "purity", "mix" }},
     {{ "pan", "width", "anchor", "mix" }},
-    {{ "rotation", "width", "asymmetry", "shuffle" }}
+    {{ "rotation", "width", "asymmetry", "shuffle" }},
+    // Whiplash: how fast it runs, how far back it starts, how long the program is, and how much of it you hear.
+    {{ "rate", "reach", "cycle", "mix" }}
 }};
 static_assert(featured.back().knobs[0] != nullptr, "every card needs its four face knobs named");
 
@@ -4338,16 +4340,16 @@ private:
     bool hovered = false;
 };
 
-// The two stereo cards' faces.
+// Card faces that are drawn from their own knobs.
 //
-// Neither needs a word from the audio thread: everything they draw is a function of their own knobs, so they
+// None of these needs a word from the audio thread: everything they draw is a function of their own knobs, so they
 // read the parameters straight and repaint only when one of them moves. That makes them exact rather than
 // smoothed, costs the audio thread nothing, and means a card shows what it is set to even in silence -- which
 // is what you want while you are still deciding what to set it to.
-class StereoFieldScreen : public juce::Component, private juce::Timer
+class KnobDrivenScreen : public juce::Component, private juce::Timer
 {
 public:
-    StereoFieldScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix,
+    KnobDrivenScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix,
                       std::initializer_list<const char*> watched)
         : on(state.getRawParameterValue(prefix + "active"))
     {
@@ -4406,11 +4408,11 @@ private:
 // The cone is the card. Its bearing is Rotation, its opening is Width, one of its two sides is shortened by
 // Asymmetry, and the dimmer cone behind it is how much wider Shuffle is making the low end. Reading it tells
 // you the thing the numbers do not: that Rotation TURNS the cone while Asymmetry only slides what is inside it.
-class AzimuthScreen final : public StereoFieldScreen
+class AzimuthScreen final : public KnobDrivenScreen
 {
 public:
     AzimuthScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
-        : StereoFieldScreen(state, prefix, { "rotation", "width", "asymmetry", "shuffle" })
+        : KnobDrivenScreen(state, prefix, { "rotation", "width", "asymmetry", "shuffle" })
     {
         setTitle("Stereo field of the Azimuth card");
     }
@@ -4567,11 +4569,11 @@ public:
 // The shape is the sound. How far it reaches either side of its centre line is Width, where that line sits is
 // Pan, and the taper at the bottom is Anchor holding the low end in the middle while the rest spreads. That
 // taper is the whole reason the card has an Anchor at all, and a number on a knob never shows it.
-class SwayScreen final : public StereoFieldScreen
+class SwayScreen final : public KnobDrivenScreen
 {
 public:
     SwayScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
-        : StereoFieldScreen(state, prefix, { "pan", "width", "anchor" })
+        : KnobDrivenScreen(state, prefix, { "pan", "width", "anchor" })
     {
         setTitle("Stereo image of the Sway card");
     }
@@ -4662,6 +4664,115 @@ public:
             const auto major = mark == 0.f || std::abs(mark) == 1.f;
             g.fillRect(x - .6f, room.getBottom() - (major ? 5.f : 3.f), 1.2f, major ? 5.f : 3.f);
         }
+    }
+};
+
+// WHIPLASH: the bar, the head thrown back into it, and the run it has to make to catch the downbeat.
+//
+// Read left to right. The bar is the program, the right-hand edge is live audio, the head sits back by Reach,
+// and the shape rising between them is the rate it will be travelling at as it crosses -- so Shape is a curve
+// you can see rather than a word in a list. Mode draws what happens at the end: Catch stops, Loop starts the
+// same run again, Chase starts a shorter one each time.
+class WhiplashScreen final : public KnobDrivenScreen
+{
+public:
+    WhiplashScreen(juce::AudioProcessorValueTreeState& state, const juce::String& prefix)
+        : KnobDrivenScreen(state, prefix, { "rate", "reach", "shape", "mode" })
+    {
+        setTitle("The bar Whiplash runs through");
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const juce::Colour ember(0xffb5591f), flare(0xffffc87a);
+        const auto room = bezel(g, ember);
+        const auto alpha = powered() ? 1.f : .35f;
+
+        const auto speed = juce::jlimit(1.f, 8.f, knob(0));
+        const auto reach = juce::jlimit(0.f, 1.f, knob(1) * .01f);
+        const auto shape = juce::jlimit(0, 4, static_cast<int>(knob(2) + .5f));
+        const auto mode = juce::jlimit(0, 2, static_cast<int>(knob(3) + .5f));
+
+        const auto base = room.getBottom() - 9.f;
+        const auto ceiling = room.getY() + 3.f;
+        // The bar, and the beats in it. The downbeat on the right is what every run is aimed at.
+        g.setColour(ember.withAlpha(.45f * alpha));
+        g.drawLine(room.getX(), base, room.getRight(), base, 1.f);
+        for (int beat = 0; beat <= 4; ++beat)
+        {
+            const auto x = room.getX() + room.getWidth() * static_cast<float>(beat) * .25f;
+            const auto major = beat == 0 || beat == 4;
+            g.setColour(ember.withAlpha((major ? .8f : .4f) * alpha));
+            g.fillRect(x - .6f, base, 1.2f, major ? 6.f : 3.5f);
+        }
+
+        // The rate the program asks for across the cycle, by the card's own law.
+        const auto rateAt = [&](float x)
+        {
+            auto exponent = 1.f;
+            switch (shape)
+            {
+                case 1: exponent = x; break;
+                case 2: exponent = 1 - x; break;
+                case 3: exponent = std::sin(juce::MathConstants<float>::pi * x); break;
+                case 4: exponent = (std::floor(x * 4) + 1) * .25f; break;
+                default: break;
+            }
+            return std::pow(speed, exponent);
+        };
+        const auto heightFor = [&](float r)
+        {
+            // One through eight, drawn on a log scale, because that is how the ear takes a speed.
+            return base - (base - ceiling) * juce::jlimit(0.f, 1.f, std::log2(r) / 3.f);
+        };
+
+        // One run: the ground it covers and the rate it covers it at. Chase's later runs are drawn behind.
+        const auto drawRun = [&](float from, float to, float opacity)
+        {
+            if (to - from < 2.f)
+                return;
+            juce::Path run;
+            run.startNewSubPath(from, base);
+            constexpr int steps = 32;
+            for (int i = 0; i <= steps; ++i)
+            {
+                const auto t = static_cast<float>(i) / steps;
+                run.lineTo(from + (to - from) * t, heightFor(rateAt(t)));
+            }
+            run.lineTo(to, base);
+            run.closeSubPath();
+            juce::ColourGradient heat(flare.withAlpha(.55f * opacity * alpha), from, ceiling,
+                                      ember.withAlpha(.22f * opacity * alpha), from, base, false);
+            g.setGradientFill(heat);
+            g.fillPath(run);
+            g.setColour(flare.withAlpha(.7f * opacity * alpha));
+            g.strokePath(run, juce::PathStrokeType(1.f));
+        };
+
+        const auto right = room.getRight();
+        const auto span = room.getWidth() * reach;
+        if (mode == 2)
+        {
+            // Chase: half the ground each pass, which is the picture of a card accelerating into what is next.
+            auto ground = span;
+            for (int pass = 0; pass < 4 && ground > 2.f; ++pass, ground *= .5f)
+                drawRun(right - ground, right, 1.f - .18f * static_cast<float>(pass));
+        }
+        else
+        {
+            drawRun(right - span, right, 1.f);
+            // Loop never stops: the run behind it is the one it just finished.
+            if (mode == 1 && span > 2.f)
+                drawRun(juce::jmax(room.getX(), right - span * 2.f), right - span, .4f);
+        }
+
+        // The head, where it was dropped, and the live edge it is running at.
+        const auto head = juce::jmax(room.getX(), right - span);
+        g.setColour(juce::Colours::white.withAlpha(.9f * alpha));
+        g.fillRect(head - .8f, ceiling, 1.6f, base - ceiling);
+        g.fillEllipse(head - 2.4f, ceiling - 2.4f, 4.8f, 4.8f);
+        g.setColour(flare.withAlpha(.85f * alpha));
+        g.fillRect(right - 1.4f, ceiling, 1.4f, base - ceiling + 6.f);
     }
 };
 
@@ -4778,6 +4889,11 @@ public:
         {
             azimuthScreen = std::make_unique<AzimuthScreen>(state, prefix);
             addAndMakeVisible(*azimuthScreen);
+        }
+        if (prefix.endsWith("whiplash_"))
+        {
+            whiplashScreen = std::make_unique<WhiplashScreen>(state, prefix);
+            addAndMakeVisible(*whiplashScreen);
         }
         patchKey = std::make_unique<PatchKey>(state, prefix);
         // The card's two levels, on the dock bar beside the patch key. Built unconditionally: every card has them.
@@ -5149,6 +5265,8 @@ public:
             swayScreen->setBounds(retro::cardScreen(type));
         if (azimuthScreen)
             azimuthScreen->setBounds(retro::cardScreen(type));
+        if (whiplashScreen)
+            whiplashScreen->setBounds(retro::cardScreen(type));
         if (!tapeValues.empty())
             reels.setBounds(retro::tapeWindowBounds(getLocalBounds()).getSmallestIntegerContainer());
     }
@@ -5299,6 +5417,7 @@ private:
     std::unique_ptr<AlloyScreen> alloyScreen;
     std::unique_ptr<SwayScreen> swayScreen;
     std::unique_ptr<AzimuthScreen> azimuthScreen;
+    std::unique_ptr<WhiplashScreen> whiplashScreen;
     std::unique_ptr<ImpulseScreen> impulseScreen;
     std::unique_ptr<ResonatorScreen> resonatorScreen;
     std::unique_ptr<VocoderScreen> vocoderScreen;
@@ -6501,6 +6620,14 @@ public:
         // Sway and Azimuth are pictures of where the sound is, and where the sound is cannot be read off four
         // numbers. The drawer's copy is 224 px wide; this one is the width of the panel, which is where you can
         // actually see what a degree of rotation or a hertz of anchor did.
+        if (!global && type == 33)
+        {
+            // A band across the top rather than the left column the stereo cards take: this picture is a BAR,
+            // read left to right, and a tall narrow box is the one shape it cannot be drawn in.
+            whiplashBand = std::make_unique<WhiplashScreen>(state, prefix);
+            whiplashBand->setComponentID(prefix + "panel_field");
+            addAndMakeVisible(*whiplashBand);
+        }
         if (!global && (type == 31 || type == 32))
         {
             if (type == 31)
@@ -6981,6 +7108,8 @@ public:
             map.setBounds(area.removeFromTop(84).reduced(4, 3));
         if (response != nullptr)
             response->setBounds(area.removeFromTop(responseHeight(dense)).reduced(4, 3));
+        if (whiplashBand != nullptr)
+            whiplashBand->setBounds(area.removeFromTop(dense ? 92 : 112).reduced(4, 3));
         // The picture used to be a band across the whole width of the plate, 186 px of it, which left the
         // controls below the fold: the panel opened on a photograph and a scrollbar, and the knobs you came for
         // were the part you had to go looking for. It now stands in a column down the left, a little under a
@@ -7539,7 +7668,8 @@ private:
     Area plate, captionArea, lampArea, source;
     EchoEnvelope envelope;
     std::unique_ptr<ResponseScreen> response;
-    std::unique_ptr<StereoFieldScreen> stereoField;
+    std::unique_ptr<KnobDrivenScreen> stereoField;
+    std::unique_ptr<KnobDrivenScreen> whiplashBand;
     std::vector<ParameterTile*> arranged;
     int customColumns = 0;
     StretchMap map { false };

@@ -35,7 +35,7 @@ struct Theme
 };
 
 // Panel colours follow the original hand-painted finishes.
-constexpr std::array<juce::uint32, 33> faceColours {
+constexpr std::array<juce::uint32, 34> faceColours {
     0xffc8b38c, 0xff8a3a2c, 0xff9c7040, 0xff44515b, 0xffc2581c, 0xff4e3444, 0xff5a613d, 0xff3c5a5f, 0xff2d2b52,
     0xff2b2e33, 0xff1f4a3b, 0xff2b2a5c, 0xff5b2e1c, 0xffd8c8a2, 0xff1f3d4a, 0xff4b1d3f, 0xff1b1b1f, 0xff4a2f1e, 0xff26361a,
     0xff53121f, 0xff14161c, 0xffa81c14, 0xff7fae9f,
@@ -43,7 +43,9 @@ constexpr std::array<juce::uint32, 33> faceColours {
     0xff1a2742, 0xff2f7f99,
     0xff6a5a7a, 0xff1d6b5a,
     0xff5a2414, 0xff20405c,
-    0xff3a3f5c, 0xff6b5520 };
+    0xff3a3f5c, 0xff6b5520,
+    // Whiplash: a hot rust, because the card is a thing that runs at you.
+    0xff6b3318 };
 // Which ink a card's captions are printed in, and the proof that they can be read. A card's panel colour is
 // chosen for the card; the ink is then chosen for the panel, and getting that second choice wrong does not
 // crash anything or fail any test -- it just leaves every caption on the card a shade off its own background.
@@ -72,7 +74,8 @@ constexpr std::array<bool, faceColours.size()> creamInk {
     true,  true,  true,  false, false, true,  true,  true,
     true,  true,
     true,  true,
-    true,  true };
+    true,  true,
+    true };
 constexpr int inkContrast(size_t card)
 {
     return apart(brightnessOf(faceColours[card]), brightnessOf(creamInk[card] ? creamArgb : inkArgb));
@@ -88,7 +91,7 @@ static_assert(everyCardCanBeRead(),
               "A card's captions cannot be read on its own panel. Either flip its entry in creamInk, or pick "
               "a lighter or darker panel for it in faceColours.");
 
-constexpr std::array<juce::uint32, 33> inspectorColours {
+constexpr std::array<juce::uint32, 34> inspectorColours {
     0xff4c443f, 0xff4d393a, 0xff4a3c31, 0xff384044, 0xff4f3e30, 0xff403742, 0xff3e4238, 0xff2f4044, 0xff2c2a42,
     0xff2a2d31, 0xff233a32, 0xff29284a, 0xff3e2a22, 0xff4a4237, 0xff22343c, 0xff3a2233, 0xff2a2224, 0xff33221a, 0xff1d2a14,
     0xff3a2026, 0xff1f2230, 0xff472220, 0xff3c4f48,
@@ -96,7 +99,8 @@ constexpr std::array<juce::uint32, 33> inspectorColours {
     0xff252a3a, 0xff28434c,
     0xff352e3f, 0xff1e3a34,
     0xff3a2318, 0xff23323f,
-    0xff2e3348, 0xff423a24 };
+    0xff2e3348, 0xff423a24,
+    0xff4a2a16 };
 // Both colour tables are sized from faceColours, so widening them for a new card leaves a ZERO at the end
 // rather than a build error -- and a zero is transparent, not wrong-looking, so the card's panel simply has no
 // colour and its name goes almost invisible against the metal behind it. That is exactly what happened to Sway
@@ -140,6 +144,7 @@ const Colour swayEdge { 0xff5f7bd8 };
 // Azimuth: brass and its lit face. An instrument, not a mix control -- the card is named for the angle a
 // sextant reads, and it is the one card in the rack you set by looking at something.
 const Colour azimuthBrass { 0xffd9a94e };
+const Colour whipEmber { 0xff8a4a1c }, whipFlare { 0xffffc87a };
 const Colour azimuthFace { 0xff7fe6c4 };
 
 // The VHS sleeve's rainbow, red through blue.
@@ -200,7 +205,7 @@ bool hasHeader(size_t effect)
         || effect == 12 || effect == 13 || effect == 14 || effect == 15 || effect == 16 || effect == 18
         || effect == 19 || effect == 20 || effect == 21 || effect == 22 || effect == 23 || effect == 24
         || effect == 25 || effect == 26 || effect == 27 || effect == 28 || effect == 29 || effect == 30
-        || effect == 31 || effect == 32;
+        || effect == 31 || effect == 32 || effect == 33;
 }
 // Every card whose face art draws a header band belongs in the list above, and a card left out of it is not a
 // cosmetic matter: cardLayout stretches a headerless card's controls up from y = 44 to y = 16, which walks them
@@ -1689,6 +1694,51 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
             g.fillEllipse(eye.x - h * .035f, eye.y - h * .035f, h * .07f, h * .07f);
             break;
         }
+        case 33: // Whiplash: the head thrown back down the bar, and the run it makes catching up.
+        {
+            // The whole card in one picture: a bar laid out left to right, a head dropped back into it, and
+            // the streaks it leaves rushing to catch the downbeat on the right. Nothing here is concentric or
+            // vertical, so it cannot be confused with Taffy's pull or with any of the field pictures.
+            verticalFill(g, a, Colour(0xff2a1206), Colour(0xff0c0603));
+            g.fillRect(a);
+            const auto line = at(0.f, .62f).y;
+            // The bar itself, with its beats marked. The downbeat on the right is where every run is aimed.
+            g.setColour(Colour(0xff50270f));
+            g.fillRect(AreaF(a.getX(), line - h * .025f, a.getWidth(), h * .05f));
+            for (int beat = 0; beat <= 4; ++beat)
+            {
+                const auto x = a.getX() + a.getWidth() * (.12f + .2f * static_cast<float>(beat));
+                const auto tall = beat == 4 ? .34f : .17f;
+                g.setColour(beat == 4 ? Colour(0xffffd9a0) : Colour(0xff8a4a1c));
+                g.fillRect(AreaF(x - h * .016f, line - h * tall, h * .032f, h * tall));
+            }
+            // The throw back: an arc from the downbeat into the past, which is the move no stretcher makes.
+            Path thrown;
+            const auto from = at(.92f, .62f), to = at(.30f, .62f);
+            thrown.startNewSubPath(from);
+            thrown.quadraticTo(Point((from.x + to.x) * .5f, line - h * .78f), to);
+            g.setColour(Colour(0xff8a4a1c));
+            g.strokePath(thrown, juce::PathStrokeType(h * .035f));
+            // The rush itself: streaks leaving the head, lengthening and brightening as they gather speed.
+            const std::array<Colour, 4> heat { Colour(0xff6b3318), Colour(0xffb5591f),
+                                               Colour(0xffe8903a), Colour(0xffffe2b4) };
+            for (int streak = 0; streak < 4; ++streak)
+            {
+                const auto u = static_cast<float>(streak) / 3.f;
+                const auto startX = to.x + a.getWidth() * (.03f + .13f * u);
+                const auto run = a.getWidth() * (.10f + .22f * u);
+                const auto thick = h * (.028f + .030f * u);
+                g.setColour(heat[static_cast<size_t>(streak)]);
+                g.fillRect(AreaF(startX, line - h * (.17f - .09f * u), run, thick));
+            }
+            // The head, on the left where it was dropped, leaning into the run.
+            g.setColour(Colour(0xff0c0603).withAlpha(.6f));
+            g.fillRect(AreaF(to.x - h * .045f, line - h * .40f, h * .09f, h * .52f));
+            g.setColour(Colour(0xfffff2dc));
+            g.fillRect(AreaF(to.x - h * .022f, line - h * .40f, h * .044f, h * .52f));
+            g.fillEllipse(to.x - h * .085f, line - h * .49f, h * .17f, h * .17f);
+            break;
+        }
         default: // Reverb: nested rooms fading into the distance.
         {
             g.setColour(Colour(0xfffcd7ae));
@@ -2929,6 +2979,41 @@ void azimuthRow(juce::Graphics& g, AreaF band, juce::Random& random)
     g.fillEllipse(needle - 2.1f, base - band.getHeight() - 2.1f, 4.2f, 4.2f);
 }
 
+// Whiplash's rule runs dark on the left and hot on the right, because that is the direction the card moves in.
+void whipRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.45f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    g.setGradientFill(ColourGradient(whipEmber, x0, y, whipFlare, x1, y, false));
+    g.drawLine(x0, y, x1, y, 1.8f);
+}
+
+// The bar the card works over, with the head sitting back in it and the ground it has to make up ahead. Read
+// left to right: where it was dropped, what it has to cross, and the downbeat it is aiming at.
+void whipRow(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto base = band.getBottom() - 1.f;
+    g.setColour(whipEmber.withAlpha(.5f));
+    g.drawLine(band.getX(), base, band.getRight(), base, 1.f);
+    const auto beats = 8;
+    for (int beat = 0; beat <= beats; ++beat)
+    {
+        const auto x = band.getX() + band.getWidth() * static_cast<float>(beat) / static_cast<float>(beats);
+        const auto major = beat % 4 == 0;
+        g.setColour(whipEmber.withAlpha(major ? .85f : .35f));
+        g.fillRect(AreaF(x - .7f, base - band.getHeight() * (major ? .8f : .35f), 1.4f,
+                         band.getHeight() * (major ? .8f : .35f)));
+    }
+    // The head, somewhere back in the bar, and the stretch it still has to cover lit up in front of it.
+    const auto head = band.getX() + band.getWidth() * (.18f + .3f * random.nextFloat());
+    g.setGradientFill(ColourGradient(whipFlare.withAlpha(.55f), head, base, whipFlare.withAlpha(0.f),
+                                     band.getRight(), base, false));
+    g.fillRect(AreaF(head, base - band.getHeight() * .45f, band.getRight() - head, band.getHeight() * .45f));
+    g.setColour(whipFlare);
+    g.fillRect(AreaF(head - 1.1f, base - band.getHeight(), 2.2f, band.getHeight()));
+    g.fillEllipse(head - 2.1f, base - band.getHeight() - 2.1f, 4.2f, 4.2f);
+}
+
 void moltRule(juce::Graphics& g, float x0, float x1, float y)
 {
     g.setColour(Colours::black.withAlpha(.45f));
@@ -3172,7 +3257,7 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
                                                                      11.f, 7.f, 13.f, 9.f, 15.f, 10.f, 12.f, 9.f,
                                                                      6.f, 11.f, 9.f, 10.f, 7.f, 13.f, 15.f,
                                                                      11.f, 14.f, 10.f, 12.f, 9.f, 13.f,
-                                                                     7.f, 16.f, 12.f, 9.f };
+                                                                     7.f, 16.f, 12.f, 9.f, 10.f };
     // This list was four entries short of its own size, so Paradox, Moodring, TIME DEBT and RICOCHET read a
     // zero out of the tail and drew square plates while every other card's were rounded. It is the same defect
     // the list in cartridge() carries a static_assert against; this one now has its own.
@@ -3606,6 +3691,19 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
                 azimuthRule(g, face.getX(), face.getRight(), split);
                 azimuthRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f),
                            random);
+                break;
+            }
+            case 33: // Whiplash: rust flake under a scorched header, a rule that heats up and the bar below it.
+            {
+                metalFlake(g, body, colour, random, 1500);
+                verticalFill(g, header, Colour(0xff321608), Colour(0xff0e0603));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.12f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                whipRule(g, face.getX(), face.getRight(), split);
+                whipRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f),
+                        random);
                 break;
             }
             case 24: // Moodring: plum flake under a near-black header, a glowing rule and the twelve classes.
@@ -4204,7 +4302,54 @@ void title(juce::Graphics& g, Area area, const juce::String& text, size_t effect
             }
             break;
         }
-        default: // Letterpress on cream with speed wings.
+        case 31: // Pale blue on the indigo header, followed by a sound spreading either side of its post.
+        {
+            print(Colours::black.withAlpha(.7f), 0, 1.2f);
+            print(swayCentre);
+            // Clear of the word by the arcs' own reach, or the widest of them sits under its last descender.
+            const auto post = ink.getRight() + 14.f;
+            for (int i = 2; i >= 0; --i)
+            {
+                const auto reach = 3.2f + static_cast<float>(i) * 3.4f;
+                g.setColour(swayEdge.withAlpha(.6f - .14f * static_cast<float>(i)));
+                g.drawEllipse(post - reach, ink.getCentreY() - reach * .5f, reach * 2, reach, 1.2f);
+            }
+            g.setColour(swayCentre.withAlpha(.9f));
+            g.fillRect(AreaF(post - .8f, ink.getCentreY() - ink.getHeight() * .45f, 1.6f, ink.getHeight() * .9f));
+            break;
+        }
+        case 32: // Brass on the dark header, followed by the goniometer diamond the card is read on.
+        {
+            print(Colours::black.withAlpha(.7f), 0, 1.2f);
+            print(azimuthBrass);
+            const auto eye = Point(ink.getRight() + 10.f, ink.getCentreY());
+            const auto reach = ink.getHeight() * .46f;
+            Path diamond;
+            diamond.startNewSubPath(eye.x, eye.y - reach);
+            diamond.lineTo(eye.x + reach, eye.y);
+            diamond.lineTo(eye.x, eye.y + reach);
+            diamond.lineTo(eye.x - reach, eye.y);
+            diamond.closeSubPath();
+            g.setColour(azimuthBrass.withAlpha(.55f));
+            g.strokePath(diamond, juce::PathStrokeType(1.2f));
+            g.setColour(azimuthFace.withAlpha(.9f));
+            g.fillEllipse(eye.x - 1.5f, eye.y - reach * .55f - 1.5f, 3.f, 3.f);
+            break;
+        }
+        case 33: // Flare on the scorched header, followed by the streaks of something leaving at speed.
+        {
+            print(Colours::black.withAlpha(.7f), 0, 1.2f);
+            print(whipFlare);
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto y = ink.getCentreY() + (i - 1) * 4.f;
+                const auto length = 7.f + static_cast<float>(i) * 5.f;
+                g.setColour(whipFlare.withAlpha(.35f + .2f * static_cast<float>(i)));
+                g.drawLine(ink.getRight() + 5, y, ink.getRight() + 5 + length, y, 1.4f);
+            }
+            break;
+        }
+        case 7: // Halo: letterpress on cream with speed wings. The one card whose header IS cream.
         {
             print(Colours::white.withAlpha(.65f), 0, 1);
             print(Colour(0xff17393d));
@@ -4216,6 +4361,25 @@ void title(juce::Graphics& g, Area area, const juce::String& text, size_t effect
                 const auto length = 16.f - i * 5.f;
                 g.drawLine(ink.getRight() + 5, y, ink.getRight() + 5 + length, y, 1.4f);
             }
+            break;
+        }
+        // The fallback prints LIGHT, and that direction is the whole point of it.
+        //
+        // It used to be Halo's cream letterpress -- near-black letters, which read beautifully on Halo's cream
+        // header and vanish on a dark one. Sway and Azimuth both draw dark headers, neither had a case here,
+        // and so both cards wore their own names in a colour a shade off their own background: reported twice
+        // as "the logos are barely visible when the fx are open", and the colour tables fixed the first time
+        // were not the cause.
+        //
+        // Every card added for a long time now has drawn a dark header, so a card that reaches this line is
+        // overwhelmingly likely to have one, and a light title on a light header is a thing you NOTICE while a
+        // dark one on a dark header is a thing you squint at and assume is deliberate. Halo keeps its
+        // letterpress above, by name. A new card still wants its own case for its own character -- but if it
+        // never gets one, it is now legible rather than invisible.
+        default:
+        {
+            print(Colours::black.withAlpha(.7f), 0, 1.2f);
+            print(Colour(0xfff6ddb4));
             break;
         }
     }
@@ -4307,7 +4471,9 @@ std::array<CardTile, 4> cardLayout(size_t effect)
         // Sway: the stereo image fills the top, knobs in a row below it.
         case 31:
         // Azimuth: the stereo field fills the top, knobs in a row below it.
-        case 32: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
+        case 32:
+        // Whiplash: the bar and the head running through it fill the top, knobs in a row below.
+        case 33: return { small(6, 134, 57, 84), small(63, 134, 57, 84), small(120, 134, 57, 84), small(177, 134, 57, 84) };
         default: return { small(6, 46, 84, 84), hero(96, 46, 138, 98), small(6, 138, 84, 86), small(118, 144, 100, 82) };
     }
 }
@@ -4315,7 +4481,7 @@ std::array<CardTile, 4> cardLayout(size_t effect)
 Area cardScreen(size_t effect)
 {
     const auto e = safeEffect(effect);
-    return (e >= 8 && e <= 15) || (e >= 19 && e <= 32) ? Area(8, 50, 224, 80) : Area();
+    return (e >= 8 && e <= 15) || (e >= 19 && e <= 33) ? Area(8, 50, 224, 80) : Area();
 }
 
 void electricFrame(juce::Graphics& g, AreaF frame, float reach, float intensity, juce::uint32 seed)
@@ -4474,7 +4640,7 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
                                                                      8.f, 13.f, 11.f, 12.f, 9.f, 15.f, 17.f,
                                                                      13.f, 16.f, 12.f, 14.f,
                                                                      13.f, 15.f,
-                                                                     9.f, 18.f, 14.f, 11.f };
+                                                                     9.f, 18.f, 14.f, 11.f, 12.f };
     static_assert(corners.back() > 0.f, "every effect needs a corner radius; the last entry is still unset");
     const auto e = safeEffect(effect);
     const auto whole = area.toFloat().reduced(1);
@@ -4786,6 +4952,16 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
                 g.fillRect(header);
                 azimuthRule(g, face.getX(), face.getRight(), split);
                 azimuthRow(g, bottomBand.reduced(14, 1), random);
+                break;
+            case 33: // Whiplash: rust flake under a scorched header, a rule that heats up and the bar below it.
+                metalFlake(g, body, colour, random, 1500);
+                verticalFill(g, header, Colour(0xff321608), Colour(0xff0e0603));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.12f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                whipRule(g, face.getX(), face.getRight(), split);
+                whipRow(g, bottomBand.reduced(14, 1), random);
                 break;
             case 24: // Moodring: plum flake under a near-black header, a glowing rule and the twelve classes.
                 metalFlake(g, body, colour, random, 2600);

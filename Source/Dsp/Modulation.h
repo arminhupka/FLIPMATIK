@@ -137,6 +137,9 @@ enum ModTarget
     // Ricochet's two new knobs. They go at the end like everything else, not back beside Ricochet's own block:
     // a cable is stored as a target index, so inserting one there would move every cable drawn since.
     ricochetSpreadTarget, ricochetDensityTarget,
+    // WHIPLASH opens a SEVENTH run of dot pairs, exactly as the note on Azimuth's said the next card would.
+    whiplashDryDotTarget, whiplashWetDotTarget,
+    whiplashRateTarget, whiplashReachTarget, whiplashCycleTarget, whiplashOverlapTarget, whiplashMixTarget,
     modTargetCount
 };
 // A card's two dots, by module index. The pairs sit together at the end of ModTarget in Module order.
@@ -154,6 +157,8 @@ inline constexpr size_t dottedInThirdRun = 29;
 // swayDryDotTarget.
 inline constexpr size_t dottedInFourthRun = 31;
 inline constexpr size_t dottedInFifthRun = 32;
+// And the sixth to the seventh: 32 counts along azimuthDryDotTarget, 33 and up along whiplashDryDotTarget.
+inline constexpr size_t dottedInSixthRun = 33;
 inline constexpr ModTarget dryDotTarget(size_t module)
 {
     if (module < dottedInRun)
@@ -170,8 +175,11 @@ inline constexpr ModTarget dryDotTarget(size_t module)
     if (module < dottedInFifthRun)
         return static_cast<ModTarget>(static_cast<int>(swayDryDotTarget)
                                       + 2 * static_cast<int>(module - dottedInFourthRun));
-    return static_cast<ModTarget>(static_cast<int>(azimuthDryDotTarget)
-                                  + 2 * static_cast<int>(module - dottedInFifthRun));
+    if (module < dottedInSixthRun)
+        return static_cast<ModTarget>(static_cast<int>(azimuthDryDotTarget)
+                                      + 2 * static_cast<int>(module - dottedInFifthRun));
+    return static_cast<ModTarget>(static_cast<int>(whiplashDryDotTarget)
+                                  + 2 * static_cast<int>(module - dottedInSixthRun));
 }
 inline constexpr ModTarget wetDotTarget(size_t module)
 {
@@ -678,6 +686,10 @@ private:
             names.add(juce::String("Azimuth ") + knob);
         names.add("Ricochet Spread");
         names.add("Ricochet Density");
+        names.add("Whiplash Dry Level");
+        names.add("Whiplash Wet Level");
+        for (const auto* knob : { "Rate", "Reach", "Cycle", "Overlap", "Mix" })
+            names.add(juce::String("Whiplash ") + knob);
         // One name per target, or a cable lands on the wrong knob. The editor's own test walks every target and
         // checks each name against the parameter it is meant to drive; this catches the count on the spot.
         jassert(names.size() == static_cast<int>(modTargetCount));

@@ -497,6 +497,22 @@ const std::vector<Card>& cards()
             { "azimuth_shuffle", "Widens what is under Shuffle Freq, and only that, by up to 6 dB." },
             { "azimuth_shuffle_hz", "The corner Shuffle works below. Around 700 Hz is where Gerzon put it." },
             { "azimuth_mix", "How much of the imaged sound you hear against what came in." } } },
+        { 33, "Time, Granular, FLIPMATIK",
+          "Taffy pointed the other way. Reading faster than real time has an obvious problem -- there is no "
+          "future to read -- so this card buys the room first: at the top of each program it drops the "
+          "playhead back into the bar you just played, then rushes forward through it and arrives at live "
+          "audio on the downbeat. A bar's music delivered in half a bar, in time. Catch it once and hand back "
+          "the real thing, roll it continuously for a double-time section, or let it chase itself, covering "
+          "half the ground each pass so the runs shorten and crowd into whatever comes next.",
+          { { "whiplash_rate", "How much faster than real time it reads. 2x gets through two bars in one." },
+            { "whiplash_reach", "How far back into the program it throws the playhead before rushing." },
+            { "whiplash_length", "The program length, which is the bar it works over." },
+            { "whiplash_shape", "How the rate moves across the program: flat, winding up into an accelerando, winding down, surging in the middle or stepping." },
+            { "whiplash_engine", "Smooth and Snap keep the pitch and differ in how hard the joins are. Tape resamples, so it comes back faster AND higher." },
+            { "whiplash_mode", "What happens when it catches live: Catch stops there, Loop runs again, Chase halves its reach each pass and accelerates." },
+            { "whiplash_cycle", "The length of the pieces it reads in. Short is grainy, long keeps more of the phrase." },
+            { "whiplash_overlap", "How much those pieces cross over. More hides the joins, less keeps the edges." },
+            { "whiplash_mix", "How much of the rush you hear against what came in." } } },
     };
     return all;
 }

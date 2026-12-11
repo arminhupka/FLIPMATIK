@@ -3045,6 +3045,11 @@ int main(int argc, char** argv)
         checkStereoCard("azimuth", { "rotation", "width", "asymmetry", "shuffle" }, { "shuffle_hz", "mix" },
                         { { "rotation", 28.f }, { "width", 150.f }, { "asymmetry", 35.f }, { "shuffle", 70.f } },
                         argc, argv, 38, 40);
+        // Whiplash seats and draws like the stereo cards: a face, a picture, and the same picture larger on
+        // the panel. Wound up and reaching most of a bar, so the snapshot shows the rate curve doing something.
+        checkStereoCard("whiplash", { "rate", "reach", "cycle", "mix" }, { "overlap" },
+                        { { "rate", 5.f }, { "reach", 85.f }, { "shape", 1.f }, { "mode", 2.f } },
+                        argc, argv, 41, 42);
         checkPigmentCard();
         checkLogoFlip(argc, argv);
         checkShapePage(argc, argv);

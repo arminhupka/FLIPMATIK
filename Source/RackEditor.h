@@ -29,7 +29,7 @@
 
 namespace rack
 {
-inline constexpr size_t editorModuleCount = 33;
+inline constexpr size_t editorModuleCount = 34;
 // The patch buses that run alongside the rack's main signal path; see
 // docs/superpowers/specs/2026-12-07-patch-bus-routing-design.md.
 inline constexpr int busCount = 2;

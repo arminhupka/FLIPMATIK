@@ -30,6 +30,7 @@
 #include "Alloy.h"
 #include "Sway.h"
 #include "Azimuth.h"
+#include "Whiplash.h"
 #include "Feral.h"
 #include "Ricochet.h"
 #include "FalseMemory.h"
@@ -184,6 +185,9 @@ enum Parameter
     // rest of Ricochet's: a saved session stores parameter indices, and inserting in the middle would re-point
     // every index after it onto the wrong knob in every project anybody has already saved.
     ricochetSpread, ricochetDensity,
+    // WHIPLASH, the speed-up card. Appended after Ricochet's two for the same reason they were appended here.
+    whiplashActive, whiplashRate, whiplashReach, whiplashLength, whiplashShape, whiplashEngine, whiplashMode,
+    whiplashCycle, whiplashOverlap, whiplashMix, whiplashTap, whiplashFeed, whiplashDryDot, whiplashWetDot,
     parameterCount
 };
 
@@ -302,7 +306,10 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "sway_tap", "sway_feed", "sway_dry_dot", "sway_wet_dot",
     "azimuth_active", "azimuth_rotation", "azimuth_width", "azimuth_asymmetry", "azimuth_shuffle",
     "azimuth_shuffle_hz", "azimuth_mix", "azimuth_tap", "azimuth_feed", "azimuth_dry_dot", "azimuth_wet_dot",
-    "ricochet_spread", "ricochet_density"
+    "ricochet_spread", "ricochet_density",
+    "whiplash_active", "whiplash_rate", "whiplash_reach", "whiplash_length", "whiplash_shape", "whiplash_engine",
+    "whiplash_mode", "whiplash_cycle", "whiplash_overlap", "whiplash_mix", "whiplash_tap", "whiplash_feed",
+    "whiplash_dry_dot", "whiplash_wet_dot"
 };
 
 enum Module
@@ -311,7 +318,8 @@ enum Module
     reverseModule, reverbModule, stretchModule, vhsModule, grainModule, spectralModule, convolutionModule, resonatorModule,
     vocoderModule, pitchModule, destructorModule, tonewheelModule, slurryModule, compressorModule, pigmentModule,
     cellModule, riptideModule, paradoxModule, moodringModule, timeDebtModule, ricochetModule,
-    falseMemoryModule, moltingModule, feralModule, alloyModule, swayModule, azimuthModule, moduleCount
+    falseMemoryModule, moltingModule, feralModule, alloyModule, swayModule, azimuthModule, whiplashModule,
+    moduleCount
 };
 using ChainOrder = std::array<Module, moduleCount>;
 // The chain as it runs. A custom rack holds at most cartridgeSlots cards, but a preset's fixed rack runs every effect
@@ -323,7 +331,8 @@ constexpr std::array cartridgePrefixes { "tape_", "tremolo_", "saturation_", "re
                                          "convolution_", "resonator_", "vocoder_", "pitch_", "distortion_",
                                          "tonewheel_", "slurry_", "compressor_", "pigment_", "cell_",
                                          "riptide_", "paradox_", "moodring_", "timedebt_", "ricochet_",
-                                         "falsememory_", "molting_", "feral_", "alloy_", "sway_", "azimuth_" };
+                                         "falsememory_", "molting_", "feral_", "alloy_", "sway_", "azimuth_",
+                                         "whiplash_" };
 // The modules that existed when the patch buses were added. Their Tap and Feed were registered in one loop; a
 // module appended after them registers its own pair in its own block, so no earlier parameter ever moves.
 constexpr size_t patchedModules = compressorModule + 1;
@@ -333,13 +342,13 @@ constexpr std::array<Parameter, moduleCount> tapParameters {
     reverseTap, reverbTap, stretchTap, vhsTap, grainTap, spectralTap,
     convolutionTap, resonatorTap, vocoderTap, pitchTap, distortionTap, tonewheelTap,
     slurryTap, compressorTap, pigmentTap, cellTap, riptideTap, paradoxTap, moodringTap,
-    timeDebtTap, ricochetTap, falseMemoryTap, moltingTap, feralTap, alloyTap, swayTap, azimuthTap };
+    timeDebtTap, ricochetTap, falseMemoryTap, moltingTap, feralTap, alloyTap, swayTap, azimuthTap, whiplashTap };
 constexpr std::array<Parameter, moduleCount> feedParameters {
     tapeFeed, tremoloFeed, saturationFeed, resamplerFeed, chorusFeed, delayFeed,
     reverseFeed, reverbFeed, stretchFeed, vhsFeed, grainFeed, spectralFeed,
     convolutionFeed, resonatorFeed, vocoderFeed, pitchFeed, distortionFeed, tonewheelFeed,
     slurryFeed, compressorFeed, pigmentFeed, cellFeed, riptideFeed, paradoxFeed, moodringFeed,
-    timeDebtFeed, ricochetFeed, falseMemoryFeed, moltingFeed, feralFeed, alloyFeed, swayFeed, azimuthFeed };
+    timeDebtFeed, ricochetFeed, falseMemoryFeed, moltingFeed, feralFeed, alloyFeed, swayFeed, azimuthFeed, whiplashFeed };
 
 // The dry and wet level of each module, in Module order, so the chain can read them by index.
 constexpr std::array<Parameter, moduleCount> dryParameters {
@@ -349,7 +358,7 @@ constexpr std::array<Parameter, moduleCount> dryParameters {
     convolutionDryDot, resonatorDryDot, vocoderDryDot, pitchDryDot,
     distortionDryDot, tonewheelDryDot, slurryDryDot, compressorDryDot,
     pigmentDryDot, cellDryDot, riptideDryDot, paradoxDryDot, moodringDryDot,
-    timeDebtDryDot, ricochetDryDot, falseMemoryDryDot, moltingDryDot, feralDryDot, alloyDryDot, swayDryDot, azimuthDryDot };
+    timeDebtDryDot, ricochetDryDot, falseMemoryDryDot, moltingDryDot, feralDryDot, alloyDryDot, swayDryDot, azimuthDryDot, whiplashDryDot };
 constexpr std::array<Parameter, moduleCount> wetParameters {
     tapeWetDot, tremoloWetDot, saturationWetDot, resamplerWetDot,
     chorusWetDot, delayWetDot, reverseWetDot, reverbWetDot,
@@ -357,7 +366,7 @@ constexpr std::array<Parameter, moduleCount> wetParameters {
     convolutionWetDot, resonatorWetDot, vocoderWetDot, pitchWetDot,
     distortionWetDot, tonewheelWetDot, slurryWetDot, compressorWetDot,
     pigmentWetDot, cellWetDot, riptideWetDot, paradoxWetDot, moodringWetDot,
-    timeDebtWetDot, ricochetWetDot, falseMemoryWetDot, moltingWetDot, feralWetDot, alloyWetDot, swayWetDot, azimuthWetDot };
+    timeDebtWetDot, ricochetWetDot, falseMemoryWetDot, moltingWetDot, feralWetDot, alloyWetDot, swayWetDot, azimuthWetDot, whiplashWetDot };
 
 // Each card's own Mix, in Module order, so the rack can recover what the card actually added rather than
 // guessing at it. `parameterCount` means the card has no Mix of its own: its output IS its effect, with no
@@ -369,7 +378,7 @@ constexpr std::array<Parameter, moduleCount> mixParameters {
     convolutionMix, resonatorMix, vocoderMix, pitchMix,
     distortionMix, parameterCount, slurryMix, compressorMix,
     pigmentMix, cellMix, riptideMix, paradoxMix, moodringMix,
-    timeDebtMix, ricochetMix, falseMemoryMix, moltingMix, feralMix, alloyMix, swayMix, azimuthMix };
+    timeDebtMix, ricochetMix, falseMemoryMix, moltingMix, feralMix, alloyMix, swayMix, azimuthMix, whiplashMix };
 
 constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationActive, resamplerActive,
                                         chorusActive, delayActive, reverseActive, reverbActive, stretchActive,
@@ -378,7 +387,7 @@ constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationAc
                                         tonewheelActive, slurryActive, compressorActive, pigmentActive,
                                         cellActive, riptideActive, paradoxActive, moodringActive,
                                         timeDebtActive, ricochetActive, falseMemoryActive, moltingActive,
-                                        feralActive, alloyActive, swayActive, azimuthActive };
+                                        feralActive, alloyActive, swayActive, azimuthActive, whiplashActive };
 // Sessions saved before version 11 packed a custom rack of up to 12 cards into one 64-bit word: 5 bits per slot
 // (instance + 2; 0 ends the list, 1 is an empty slot), with the top bit marking the rack as custom.
 constexpr uint64_t legacyCustomRack = uint64_t{1} << 63;
@@ -538,6 +547,7 @@ struct EffectBank
     rack::Alloy alloyEffect;
     rack::Sway swayEffect;
     rack::Azimuth azimuthEffect;
+    rack::Whiplash whiplashEffect;
     rack::AnalogMotion analogMotion;
     std::array<juce::SmoothedValue<float>, moduleCount> moduleWet;
     // A cartridge just put into the rack swells in from silence while its card drops out of the dock, instead of
@@ -1230,6 +1240,23 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(azimuthDryDot, "Azimuth Dry Level", "%", 0, 100, .1f, 100);
     number(azimuthWetDot, "Azimuth Wet Level", "%", 0, 100, .1f, 100);
 
+    toggle(whiplashActive, "Whiplash Active", false);
+    // WHIPLASH. See Source/Dsp/Whiplash.h. Rate reads in x like Taffy's Ratio, because it is the same quantity
+    // pointed the other way: Taffy's 2x makes a bar last two, Whiplash's 2x gets through two bars in one.
+    number(whiplashRate, "Whiplash Rate", "x", 1, 8, .01f, 2, 3);
+    number(whiplashReach, "Whiplash Reach", "%", 0, 100, .1f, 60);
+    choice(whiplashLength, "Whiplash Length", { "1/4 Bar", "1/2 Bar", "1 Bar", "2 Bars", "4 Bars" }, 2);
+    choice(whiplashShape, "Whiplash Shape", { "Flat", "Wind Up", "Wind Down", "Surge", "Stairs" }, 0);
+    choice(whiplashEngine, "Whiplash Engine", { "Smooth", "Snap", "Tape" }, 0);
+    choice(whiplashMode, "Whiplash Mode", { "Catch", "Loop", "Chase" }, 0);
+    number(whiplashCycle, "Whiplash Cycle", "smp", 20, 4000, 1, 998, 700);
+    number(whiplashOverlap, "Whiplash Overlap", "%", 0, 50, .1f, 25);
+    number(whiplashMix, "Whiplash Mix", "%", 0, 100, .1f, 100);
+    choice(whiplashTap, "Whiplash Tap", { "Off", "A", "B", "A only", "B only" }, 0);
+    choice(whiplashFeed, "Whiplash Feed", { "Main", "A", "B" }, 0);
+    number(whiplashDryDot, "Whiplash Dry Level", "%", 0, 100, .1f, 100);
+    number(whiplashWetDot, "Whiplash Wet Level", "%", 0, 100, .1f, 100);
+
     number(spectralLow, "Prism Low", "Hz", 20, 2000, 1, 20, 300);
     number(spectralHigh, "Prism High", "Hz", 500, 20000, 1, 20000, 2000);
     // A bus carries the wet of every card that taps it, so where it lands in the stereo field is a mix decision
@@ -1310,6 +1337,7 @@ public:
             bank.reverseEffect.prepare(sampleRate, reverseControls(routed, layer));
             bank.reverbEffect.prepare(sampleRate, reverbControls(routed, layer));
             bank.stretchEffect.prepare(sampleRate, stretchControls(routed, layer));
+            bank.whiplashEffect.prepare(sampleRate, whiplashControls(routed, layer));
             bank.vhsEffect.prepare(sampleRate, vhsControls(routed, layer));
             bank.grainEffect.prepare(sampleRate, grainControls(routed, layer));
             bank.spectralEffect.setGridPhase(layer);
@@ -1528,6 +1556,7 @@ public:
             bank.reverseEffect.beginBlock(reverseControls(routed, layer), playHead, audio.getNumSamples());
             bank.reverbEffect.setTargets(reverbControls(routed, layer));
             bank.stretchEffect.beginBlock(stretchControls(routed, layer), playHead, audio.getNumSamples());
+            bank.whiplashEffect.beginBlock(whiplashControls(routed, layer), playHead, audio.getNumSamples());
             bank.vhsEffect.setTargets(vhsControls(routed, layer));
             bank.grainEffect.beginBlock(grainControls(routed, layer), playHead);
             bank.spectralEffect.beginBlock(spectralControls(routed, layer), playHead);
@@ -1763,6 +1792,7 @@ public:
                 tail = std::max(tail, static_cast<double>(value(reverbDecay, layer)) + .5);
             if (type == stretchModule)
                 tail = std::max(tail, banks[layer].stretchEffect.tailSeconds());
+                tail = std::max(tail, banks[layer].whiplashEffect.tailSeconds());
             if (type == grainModule)
                 tail = std::max(tail, banks[layer].grainEffect.tailSeconds());
             if (type == spectralModule)
@@ -2694,6 +2724,7 @@ private:
                 case alloyModule: bank.alloyEffect.process(frame, channelCount, wet); break;
                 case swayModule: bank.swayEffect.process(frame, channelCount, wet); break;
                 case azimuthModule: bank.azimuthEffect.process(frame, channelCount, wet); break;
+                case whiplashModule: bank.whiplashEffect.process(frame, channelCount, wet); break;
                 case moduleCount: jassertfalse; break;
             }
             // The card's dry and its wet, told apart properly.
@@ -2828,6 +2859,7 @@ private:
         bank.reverseEffect.setRoutedTargets(reverseControls(routed, layer));
         bank.reverbEffect.setTargets(reverbControls(routed, layer));
         bank.stretchEffect.setRoutedTargets(stretchControls(routed, layer));
+        bank.whiplashEffect.setRoutedTargets(whiplashControls(routed, layer));
         bank.vhsEffect.setTargets(vhsControls(routed, layer));
         bank.grainEffect.setTargets(grainControls(routed, layer));
         bank.spectralEffect.setTargets(spectralControls(routed, layer));
@@ -3449,6 +3481,21 @@ private:
                  route(percent(stretchOverlap, layer), m, rack::stretchOverlapTarget, 0, .5f), route(percent(stretchMix, layer), m, rack::stretchMixTarget, 0, 1),
                  juce::jlimit(0, 4, option(stretchLength, layer)), juce::jlimit(0, 4, option(stretchShape, layer)),
                  juce::jlimit(0, 3, option(stretchEngine, layer)) };
+    }
+
+    rack::WhiplashControls whiplashControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::WhiplashControls c;
+        c.rate = route(value(whiplashRate, layer), m, rack::whiplashRateTarget, 1, 8);
+        c.reach = route(percent(whiplashReach, layer), m, rack::whiplashReachTarget, 0, 1);
+        c.cycle = route(value(whiplashCycle, layer), m, rack::whiplashCycleTarget, 20, 4000);
+        c.overlap = route(percent(whiplashOverlap, layer), m, rack::whiplashOverlapTarget, 0, .5f);
+        c.mix = route(percent(whiplashMix, layer), m, rack::whiplashMixTarget, 0, 1);
+        c.length = juce::jlimit(0, 4, option(whiplashLength, layer));
+        c.shape = juce::jlimit(0, 4, option(whiplashShape, layer));
+        c.engine = juce::jlimit(0, 2, option(whiplashEngine, layer));
+        c.mode = juce::jlimit(0, 2, option(whiplashMode, layer));
+        return c;
     }
 
     LicenseManager licence;
