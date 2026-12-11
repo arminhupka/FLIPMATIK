@@ -476,6 +476,19 @@ const std::vector<Card>& cards()
             { "sway_width", "Below the middle it closes towards mono, above it the sides are pushed apart." },
             { "sway_anchor", "Everything under this stays in the middle however wide the rest is." },
             { "sway_mix", "How much of the placed sound you hear against what came in." } } },
+        { 32, "Modulation",
+          "The imager, where Sway is the mix knob. Rotation turns the whole image instead of levelling its two "
+          "sides, so a centred sound can arrive hard left with its width intact -- a pan cannot do that. "
+          "Asymmetry moves the middle and leaves the edges alone. Shuffle lifts the sides below a corner only, "
+          "which is Gerzon's correction for the fact that the ear stops reading level differences down there "
+          "and a stereo recording's bottom end therefore arrives narrower than the rest of it. Every knob takes "
+          "a cable, so the image can be made to move.",
+          { { "azimuth_rotation", "Turns the image, where a pan only levels its two sides. At -100 or 100 a centred sound has arrived fully on one side with its width intact." },
+            { "azimuth_width", "100% is untouched, 0% mono, 200% twice as far apart. Below zero the sides swap." },
+            { "azimuth_asymmetry", "Slides the middle of the image across while its edges stay put." },
+            { "azimuth_shuffle", "Widens what is under Shuffle Freq, and only that, by up to 6 dB." },
+            { "azimuth_shuffle_hz", "The corner Shuffle works below. Around 700 Hz is where Gerzon put it." },
+            { "azimuth_mix", "How much of the imaged sound you hear against what came in." } } },
     };
     return all;
 }

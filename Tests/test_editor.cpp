@@ -633,26 +633,40 @@ void checkConvolutionCard(int argc, char** argv)
         snapshot(editor, argv[25]);
 }
 
-// Sway seats like any other card: Pan, Width, Anchor and Mix on its face, and it powers on as it goes in.
-// It is the rack's only card whose whole job is where the sound sits, so what is really being checked here is
-// that a card made entirely of two knobs and a filter is a card like the rest of them.
-void checkSwayCard(int argc, char** argv, int snapshotIndex)
+// Sway and Azimuth seat like any other card: four knobs on the face, and they power on as they go in. They are
+// the rack's only cards whose whole job is where the sound sits, so what is really being checked is that a card
+// made of two knobs and a filter is a card like the rest of them -- and that every knob can be cabled, which is
+// the entire reason either of them exists rather than being a mix decision at the end.
+// `face` are the four printed on the card itself; `rest` are the ones that only appear once its full panel is
+// opened. Both have to be cabled, only the face four have to be findable on a closed card.
+void checkStereoCard(const char* prefix, std::initializer_list<const char*> face,
+                     std::initializer_list<const char*> rest, int argc, char** argv, int snapshotIndex)
 {
     const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
     auto& processor = *owner;
     const auto opened = openEditor(processor);
     auto& editor = *opened;
-    drag(editor, "sway_cartridge", centre(editor, "add_slot"));
+    const juce::String tag(prefix);
+    drag(editor, (tag + "_cartridge").toRawUTF8(), centre(editor, "add_slot"));
     dispatch();
-    for (const auto* knob : { "pan", "width", "anchor", "mix" })
-        check(find(editor, (juce::String("sway_") + knob).toRawUTF8()) != nullptr,
-              (juce::String("The Sway card is missing ") + knob).toRawUTF8());
-    check(value(processor, "sway_active") == 1, "Inserting the Sway cartridge did not power it");
-    // Both of the knobs worth cabling have to be reachable by a cable, or the card is a mix decision again.
-    for (const auto* id : { "sway_pan", "sway_width", "sway_anchor", "sway_mix" })
-        check(rack::modulationKnobs.end() != std::find_if(rack::modulationKnobs.begin(), rack::modulationKnobs.end(),
-                                                          [id](const char* knob) { return juce::String(knob) == id; }),
-              (juce::String("No modulation target drives ") + id).toRawUTF8());
+    const auto cabled = [](const juce::String& id)
+    {
+        return rack::modulationKnobs.end() != std::find_if(rack::modulationKnobs.begin(),
+                                                           rack::modulationKnobs.end(),
+                                                           [&id](const char* k) { return id == k; });
+    };
+    for (const auto* knob : face)
+    {
+        const auto id = tag + "_" + knob;
+        check(find(editor, id.toRawUTF8()) != nullptr,
+              (juce::String("The ") + tag + " card is missing " + knob + " from its face").toRawUTF8());
+        check(cabled(id), (juce::String("No modulation target drives ") + id).toRawUTF8());
+    }
+    for (const auto* knob : rest)
+        check(cabled(tag + "_" + knob),
+              (juce::String("No modulation target drives ") + tag + "_" + knob).toRawUTF8());
+    check(value(processor, (tag + "_active").toRawUTF8()) == 1,
+          (juce::String("Inserting the ") + tag + " cartridge did not power it").toRawUTF8());
     dispatch();
     if (argc > snapshotIndex)
         snapshot(editor, argv[snapshotIndex]);
@@ -2999,7 +3013,9 @@ int main(int argc, char** argv)
         checkFullRack(argc, argv);
         checkCardScreens(argc, argv, 34, 35, 36);
         checkPatchBay(argc, argv, 33);
-        checkSwayCard(argc, argv, 37);
+        checkStereoCard("sway", { "pan", "width", "anchor", "mix" }, {}, argc, argv, 37);
+        checkStereoCard("azimuth", { "rotation", "width", "asymmetry", "shuffle" }, { "shuffle_hz", "mix" },
+                        argc, argv, 38);
         checkPigmentCard();
         checkLogoFlip(argc, argv);
         checkShapePage(argc, argv);

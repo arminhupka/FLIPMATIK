@@ -68,10 +68,15 @@ public:
 
         // One pole, so the anchor is a slope rather than a wall; what it takes out of the side it puts back in
         // the middle, which is the whole point -- nothing is lost, it is only moved to where it is safe.
-        const auto coefficient = static_cast<float>(1.0 - std::exp(-2.0 * juce::MathConstants<double>::pi
-                                                                   * anchorHz / sampleRate));
-        anchored[0] += coefficient * (side - anchored[0]);
-        const auto held = anchored[0];
+        //
+        // Trapezoidal, not the usual `state += coeff * (x - state)`. That form is impulse-invariant and its
+        // phase runs away towards Nyquist, so what it hands back high up is partly in phase with the input
+        // rather than a quarter turn behind it -- which here means the anchor quietly narrows frequencies it
+        // was told to leave alone. See the same note in Azimuth.h, where it was measured.
+        const auto g = std::tan(juce::MathConstants<float>::pi * anchorHz / static_cast<float>(sampleRate));
+        const auto step = (side - anchored[0]) * g / (1.0f + g);
+        const auto held = anchored[0] + step;
+        anchored[0] = held + step;
         side = (side - held) * spread + held * std::min(spread, 1.0f);
 
         // Constant power, so a sound swept across the field keeps its weight instead of dipping in the middle.

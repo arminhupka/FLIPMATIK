@@ -1730,7 +1730,8 @@ constexpr std::array<FeatureKnobs, editorModuleCount> featured {{
     {{ "mutation", "stages", "scatter", "mix" }},
     {{ "obedience", "tension", "fracture", "mix" }},
     {{ "reaction", "connections", "purity", "mix" }},
-    {{ "pan", "width", "anchor", "mix" }}
+    {{ "pan", "width", "anchor", "mix" }},
+    {{ "rotation", "width", "asymmetry", "shuffle" }}
 }};
 static_assert(featured.back().knobs[0] != nullptr, "every card needs its four face knobs named");
 

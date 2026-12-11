@@ -29,6 +29,7 @@
 #include "TimeDebt.h"
 #include "Alloy.h"
 #include "Sway.h"
+#include "Azimuth.h"
 #include "Feral.h"
 #include "Ricochet.h"
 #include "FalseMemory.h"
@@ -176,6 +177,9 @@ enum Parameter
     // the registration order, so nothing may be inserted mid-list.
     swayActive, swayPan, swayWidth, swayAnchor, swayMix,
     swayTap, swayFeed, swayDryDot, swayWetDot,
+    // Azimuth. Appended after Sway for the same reason Sway was appended after Alloy.
+    azimuthActive, azimuthRotation, azimuthWidth, azimuthAsymmetry, azimuthShuffle, azimuthShuffleHz,
+    azimuthMix, azimuthTap, azimuthFeed, azimuthDryDot, azimuthWetDot,
     parameterCount
 };
 
@@ -291,7 +295,9 @@ constexpr std::array<const char*, parameterCount> parameterIds
     "falsememory_space",
     "main_return", "main_pan",
     "sway_active", "sway_pan", "sway_width", "sway_anchor", "sway_mix",
-    "sway_tap", "sway_feed", "sway_dry_dot", "sway_wet_dot"
+    "sway_tap", "sway_feed", "sway_dry_dot", "sway_wet_dot",
+    "azimuth_active", "azimuth_rotation", "azimuth_width", "azimuth_asymmetry", "azimuth_shuffle",
+    "azimuth_shuffle_hz", "azimuth_mix", "azimuth_tap", "azimuth_feed", "azimuth_dry_dot", "azimuth_wet_dot"
 };
 
 enum Module
@@ -300,7 +306,7 @@ enum Module
     reverseModule, reverbModule, stretchModule, vhsModule, grainModule, spectralModule, convolutionModule, resonatorModule,
     vocoderModule, pitchModule, destructorModule, tonewheelModule, slurryModule, compressorModule, pigmentModule,
     cellModule, riptideModule, paradoxModule, moodringModule, timeDebtModule, ricochetModule,
-    falseMemoryModule, moltingModule, feralModule, alloyModule, swayModule, moduleCount
+    falseMemoryModule, moltingModule, feralModule, alloyModule, swayModule, azimuthModule, moduleCount
 };
 using ChainOrder = std::array<Module, moduleCount>;
 // The chain as it runs. A custom rack holds at most cartridgeSlots cards, but a preset's fixed rack runs every effect
@@ -312,7 +318,7 @@ constexpr std::array cartridgePrefixes { "tape_", "tremolo_", "saturation_", "re
                                          "convolution_", "resonator_", "vocoder_", "pitch_", "distortion_",
                                          "tonewheel_", "slurry_", "compressor_", "pigment_", "cell_",
                                          "riptide_", "paradox_", "moodring_", "timedebt_", "ricochet_",
-                                         "falsememory_", "molting_", "feral_", "alloy_", "sway_" };
+                                         "falsememory_", "molting_", "feral_", "alloy_", "sway_", "azimuth_" };
 // The modules that existed when the patch buses were added. Their Tap and Feed were registered in one loop; a
 // module appended after them registers its own pair in its own block, so no earlier parameter ever moves.
 constexpr size_t patchedModules = compressorModule + 1;
@@ -322,13 +328,13 @@ constexpr std::array<Parameter, moduleCount> tapParameters {
     reverseTap, reverbTap, stretchTap, vhsTap, grainTap, spectralTap,
     convolutionTap, resonatorTap, vocoderTap, pitchTap, distortionTap, tonewheelTap,
     slurryTap, compressorTap, pigmentTap, cellTap, riptideTap, paradoxTap, moodringTap,
-    timeDebtTap, ricochetTap, falseMemoryTap, moltingTap, feralTap, alloyTap, swayTap };
+    timeDebtTap, ricochetTap, falseMemoryTap, moltingTap, feralTap, alloyTap, swayTap, azimuthTap };
 constexpr std::array<Parameter, moduleCount> feedParameters {
     tapeFeed, tremoloFeed, saturationFeed, resamplerFeed, chorusFeed, delayFeed,
     reverseFeed, reverbFeed, stretchFeed, vhsFeed, grainFeed, spectralFeed,
     convolutionFeed, resonatorFeed, vocoderFeed, pitchFeed, distortionFeed, tonewheelFeed,
     slurryFeed, compressorFeed, pigmentFeed, cellFeed, riptideFeed, paradoxFeed, moodringFeed,
-    timeDebtFeed, ricochetFeed, falseMemoryFeed, moltingFeed, feralFeed, alloyFeed, swayFeed };
+    timeDebtFeed, ricochetFeed, falseMemoryFeed, moltingFeed, feralFeed, alloyFeed, swayFeed, azimuthFeed };
 
 // The dry and wet level of each module, in Module order, so the chain can read them by index.
 constexpr std::array<Parameter, moduleCount> dryParameters {
@@ -338,7 +344,7 @@ constexpr std::array<Parameter, moduleCount> dryParameters {
     convolutionDryDot, resonatorDryDot, vocoderDryDot, pitchDryDot,
     distortionDryDot, tonewheelDryDot, slurryDryDot, compressorDryDot,
     pigmentDryDot, cellDryDot, riptideDryDot, paradoxDryDot, moodringDryDot,
-    timeDebtDryDot, ricochetDryDot, falseMemoryDryDot, moltingDryDot, feralDryDot, alloyDryDot, swayDryDot };
+    timeDebtDryDot, ricochetDryDot, falseMemoryDryDot, moltingDryDot, feralDryDot, alloyDryDot, swayDryDot, azimuthDryDot };
 constexpr std::array<Parameter, moduleCount> wetParameters {
     tapeWetDot, tremoloWetDot, saturationWetDot, resamplerWetDot,
     chorusWetDot, delayWetDot, reverseWetDot, reverbWetDot,
@@ -346,7 +352,7 @@ constexpr std::array<Parameter, moduleCount> wetParameters {
     convolutionWetDot, resonatorWetDot, vocoderWetDot, pitchWetDot,
     distortionWetDot, tonewheelWetDot, slurryWetDot, compressorWetDot,
     pigmentWetDot, cellWetDot, riptideWetDot, paradoxWetDot, moodringWetDot,
-    timeDebtWetDot, ricochetWetDot, falseMemoryWetDot, moltingWetDot, feralWetDot, alloyWetDot, swayWetDot };
+    timeDebtWetDot, ricochetWetDot, falseMemoryWetDot, moltingWetDot, feralWetDot, alloyWetDot, swayWetDot, azimuthWetDot };
 
 // Each card's own Mix, in Module order, so the rack can recover what the card actually added rather than
 // guessing at it. `parameterCount` means the card has no Mix of its own: its output IS its effect, with no
@@ -358,7 +364,7 @@ constexpr std::array<Parameter, moduleCount> mixParameters {
     convolutionMix, resonatorMix, vocoderMix, pitchMix,
     distortionMix, parameterCount, slurryMix, compressorMix,
     pigmentMix, cellMix, riptideMix, paradoxMix, moodringMix,
-    timeDebtMix, ricochetMix, falseMemoryMix, moltingMix, feralMix, alloyMix, swayMix };
+    timeDebtMix, ricochetMix, falseMemoryMix, moltingMix, feralMix, alloyMix, swayMix, azimuthMix };
 
 constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationActive, resamplerActive,
                                         chorusActive, delayActive, reverseActive, reverbActive, stretchActive,
@@ -367,7 +373,7 @@ constexpr std::array enabledParameters { tapeActive, tremoloActive, saturationAc
                                         tonewheelActive, slurryActive, compressorActive, pigmentActive,
                                         cellActive, riptideActive, paradoxActive, moodringActive,
                                         timeDebtActive, ricochetActive, falseMemoryActive, moltingActive,
-                                        feralActive, alloyActive, swayActive };
+                                        feralActive, alloyActive, swayActive, azimuthActive };
 // Sessions saved before version 11 packed a custom rack of up to 12 cards into one 64-bit word: 5 bits per slot
 // (instance + 2; 0 ends the list, 1 is an empty slot), with the top bit marking the rack as custom.
 constexpr uint64_t legacyCustomRack = uint64_t{1} << 63;
@@ -526,6 +532,7 @@ struct EffectBank
     rack::Feral feralEffect;
     rack::Alloy alloyEffect;
     rack::Sway swayEffect;
+    rack::Azimuth azimuthEffect;
     rack::AnalogMotion analogMotion;
     std::array<juce::SmoothedValue<float>, moduleCount> moduleWet;
     // A cartridge just put into the rack swells in from silence while its card drops out of the dock, instead of
@@ -1199,6 +1206,23 @@ juce::AudioProcessorValueTreeState::ParameterLayout parameters()
     number(swayDryDot, "Sway Dry Level", "%", 0, 100, .1f, 100);
     number(swayWetDot, "Sway Wet Level", "%", 0, 100, .1f, 100);
 
+    // Azimuth. See Source/Dsp/Azimuth.h. Width's unity is 100%, not the middle of the range, because this card
+    // follows the imager convention a balance engineer already knows rather than Sway's knob-centred one.
+    toggle(azimuthActive, "Azimuth Active", false);
+    // Unitless -100..100, like Pan and Asymmetry, not degrees. An imager conventionally reads in degrees, but
+    // the readout double-encodes the degree sign (it comes out "A\xc2\xb0"), and every other directional control
+    // in this rack is already a bare -100..100. Matching them beats a broken glyph.
+    number(azimuthRotation, "Azimuth Rotation", "", -100, 100, .1f, 0);
+    number(azimuthWidth, "Azimuth Width", "%", -100, 200, .1f, 100);
+    number(azimuthAsymmetry, "Azimuth Asymmetry", "", -100, 100, .1f, 0);
+    number(azimuthShuffle, "Azimuth Shuffle", "%", 0, 100, .1f, 0);
+    number(azimuthShuffleHz, "Azimuth Shuffle Freq", "Hz", 100, 2000, 1, 700, 400);
+    number(azimuthMix, "Azimuth Mix", "%", 0, 100, .1f, 100);
+    choice(azimuthTap, "Azimuth Tap", { "Off", "A", "B", "A only", "B only" }, 0);
+    choice(azimuthFeed, "Azimuth Feed", { "Main", "A", "B" }, 0);
+    number(azimuthDryDot, "Azimuth Dry Level", "%", 0, 100, .1f, 100);
+    number(azimuthWetDot, "Azimuth Wet Level", "%", 0, 100, .1f, 100);
+
     number(spectralLow, "Prism Low", "Hz", 20, 2000, 1, 20, 300);
     number(spectralHigh, "Prism High", "Hz", 500, 20000, 1, 20000, 2000);
     // A bus carries the wet of every card that taps it, so where it lands in the stereo field is a mix decision
@@ -1303,6 +1327,7 @@ public:
             bank.feralEffect.prepare(sampleRate, feralControls(routed, layer));
             bank.alloyEffect.prepare(sampleRate, alloyControls(routed, layer));
             bank.swayEffect.prepare(sampleRate, swayControls(routed, layer));
+            bank.azimuthEffect.prepare(sampleRate, azimuthControls(routed, layer));
             for (size_t i = 0; i < enabledParameters.size(); ++i)
             {
                 rack::initialise(bank.moduleWet[i], sampleRate, value(enabledParameters[i], layer), powerSeconds);
@@ -2654,6 +2679,7 @@ private:
                 case feralModule: bank.feralEffect.process(frame, channelCount, wet); break;
                 case alloyModule: bank.alloyEffect.process(frame, channelCount, wet); break;
                 case swayModule: bank.swayEffect.process(frame, channelCount, wet); break;
+                case azimuthModule: bank.azimuthEffect.process(frame, channelCount, wet); break;
                 case moduleCount: jassertfalse; break;
             }
             // The card's dry and its wet, told apart properly.
@@ -2811,6 +2837,7 @@ private:
         bank.feralEffect.setTargets(feralControls(routed, layer));
         bank.alloyEffect.setTargets(alloyControls(routed, layer));
         bank.swayEffect.setTargets(swayControls(routed, layer));
+        bank.azimuthEffect.setTargets(azimuthControls(routed, layer));
     }
     float globalPitchAmount() const { return value(globalPitch) + .01f * value(globalDetune); }
 
@@ -2868,6 +2895,7 @@ private:
         result[feralModule] = feralModule;
         result[alloyModule] = alloyModule;
         result[swayModule] = swayModule;
+        result[azimuthModule] = azimuthModule;
         return result;
     }
 
@@ -3238,6 +3266,20 @@ private:
         c.width = route(percent(swayWidth, layer), m, rack::swayWidthTarget, 0, 1);
         c.anchorHz = route(value(swayAnchor, layer), m, rack::swayAnchorTarget, 20, 500);
         c.mix = route(percent(swayMix, layer), m, rack::swayMixTarget, 0, 1);
+        return c;
+    }
+
+    rack::AzimuthControls azimuthControls(const rack::ModOffsets& m, int layer = 0) const
+    {
+        rack::AzimuthControls c;
+        // +-100 is the whole turn -- 45 degrees of it, at which point a centred sound has arrived fully on one
+        // side and there is nowhere further for it to go.
+        c.rotation = route(percent(azimuthRotation, layer), m, rack::azimuthRotationTarget, -1, 1);
+        c.width = route(percent(azimuthWidth, layer), m, rack::azimuthWidthTarget, -1, 2);
+        c.asymmetry = route(percent(azimuthAsymmetry, layer), m, rack::azimuthAsymmetryTarget, -1, 1);
+        c.shuffle = route(percent(azimuthShuffle, layer), m, rack::azimuthShuffleTarget, 0, 1);
+        c.shuffleHz = route(value(azimuthShuffleHz, layer), m, rack::azimuthShuffleHzTarget, 100, 2000);
+        c.mix = route(percent(azimuthMix, layer), m, rack::azimuthMixTarget, 0, 1);
         return c;
     }
 

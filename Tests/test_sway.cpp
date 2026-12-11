@@ -131,7 +131,11 @@ void verifyTheAnchorHoldsTheBottom()
 
     const auto high = run(wide, 5000, 1.0f, .4f);
     const auto plainHigh = run({}, 5000, 1.0f, .4f);
-    check(near(high.side, 2 * plainHigh.side, .05),
+    // A tenth of a percent, not the five percent this once allowed: the Anchor's pole is trapezoidal, so what
+    // it hands back at 5 kHz is a quarter turn behind the input and cancels out of the width almost exactly.
+    // Loosen this and the impulse-invariant pole, which narrowed frequencies it was told to leave alone, walks
+    // back in unnoticed.
+    check(near(high.side, 2 * plainHigh.side, .001),
           "With the Anchor at 200 Hz a 5 kHz tone should still widen fully, and gave "
           + std::to_string(high.side) + " against " + std::to_string(2 * plainHigh.side));
 

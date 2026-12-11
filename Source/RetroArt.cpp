@@ -35,7 +35,7 @@ struct Theme
 };
 
 // Panel colours follow the original hand-painted finishes.
-constexpr std::array<juce::uint32, 32> faceColours {
+constexpr std::array<juce::uint32, 33> faceColours {
     0xffc8b38c, 0xff8a3a2c, 0xff9c7040, 0xff44515b, 0xffc2581c, 0xff4e3444, 0xff5a613d, 0xff3c5a5f, 0xff2d2b52,
     0xff2b2e33, 0xff1f4a3b, 0xff2b2a5c, 0xff5b2e1c, 0xffd8c8a2, 0xff1f3d4a, 0xff4b1d3f, 0xff1b1b1f, 0xff4a2f1e, 0xff26361a,
     0xff53121f, 0xff14161c, 0xffa81c14, 0xff7fae9f,
@@ -43,7 +43,7 @@ constexpr std::array<juce::uint32, 32> faceColours {
     0xff1a2742, 0xff2f7f99,
     0xff6a5a7a, 0xff1d6b5a,
     0xff5a2414, 0xff20405c,
-    0xff3a3f5c };
+    0xff3a3f5c, 0xff6b5520 };
 // Which ink a card's captions are printed in, and the proof that they can be read. A card's panel colour is
 // chosen for the card; the ink is then chosen for the panel, and getting that second choice wrong does not
 // crash anything or fail any test -- it just leaves every caption on the card a shade off its own background.
@@ -72,7 +72,7 @@ constexpr std::array<bool, faceColours.size()> creamInk {
     true,  true,  true,  false, false, true,  true,  true,
     true,  true,
     true,  true,
-    true };
+    true,  true };
 constexpr int inkContrast(size_t card)
 {
     return apart(brightnessOf(faceColours[card]), brightnessOf(creamInk[card] ? creamArgb : inkArgb));
@@ -88,7 +88,7 @@ static_assert(everyCardCanBeRead(),
               "A card's captions cannot be read on its own panel. Either flip its entry in creamInk, or pick "
               "a lighter or darker panel for it in faceColours.");
 
-constexpr std::array<juce::uint32, 32> inspectorColours {
+constexpr std::array<juce::uint32, 33> inspectorColours {
     0xff4c443f, 0xff4d393a, 0xff4a3c31, 0xff384044, 0xff4f3e30, 0xff403742, 0xff3e4238, 0xff2f4044, 0xff2c2a42,
     0xff2a2d31, 0xff233a32, 0xff29284a, 0xff3e2a22, 0xff4a4237, 0xff22343c, 0xff3a2233, 0xff2a2224, 0xff33221a, 0xff1d2a14,
     0xff3a2026, 0xff1f2230, 0xff472220, 0xff3c4f48,
@@ -122,6 +122,10 @@ const Colour alloyNavy { 0xff0d1a2a };
 // is where the sound is anchored, the sides are how far either way it is allowed to go.
 const Colour swayCentre { 0xffd6dcff };
 const Colour swayEdge { 0xff5f7bd8 };
+// Azimuth: brass and its lit face. An instrument, not a mix control -- the card is named for the angle a
+// sextant reads, and it is the one card in the rack you set by looking at something.
+const Colour azimuthBrass { 0xffd9a94e };
+const Colour azimuthFace { 0xff7fe6c4 };
 
 // The VHS sleeve's rainbow, red through blue.
 constexpr std::array<juce::uint32, 5> vhsRainbow { 0xffe8362f, 0xfff28c1c, 0xfff5cf1d, 0xff3fb24c, 0xff2c7fd6 };
@@ -1621,6 +1625,52 @@ void labelArt(juce::Graphics& g, AreaF a, size_t effect)
             }
             break;
         }
+        case 32: // Azimuth: a goniometer face, with the trace leaning because the image has been turned.
+        {
+            // The vector display is the imager's own picture, and no other card in the rack is read by looking
+            // at something, so nothing here has to be invented to keep it distinct.
+            verticalFill(g, a, Colour(0xff1d1708), Colour(0xff090702));
+            g.fillRect(a);
+            const auto eye = at(.58f, .5f);
+            const auto reach = h * .42f;
+            // The diamond: L and R on the two diagonals, mono up the middle, out-of-phase across it.
+            Path frame;
+            frame.startNewSubPath(eye.x, eye.y - reach);
+            frame.lineTo(eye.x + reach, eye.y);
+            frame.lineTo(eye.x, eye.y + reach);
+            frame.lineTo(eye.x - reach, eye.y);
+            frame.closeSubPath();
+            g.setColour(Colour(0xff2a2113));
+            g.fillPath(frame);
+            stroke(frame, h * .022f, azimuthBrass.withAlpha(.75f));
+            g.setColour(azimuthBrass.withAlpha(.35f));
+            g.drawLine(eye.x - reach, eye.y, eye.x + reach, eye.y, h * .014f);
+            g.drawLine(eye.x, eye.y - reach, eye.x, eye.y + reach, h * .014f);
+            // The trace, leaning off the vertical: a stereo image that has been turned, which is the card's
+            // first knob doing the one thing a pan cannot.
+            const auto lean = .42f;
+            const auto along = juce::Point<float>(std::sin(lean), -std::cos(lean));
+            const auto across = juce::Point<float>(along.y, -along.x);
+            for (int ring = 3; ring >= 0; --ring)
+            {
+                const auto step = static_cast<float>(ring);
+                const auto longAxis = reach * (.30f + .20f * step);
+                const auto shortAxis = reach * (.10f + .11f * step);
+                Path trace;
+                for (int point = 0; point <= 36; ++point)
+                {
+                    const auto t = juce::MathConstants<float>::twoPi * static_cast<float>(point) / 36.f;
+                    const auto p = eye + along * (std::cos(t) * longAxis) + across * (std::sin(t) * shortAxis);
+                    if (point == 0) trace.startNewSubPath(p); else trace.lineTo(p);
+                }
+                trace.closeSubPath();
+                g.setColour(azimuthFace.withAlpha(.16f + .22f * (3.f - step)));
+                g.fillPath(trace);
+            }
+            g.setColour(Colour(0xffeafff6));
+            g.fillEllipse(eye.x - h * .035f, eye.y - h * .035f, h * .07f, h * .07f);
+            break;
+        }
         default: // Reverb: nested rooms fading into the distance.
         {
             g.setColour(Colour(0xfffcd7ae));
@@ -2826,6 +2876,41 @@ void swayField(juce::Graphics& g, AreaF band, juce::Random& random)
     }
 }
 
+// Azimuth's rule: brass running out from a lit centre to both edges, which is the axis its whole face is
+// built on.
+void azimuthRule(juce::Graphics& g, float x0, float x1, float y)
+{
+    g.setColour(Colours::black.withAlpha(.45f));
+    g.drawLine(x0, y + 1.2f, x1, y + 1.2f, 1.f);
+    ColourGradient axis(azimuthBrass, x0, y, azimuthBrass, x1, y, false);
+    axis.addColour(.5, azimuthFace);
+    g.setGradientFill(axis);
+    g.drawLine(x0, y, x1, y, 1.8f);
+}
+
+// The correlation scale an imager is read on: -1 at the left, +1 at the right, zero in the middle, and a needle
+// sitting off centre because a needle at rest says nothing about what the card is for.
+void azimuthRow(juce::Graphics& g, AreaF band, juce::Random& random)
+{
+    const auto base = band.getBottom() - 1.f;
+    g.setColour(azimuthBrass.withAlpha(.5f));
+    g.drawLine(band.getX(), base, band.getRight(), base, 1.f);
+    const auto ticks = juce::jmax(4, static_cast<int>(band.getWidth() / 15.f));
+    for (int tick = 0; tick <= ticks; ++tick)
+    {
+        const auto out = static_cast<float>(tick) / static_cast<float>(ticks);
+        const auto x = band.getX() + out * band.getWidth();
+        const auto major = tick == 0 || tick == ticks || tick * 2 == ticks;
+        g.setColour(azimuthBrass.withAlpha(major ? .85f : .4f));
+        g.fillRect(AreaF(x - .7f, base - band.getHeight() * (major ? .75f : .4f), 1.4f,
+                         band.getHeight() * (major ? .75f : .4f)));
+    }
+    const auto needle = band.getX() + band.getWidth() * (.5f + .22f * (.4f + .6f * random.nextFloat()));
+    g.setColour(azimuthFace.withAlpha(.9f));
+    g.fillRect(AreaF(needle - 1.1f, base - band.getHeight(), 2.2f, band.getHeight()));
+    g.fillEllipse(needle - 2.1f, base - band.getHeight() - 2.1f, 4.2f, 4.2f);
+}
+
 void moltRule(juce::Graphics& g, float x0, float x1, float y)
 {
     g.setColour(Colours::black.withAlpha(.45f));
@@ -3069,7 +3154,7 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
                                                                      11.f, 7.f, 13.f, 9.f, 15.f, 10.f, 12.f, 9.f,
                                                                      6.f, 11.f, 9.f, 10.f, 7.f, 13.f, 15.f,
                                                                      11.f, 14.f, 10.f, 12.f, 9.f, 13.f,
-                                                                     7.f, 16.f, 12.f };
+                                                                     7.f, 16.f, 12.f, 9.f };
     // This list was four entries short of its own size, so Paradox, Moodring, TIME DEBT and RICOCHET read a
     // zero out of the tail and drew square plates while every other card's were rounded. It is the same defect
     // the list in cartridge() carries a static_assert against; this one now has its own.
@@ -3490,6 +3575,19 @@ void face(juce::Graphics& g, Area area, size_t effect, float dividerPosition)
                 swayRule(g, face.getX(), face.getRight(), split);
                 swayField(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f),
                           random);
+                break;
+            }
+            case 32: // Azimuth: brass flake under a dark header, its own rule and the correlation scale.
+            {
+                metalFlake(g, body, colour, random, 1400);
+                verticalFill(g, header, Colour(0xff2a2113), Colour(0xff0e0a04));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.12f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                azimuthRule(g, face.getX(), face.getRight(), split);
+                azimuthRow(g, AreaF(face.getX() + 14 * sx, face.getBottom() - 15.f, face.getWidth() - 28 * sx, 10.f),
+                           random);
                 break;
             }
             case 24: // Moodring: plum flake under a near-black header, a glowing rule and the twelve classes.
@@ -4354,7 +4452,7 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
                                                                      8.f, 13.f, 11.f, 12.f, 9.f, 15.f, 17.f,
                                                                      13.f, 16.f, 12.f, 14.f,
                                                                      13.f, 15.f,
-                                                                     9.f, 18.f, 14.f };
+                                                                     9.f, 18.f, 14.f, 11.f };
     static_assert(corners.back() > 0.f, "every effect needs a corner radius; the last entry is still unset");
     const auto e = safeEffect(effect);
     const auto whole = area.toFloat().reduced(1);
@@ -4656,6 +4754,16 @@ void inspectorPlate(juce::Graphics& g, Area area, size_t effect)
                 g.fillRect(header);
                 swayRule(g, face.getX(), face.getRight(), split);
                 swayField(g, bottomBand.reduced(14, 1), random);
+                break;
+            case 32: // Azimuth: brass flake under a dark header, its own rule and the correlation scale.
+                metalFlake(g, body, colour, random, 1400);
+                verticalFill(g, header, Colour(0xff2a2113), Colour(0xff0e0a04));
+                g.fillRect(header);
+                g.setGradientFill(ColourGradient(Colours::white.withAlpha(.12f), 0, header.getY(),
+                                                 Colours::transparentWhite, 0, header.getCentreY(), false));
+                g.fillRect(header);
+                azimuthRule(g, face.getX(), face.getRight(), split);
+                azimuthRow(g, bottomBand.reduced(14, 1), random);
                 break;
             case 24: // Moodring: plum flake under a near-black header, a glowing rule and the twelve classes.
                 metalFlake(g, body, colour, random, 2600);
