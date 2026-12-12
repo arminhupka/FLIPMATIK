@@ -520,10 +520,14 @@ public:
         // Added after the rest so no earlier parameter moves: how the sequencer counts its steps.
         choice("seq_unit", "SEQ Unit", { "%", "Semitones", "Octaves" }, 0);
 
-        // Added after that, for the same reason: the XY pad's travelling path. Off by default, and at rest it
-        // leaves the pad doing exactly what it did before the path existed, so a session saved without these
-        // opens unchanged.
-        toggle("xy_path", "XY Path", false);
+        // Added after that, for the same reason: the XY pad's travelling path.
+        //
+        // On by default, by request. Note what that costs: a session saved before this parameter existed has no
+        // stored value for it and so takes the default, which means the path starts travelling in sessions that
+        // were built without one. Wherever the X or Y jack is patched, those sessions will not sound as they did
+        // -- Size defaults to 45%, so the pad's output orbits rather than sitting where it was left. Switching
+        // this back to false restores them.
+        toggle("xy_path", "XY Path", true);
         number("xy_size", "XY Size", { 0, 100, .1f }, 45);
         // No unit. The readout double-encodes a degree sign -- it comes out "A\xc2\xb0" -- which is why the
         // imager's own rotation is unitless too; see the note on it in RackProcessor.
