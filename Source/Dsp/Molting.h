@@ -163,11 +163,13 @@ public:
         initialise(scatter, sampleRate, juce::jlimit(0.0f, 1.0f, controls.scatter), .05);
         initialise(mix, sampleRate, juce::jlimit(0.0f, 1.0f, controls.mix), .02);
         initialise(ready, sampleRate, present ? 1.0f : 0.0f, .02);
+        sleep.prepare(sampleRate);
         setTargets(controls);
     }
 
     void beginBlock(MoltingControls controls, const juce::AudioPlayHead* playHead)
     {
+        sleep.beginBlock(playHead);
         if (playHead != nullptr)
             if (const auto position = playHead->getPosition())
             {
@@ -253,12 +255,23 @@ public:
         const auto living = lifetime.getNextValue();
         const auto spread = scatter.getNextValue();
         const auto blend = mix.getNextValue() * juce::jlimit(0.0f, 1.0f, wet);
-        const auto gate = ready.getNextValue();
+        const auto gate = ready.getNextValue() * sleep.gate();
 
         const auto left = samples[0], right = samples[static_cast<size_t>(channelCount > 1 ? 1 : 0)];
 
         if (capture.write(left, right, phraseSamples()))
             onNewBank(depth, living, spread);
+
+        // Molting's trigger clock runs off its own phrase, not off the input, so once a bank is learned the card
+        // goes on starting voices for as long as it is seated -- into a stopped session included. The sleep gate
+        // above is what stops that; see TransportSleep for why it takes two tests to cover both ways of working.
+        sleep.observe(left, right);
+        // Faded out and with nothing to answer: drop what was sounding and put the clock back to the top of the
+        // phrase, so the song running again brings the card in at a phrase boundary rather than halfway through
+        // a voice it was holding when everything stopped. Safe to do abruptly only because the gate is already
+        // down -- the wet layer is fully faded here, so there is nothing left to click.
+        if (gate <= 1.0e-4f && sleep.sleeping())
+            goQuiet();
 
         // Mutation at zero is the aligned baseline, exactly. Not "almost the input with a quiet transformed
         // layer under it" -- the same samples. A card whose zero setting is not its input has no honest reference
@@ -439,6 +452,19 @@ private:
     }
 
     // ---- planning --------------------------------------------------------------------------------------------
+
+    void goQuiet()
+    {
+        for (auto& voice : voices)
+            voice = {};
+        for (auto& piece : fragments)
+            piece = {};
+        position = 0;
+        playhead = 0;
+        // The polyphony scale is smoothed, so it has to be put back with them: left where eight voices had
+        // driven it, the first voice of the next phrase would come in at an eighth of its level and climb.
+        voiceScale = 1.0f;
+    }
 
     void onNewBank(float depth, float living, float spread)
     {
@@ -1276,6 +1302,7 @@ private:
     Trace trace {};
 
     juce::SmoothedValue<float> mutation, lifetime, scatter, mix, ready;
+    TransportSleep sleep;
     float stageChoice = .5f, protection = .5f;
     int captureChoice = 2, seedChoice = 1, rangeChoice = 1, familyChoice = 0, retriggerChoice = 0;
     bool present = false, locked = false, wasLocked = false;

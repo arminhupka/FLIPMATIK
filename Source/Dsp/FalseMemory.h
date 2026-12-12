@@ -215,9 +215,7 @@ public:
         toneNow = juce::jlimit(0.0f, 1.0f, controls.tone);
         spaceNow = juce::jlimit(0.0f, 1.0f, controls.space);
         initialise(ready, sampleRate, present ? 1.0f : 0.0f, .02);
-        initialise(awake, sampleRate, 0.0f, .12);
-        inputPeak = 0;
-        quietSamples = 0;
+        sleep.prepare(sampleRate);
         setTargets(controls);
     }
 
@@ -226,7 +224,7 @@ public:
         // Whether the host's transport is running, so a card that generates its own material stops when the
         // song stops. Hosts that report no position at all (and plug-ins driven live, with no transport to
         // speak of) fall through to the silence test in process(), which needs no host at all.
-        hostKnowsTransport = false;
+        sleep.beginBlock(playHead);
         if (playHead != nullptr)
             if (const auto position = playHead->getPosition())
             {
@@ -234,8 +232,6 @@ public:
                     tempo = juce::jlimit(20.0, 400.0, *bpm);
                 if (const auto signature = position->getTimeSignature())
                     beatsPerBar = juce::jmax(1, signature->numerator);
-                hostKnowsTransport = true;
-                hostPlaying = position->getIsPlaying();
             }
         setTargets(controls);
 
@@ -350,7 +346,7 @@ public:
         const auto rearranging = rearrange.getNextValue();
         const auto inheriting = inherit.getNextValue();
         const auto blend = mix.getNextValue() * juce::jlimit(0.0f, 1.0f, wet);
-        const auto gate = ready.getNextValue() * awake.getNextValue();
+        const auto gate = ready.getNextValue() * sleep.gate();
         textureNow = texture.getNextValue();
         toneNow = tone.getNextValue();
         spaceNow = space.getNextValue();
@@ -363,26 +359,12 @@ public:
 
         // Does the card have anything to answer? A recipe plays forever once it exists -- that is what makes the
         // card a card -- so without this it was still playing a remembered bar into a stopped session, which
-        // reads as a stuck plug-in rather than as a memory.
-        //
-        // Two tests, because neither alone covers both ways of working. The host's transport is the fast one: a
-        // stop fades the card out in about a tenth of a second, which is as quick as the rest of the rack. Hosts
-        // that report nothing, and live playing with the transport parked, fall back on the input itself going
-        // quiet -- a peak follower rather than the instantaneous level (the power of a sine passes through zero
-        // twice a cycle, which would declare silence in the middle of a note), and then a hold of half a second
-        // before sleeping, so a rest inside a phrase does not cut the card off. That hold is also why Space 0 is
-        // still free to fill the gaps it is there to fill.
-        const auto power = std::sqrt(.5f * (left * left + right * right));
-        inputPeak = power > inputPeak ? power : inputPeak + (power - inputPeak) * peakRelease();
-        const auto hold = static_cast<int>(sampleRate * .5);
-        // Clamped as well as counted: a session left open overnight would otherwise run the counter past what an
-        // int holds, and a wrap to a negative number would wake the card up in front of nothing.
-        quietSamples = inputPeak >= inputFloor ? 0 : juce::jmin(quietSamples + 1, hold + 1);
-        const auto stopped = hostKnowsTransport && ! hostPlaying;
-        awake.setTargetValue(! stopped && quietSamples < hold ? 1.0f : 0.0f);
+        // reads as a stuck plug-in rather than as a memory. TransportSleep holds the two tests and why it takes
+        // both; the hold inside it is also why Space 0 is still free to fill the gaps it is there to fill.
+        sleep.observe(left, right);
         // Asleep and silent: the phrase goes back to its start, so when the song runs again the card comes in at
         // the top of the bar rather than halfway through a note it was holding when everything stopped.
-        if (gate <= 1.0e-4f && (stopped || quietSamples >= hold))
+        if (gate <= 1.0e-4f && sleep.sleeping())
             live = {};
 
         // Until a bank and a recipe exist the card is its own input and the screen says LEARNING. Answering with
@@ -1283,18 +1265,9 @@ private:
     Playback live {};
 
     juce::SmoothedValue<float> forget, rearrange, inherit, mix, ready, texture, tone, space;
-    // The sleep gate: how much of the generated phrase is heard. It is a ramp rather than a switch so that
-    // stopping the song fades the card out instead of cutting it off mid-grain.
-    juce::SmoothedValue<float> awake;
-    float inputPeak = 0;
-    int quietSamples = 0;
-    bool hostKnowsTransport = false, hostPlaying = true;
-    // Below this the input counts as nothing: -80 dBFS, under any noise floor a session actually has.
-    static constexpr float inputFloor = 1.0e-4f;
-
-    // The follower's release, as a one-pole coefficient: about 30 ms, so a note's decay is followed rather than
-    // chased, and the drop to silence is seen within a quarter of a second.
-    float peakRelease() const { return static_cast<float>(1.0 - std::exp(-1.0 / (sampleRate * .03))); }
+    // Whether the card is allowed to be sounding at all, and how much of the generated phrase is heard. Shared
+    // with MOLTING, which plays back what it captured the same way and ran on for the same reason.
+    TransportSleep sleep;
     // The render-time pair, held as plain values because the renderer is const and the offline harness has to
     // see exactly what the live path is using.
     float textureNow = .5f, toneNow = .5f, spaceNow = 1.0f;

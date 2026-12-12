@@ -21,6 +21,81 @@ inline double beatsForDivision(int note, int timing)
     return noteBeats[static_cast<size_t>(note)] * subdivisions[static_cast<size_t>(timing)];
 }
 
+// Should a card that generates its own material be sounding at all?
+//
+// Most cards answer an input, so when the input stops they stop. A card that plays back something it captured
+// has no such limit: the recipe plays forever once it exists, which is what makes the card a card, and is also
+// why one left seated goes on playing into a stopped session -- which reads as a stuck plug-in rather than as
+// an instrument.
+//
+// Two tests, because neither alone covers both ways of working. The host's transport is the fast one: a stop
+// fades the card out in about a tenth of a second, as quick as the rest of the rack. Hosts that report nothing,
+// and live playing with the transport parked, fall back on the input itself going quiet -- a peak follower
+// rather than the instantaneous level, since the power of a sine passes through zero twice a cycle and that
+// would declare silence in the middle of a note -- and then a hold of half a second before sleeping, so a rest
+// inside a phrase does not cut the card off.
+//
+// Used one sample at a time, in this order: gate() to advance the ramp and get this sample's level, observe()
+// to feed it the input, then sleeping() to decide whether a card that has fully faded may rewind itself.
+class TransportSleep
+{
+public:
+    void prepare(double rate)
+    {
+        sampleRate = juce::jmax(8000.0, rate);
+        // Starts asleep and ramps up, so a card seated mid-session does not answer with a block of whatever its
+        // buffers happened to hold.
+        initialise(awake, sampleRate, 0.0f, .12);
+        inputPeak = 0;
+        quietSamples = 0;
+        hostKnowsTransport = false;
+        hostPlaying = true;
+    }
+
+    void beginBlock(const juce::AudioPlayHead* playHead)
+    {
+        hostKnowsTransport = false;
+        if (playHead != nullptr)
+            if (const auto position = playHead->getPosition())
+            {
+                hostKnowsTransport = true;
+                hostPlaying = position->getIsPlaying();
+            }
+    }
+
+    // A ramp rather than a switch, so stopping the song fades the card out instead of cutting it off mid-grain.
+    float gate() { return awake.getNextValue(); }
+
+    void observe(float left, float right)
+    {
+        const auto power = std::sqrt(.5f * (left * left + right * right));
+        inputPeak = power > inputPeak ? power : inputPeak + (power - inputPeak) * release();
+        const auto hold = holdSamples();
+        // Clamped as well as counted: a session left open overnight would otherwise run the counter past what an
+        // int holds, and a wrap to a negative number would wake the card up in front of nothing.
+        quietSamples = inputPeak >= inputFloor ? 0 : juce::jmin(quietSamples + 1, hold + 1);
+        awake.setTargetValue(! sleeping() ? 1.0f : 0.0f);
+    }
+
+    bool sleeping() const { return stopped() || quietSamples >= holdSamples(); }
+    bool stopped() const { return hostKnowsTransport && ! hostPlaying; }
+
+private:
+    int holdSamples() const { return static_cast<int>(sampleRate * .5); }
+
+    // The follower's release, as a one-pole coefficient: about 30 ms, so a note's decay is followed rather than
+    // chased, and the drop to silence is seen within a quarter of a second.
+    float release() const { return static_cast<float>(1.0 - std::exp(-1.0 / (sampleRate * .03))); }
+
+    double sampleRate = 44100.0;
+    juce::SmoothedValue<float> awake;
+    float inputPeak = 0;
+    int quietSamples = 0;
+    bool hostKnowsTransport = false, hostPlaying = true;
+    // Below this the input counts as nothing: -80 dBFS, under any noise floor a session actually has.
+    static constexpr float inputFloor = 1.0e-4f;
+};
+
 struct TremoloControls
 {
     float depth, rate, shape;

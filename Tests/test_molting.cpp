@@ -250,17 +250,33 @@ Signal phrase(unsigned seed = 11)
 
 Signal silence(double seconds) { return Signal(static_cast<size_t>(rate * seconds), 0.0f); }
 
+// A transport that can be stopped. The card does not need one to work -- it keeps its own clock over the
+// captured phrase -- which is exactly why it has to be asked what it does when the song is not running.
+struct Transport : juce::AudioPlayHead
+{
+    bool playing = true;
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo info;
+        info.setBpm(120.0);
+        info.setIsPlaying(playing);
+        info.setPpqPosition(0.0);
+        info.setTimeSignature(TimeSignature { 4, 4 });
+        return info;
+    }
+};
+
 // Drives the card over an input and returns what came out, at a given block size so the stage clocks can be
 // checked against it.
 Frames run(rack::Molting& card, const Signal& input, rack::MoltingControls controls, int block = 256,
-           double extraSeconds = 0)
+           double extraSeconds = 0, const juce::AudioPlayHead* playHead = nullptr)
 {
     const auto total = input.size() + static_cast<size_t>(rate * extraSeconds);
     Frames out(total);
     for (size_t i = 0; i < total; ++i)
     {
         if (i % static_cast<size_t>(block) == 0)
-            card.beginBlock(controls, nullptr);
+            card.beginBlock(controls, playHead);
         const auto v = i < input.size() ? input[i] : 0.0f;
         std::array<float, 2> frame { v, v };
         card.process(frame, 2, 1.0f);
@@ -878,6 +894,69 @@ void itSurvivesEverything()
 }
 
 // MO-19. The parameters exist on the rack, with the ids a session will store.
+// How far the output departs from the dry input: the wet layer's own level, measured where the card is meant
+// to be heard and where it is meant to be gone. Taking the output's level alone would not do, because a sleeping
+// card still passes its input through -- silence is not what stopping sounds like, the input is.
+double departure(const Signal& out, const Signal& dry, size_t from, size_t count)
+{
+    auto sum = 0.0;
+    for (size_t i = from; i < from + count && i < out.size(); ++i)
+    {
+        const auto d = static_cast<double>(out[i]) - (i < dry.size() ? dry[i] : 0.0f);
+        sum += d * d;
+    }
+    return std::sqrt(sum / static_cast<double>(count));
+}
+
+// MO-22. The card stops when the song does. Its trigger clock runs off the captured phrase and not off the
+// input, so once a bank is learned it goes on starting voices for as long as it is seated -- which is what made
+// it keep playing into a stopped session. The input here stays loud throughout, so the silence test below
+// cannot be what quietens it: the host's transport is the only thing that changes.
+void itStopsWithTheTransport()
+{
+    const auto x = phrase();
+    rack::MoltingControls controls;
+    Transport transport;
+    auto card = std::make_unique<rack::Molting>();
+    card->prepare(rate, controls);
+    card->setPresent(true, true);
+    run(*card, x, controls, 256, 0, &transport);
+
+    const auto playing = mono(run(*card, x, controls, 256, 0, &transport));
+    const auto loud = departure(playing, x, 0, playing.size());
+    check(loud > 1.0e-3, "MOLTING was not playing anything to begin with: " + std::to_string(loud));
+
+    transport.playing = false;
+    const auto stopped = mono(run(*card, x, controls, 256, 0, &transport));
+    const auto late = departure(stopped, x, static_cast<size_t>(rate * 1.0), static_cast<size_t>(rate * 1.0));
+    std::cout << "  molting: playing at " << loud << ", a second after the stop at " << late << "\n";
+    check(late < loud * 1.0e-3,
+          "MOLTING kept playing with the transport stopped: " + std::to_string(late) + " against "
+              + std::to_string(loud));
+    check(card->activeVoices() == 0 && card->activeFragments() == 0,
+          "MOLTING was still holding voices with the transport stopped");
+}
+
+// MO-23. And where there is no transport to ask -- a host that reports nothing, or playing live with it parked
+// -- the input going quiet is the evidence instead. Half a second of hold first, so a rest inside a phrase does
+// not cut the card off, which is slow enough to leave a gap alone and quick enough that a stop is a tail.
+void itFallsQuietWhenTheInputDoes()
+{
+    const auto x = phrase();
+    rack::MoltingControls controls;
+    const auto card = learned(x, controls);
+    const auto playing = mono(run(*card, x, controls));
+    const auto loud = departure(playing, x, 0, playing.size());
+    check(loud > 1.0e-3, "MOLTING was not playing anything to begin with: " + std::to_string(loud));
+
+    const auto quiet = silence(2.5);
+    const auto after = mono(run(*card, quiet, controls));
+    const auto late = departure(after, quiet, static_cast<size_t>(rate * 1.5), static_cast<size_t>(rate * 1.0));
+    std::cout << "  molting: playing at " << loud << ", a second and a half into silence at " << late << "\n";
+    check(late < loud * 1.0e-3,
+          "MOLTING kept playing into silence: " + std::to_string(late) + " against " + std::to_string(loud));
+}
+
 void theCardsParametersExist()
 {
     const std::unique_ptr<juce::AudioProcessor> processor(createPluginFilter());
@@ -1132,6 +1211,8 @@ int main()
         { "the budgets hold", theBudgetsHold },
         { "antiphase is not silence", antiphaseIsNotSilence },
         { "lock and freeze are separate", lockAndFreezeAreSeparate },
+        { "it stops with the transport", itStopsWithTheTransport },
+        { "it falls quiet when the input does", itFallsQuietWhenTheInputDoes },
         { "it survives everything", itSurvivesEverything },
         { "the card's parameters exist", theCardsParametersExist },
     };
