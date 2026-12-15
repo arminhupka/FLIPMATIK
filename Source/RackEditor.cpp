@@ -1004,6 +1004,49 @@ constexpr float compactDividerPosition = 90.f / 513.f; // Engraved rule across e
 constexpr float cartridgeAspect = static_cast<float>(slotWidth - 2 * cavityInset)
     / (slotHeight - cavityTop - cavityBottom);
 
+// The bar across the top of a seated cartridge's dock, in three groups on one centre line:
+//
+//   [power] [dice]   ( A|B  |  D o   W o )   [panel] [eject]
+//
+// The left pair works the card, the right pair opens or removes it, and the sunken well between them holds what
+// can be patched: the bus lamps, then the two level dots, each a ring plus the socket a cable plugs into. The well
+// is centred in the room between the dice and the panel key, and its contents are centred in it, so the bar reads
+// as balanced whatever the card's width. The dock art paints the well from the same numbers, so the two cannot
+// drift apart.
+struct DockBar
+{
+    Area power, dice, patch, dry, wet, details, eject;
+    juce::Rectangle<float> well;
+    float divider = 0;
+
+    static DockBar lay(int width)
+    {
+        constexpr int key = 17, line = 8;           // the 17-pixel keys, and the top of the line they sit on
+        constexpr int dotWidth = key + 16, dotGap = 4, patchWidth = 26, patchGap = 10, padding = 7;
+        DockBar bar;
+        bar.eject = Area(width - 30, line, key, key);
+        bar.details = bar.eject.translated(-23, 0);
+        const auto centreY = bar.eject.getCentreY();
+        bar.power = Area(16, 16).withCentre({ 16, centreY });
+        bar.dice = Area(30, line, key, key);
+
+        const auto contents = patchWidth + patchGap + dotWidth * 2 + dotGap;
+        const auto wellWidth = contents + padding * 2;
+        const auto room = bar.details.getX() - bar.dice.getRight();
+        const auto left = bar.dice.getRight() + (room - wellWidth) / 2;
+        bar.well = juce::Rectangle<float>(static_cast<float>(left), static_cast<float>(centreY) - 11.f,
+                                          static_cast<float>(wellWidth), 22.f);
+        auto x = left + padding;
+        bar.patch = Area(x, centreY - 6, patchWidth, 12);
+        x += patchWidth;
+        bar.divider = static_cast<float>(x) + patchGap * .5f - .5f;
+        x += patchGap;
+        bar.dry = Area(x, line, dotWidth, key);
+        bar.wet = bar.dry.translated(dotWidth + dotGap, 0);
+        return bar;
+    }
+};
+
 class CartridgeImages
 {
 public:
@@ -1012,6 +1055,10 @@ public:
     enum Key { generate, prev, next, options, controls, close, off, on };
 
     void draw(juce::Graphics& g, Part, Area bounds) const { retro::dock(g, bounds); }
+    void drawSeated(juce::Graphics& g, Area bounds, juce::Rectangle<float> well, float divider) const
+    {
+        retro::seatedDock(g, bounds, well, divider);
+    }
     void drawHeader(juce::Graphics& g, Area area) const { retro::header(g, area); }
     void drawRack(juce::Graphics& g, Area area) const { retro::rackFrame(g, area); }
     void drawConnector(juce::Graphics& g, Area area, float opacity = 1.f) const { retro::connector(g, area, opacity); }
@@ -5648,24 +5695,19 @@ public:
     void resized() override
     {
         insert.setBounds(0, 0, getWidth(), slotHeight);
-        const Area ejectKey(getWidth() - 30, 8, 17, 17);
-        eject.setBounds(ejectKey);
+        const auto bar = DockBar::lay(getWidth());
+        eject.setBounds(bar.eject);
         if (drawer)
         {
-            drawer->power.setBounds(Area(16, 16).withCentre({ 16, ejectKey.getCentreY() }));
-            drawer->details.setBounds(ejectKey.translated(-23, 0));
-            // The dice sits beside the power lamp, on the left, where the dock bar has room.
-            drawer->randomise.setBounds(Area(30, ejectKey.getY(), ejectKey.getWidth(), ejectKey.getHeight()));
-            // The patch key follows the dice: two lamps wide, so it reads as a pair and not as another button.
+            drawer->power.setBounds(bar.power);
+            drawer->details.setBounds(bar.details);
+            drawer->randomise.setBounds(bar.dice);
             if (drawer->patchKey)
-                drawer->patchKey->setBounds(Area(50, ejectKey.getY() + 2, 28, ejectKey.getHeight() - 4));
-            // Then the card's two levels, in the clear stretch of the dock bar before the panel key.
+                drawer->patchKey->setBounds(bar.patch);
             if (drawer->dryDot && drawer->wetDot)
             {
-                // Each dot is a ring plus the socket beside it, which is why these are wider than they look.
-                const Area dot(ejectKey.getWidth() + 16, ejectKey.getHeight());
-                drawer->dryDot->setBounds(dot.withPosition(84, ejectKey.getY()));
-                drawer->wetDot->setBounds(dot.withPosition(84 + dot.getWidth() + 3, ejectKey.getY()));
+                drawer->dryDot->setBounds(bar.dry);
+                drawer->wetDot->setBounds(bar.wet);
             }
         }
         drawerWindow.setBounds(4, slotHeight - drawerOverlap, getWidth() - 8, drawerHeight);
@@ -5868,7 +5910,9 @@ private:
             // A seated cartridge only changes when hovered, so both looks are kept as images.
             dockArt[hover ? 1 : 0].draw(g, bounds, [this, bounds, hover](juce::Graphics& dock)
             {
-                art.draw(dock, CartridgeImages::slot, bounds);
+                const auto bar = DockBar::lay(bounds.getWidth());
+                art.drawSeated(dock, bounds, bar.well.translated(static_cast<float>(bounds.getX()), static_cast<float>(bounds.getY())),
+                               bar.divider + static_cast<float>(bounds.getX()));
                 const auto cavity = bounds.reduced(cavityInset, 0).withTrimmedTop(cavityTop).withTrimmedBottom(cavityBottom);
                 art.drawCartridge(dock, cavity, instance % modules.size(), hover);
                 art.drawSeatShadow(dock, cavity);
@@ -5878,7 +5922,14 @@ private:
         }
         else
         {
-            art.draw(g, CartridgeImages::slot, bounds);
+            if (instance >= 0)
+            {
+                const auto bar = DockBar::lay(bounds.getWidth());
+                art.drawSeated(g, bounds, bar.well.translated(static_cast<float>(bounds.getX()), static_cast<float>(bounds.getY())),
+                               bar.divider + static_cast<float>(bounds.getX()));
+            }
+            else
+                art.draw(g, CartridgeImages::slot, bounds);
             // Once a new dock lands its contacts flash and the hint fades up.
             const auto since = landedAt > 0 ? static_cast<float>((juce::Time::getMillisecondCounterHiRes() - landedAt) * .001) : -1.f;
             const auto flash = since >= 0 ? juce::jmax(0.f, 1.f - since / .7f) : 0.f;

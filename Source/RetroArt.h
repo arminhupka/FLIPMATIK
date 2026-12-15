@@ -78,7 +78,11 @@ AreaF signalLine(Area);
 void chainChip(juce::Graphics&, AreaF, size_t effect, const juce::String& text, bool on, bool hot);
 void presetHousing(juce::Graphics&, Area);
 
+// An empty dock: a screw at the left and a vent grille across the middle of the bar.
 void dock(juce::Graphics&, Area);
+// A dock with a cartridge seated: the bar carries the card's controls, so there is no screw or grille. `well` is the
+// sunken channel the patch lamps and level dots sit in, and `divider` the x of the engraved line between the two.
+void seatedDock(juce::Graphics&, Area, AreaF well, float divider);
 void connector(juce::Graphics&, Area, float opacity);
 void port(juce::Graphics&, Area, bool pads, float opacity);
 void addFrame(juce::Graphics&, Area, float opacity);

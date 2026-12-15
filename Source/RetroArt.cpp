@@ -1956,15 +1956,16 @@ void presetHousing(juce::Graphics& g, Area area)
 
 // ---------------------------------------------------------------- slots
 
-void dock(juce::Graphics& g, Area area)
+namespace
 {
-    const auto bounds = area.toFloat();
+void dockBody(juce::Graphics& g, AreaF bounds)
+{
     raised(g, bounds, 9, Colour(0xff32373b), Colour(0xff15181b), .16f);
     grain(g, rounded(bounds, 9), .55f);
-    screw(g, { bounds.getX() + 15, bounds.getY() + 16 }, 4.2f, .6f);
-    grille(g, AreaF(bounds.getCentreX() - bounds.getWidth() * .2f, bounds.getY() + 9,
-                    bounds.getWidth() * .4f, 17), 4);
+}
 
+void dockCavity(juce::Graphics& g, AreaF bounds)
+{
     const auto cavity = bounds.reduced(10, 0).withTrimmedTop(31).withTrimmedBottom(5);
     recess(g, cavity, 6, Colour(0xff08090b), .12f);
     for (auto x : { cavity.getX() + 1.5f, cavity.getRight() - 3.5f })
@@ -1973,6 +1974,32 @@ void dock(juce::Graphics& g, Area area)
                                          cavity.getBottom(), false));
         g.fillRect(x, cavity.getY() + 6, 2.f, cavity.getHeight() - 12);
     }
+}
+} // namespace
+
+void dock(juce::Graphics& g, Area area)
+{
+    const auto bounds = area.toFloat();
+    dockBody(g, bounds);
+    screw(g, { bounds.getX() + 15, bounds.getY() + 16 }, 4.2f, .6f);
+    grille(g, AreaF(bounds.getCentreX() - bounds.getWidth() * .2f, bounds.getY() + 9,
+                    bounds.getWidth() * .4f, 17), 4);
+    dockCavity(g, bounds);
+}
+
+void seatedDock(juce::Graphics& g, Area area, AreaF well, float divider)
+{
+    const auto bounds = area.toFloat();
+    dockBody(g, bounds);
+    // The channel is milled into the bar: dark floor, shadow under the top edge, light caught on the lower lip.
+    recess(g, well, well.getHeight() * .5f, Colour(0xff0b0d0f), .1f);
+    // An engraved hairline between the patch lamps and the level dots: a dark cut with its lit edge beside it.
+    const auto top = well.getY() + 4.f, bottom = well.getBottom() - 4.f;
+    g.setColour(Colours::black.withAlpha(.85f));
+    g.drawLine(divider, top, divider, bottom, 1.f);
+    g.setColour(Colours::white.withAlpha(.09f));
+    g.drawLine(divider + 1.f, top, divider + 1.f, bottom, 1.f);
+    dockCavity(g, bounds);
 }
 
 void connector(juce::Graphics& g, Area area, float opacity)
