@@ -9624,7 +9624,7 @@ public:
             g.fillRoundedRectangle(box, 4);
             g.setColour(on ? accent.withAlpha(.9f) : juce::Colours::black.withAlpha(.7f));
             g.drawRoundedRectangle(box.reduced(.5f), 4, 1);
-            g.setFont(font(10.f, true));
+            g.setFont(font(12.f, true));
             g.setColour(on ? cream : cream.withAlpha(.45f));
             g.drawText(juce::String(i + 1), box, juce::Justification::centred);
         }
@@ -9646,7 +9646,9 @@ public:
 private:
     juce::Rectangle<int> boxFor(int i) const
     {
-        constexpr int width = 20, gap = 4;
+        // The buttons share the strip's whole width, so a short row of pages still lines up with the grid above.
+        constexpr int gap = 4;
+        const auto width = (getWidth() - gap * (count - 1)) / count;
         return { i * (width + gap), 0, width, getHeight() };
     }
 
@@ -10095,7 +10097,7 @@ public:
             g.drawFittedText("Draw an envelope and patch knobs from the " + juce::String(current == 7 ? "SHAPE" : "SHAPE 2")
                                  + " jack. Loop follows the transport, Bar starts it on every bar, Transient on every hit.",
                              // Below the numbered strip, which took the row this used to start on.
-                             juce::Rectangle<int>(grid.getX(), grid.getBottom() + 22, grid.getWidth(), 42),
+                             juce::Rectangle<int>(grid.getX(), grid.getBottom() + 30, grid.getWidth(), 36),
                              juce::Justification::topLeft, 3);
         }
         if (current == 5 || current == 6)
@@ -10237,7 +10239,7 @@ public:
                     keys[i]->setBounds(juce::Rectangle<int>(grid.getX() + (onPage % columns) * (keyWidth + gap),
                                                             grid.getY() + (onPage / columns) * (keyHeight + gap), keyWidth, keyHeight));
                 }
-                shapePages.setBounds(grid.getX(), grid.getBottom() + 3, grid.getWidth(), 14);
+                shapePages.setBounds(grid.getX(), grid.getBottom() + 4, grid.getWidth(), 22);
                 (void) rows;
                 break;
             }
@@ -11501,13 +11503,70 @@ public:
 
     void paint(juce::Graphics& g) override
     {
+        // A rack faceplate: brushed metal with four screws, a dark engraved plate for the name, and the list
+        // sitting in a recessed window cut into the metal.
         const auto area = getLocalBounds().toFloat().reduced(.5f);
-        g.setColour(juce::Colour(0xff0b1216));
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xffa9afb5), 0, area.getY(),
+                                               juce::Colour(0xff7b8289), 0, area.getBottom(), false));
         g.fillRoundedRectangle(area, 8);
-        g.setColour(juce::Colours::black.withAlpha(.75f));
+        {
+            // Brushed grain: hairlines running along the plate, alternately light and dark.
+            juce::Graphics::ScopedSaveState grain(g);
+            juce::Path plate;
+            plate.addRoundedRectangle(area, 8.f);
+            g.reduceClipRegion(plate);
+            for (auto y = area.getY() + 1.f; y < area.getBottom(); y += 2.f)
+            {
+                g.setColour((static_cast<int>(y) / 2) % 3 == 0 ? juce::Colours::white.withAlpha(.07f)
+                                                                : juce::Colours::black.withAlpha(.035f));
+                g.drawHorizontalLine(static_cast<int>(y), area.getX(), area.getRight());
+            }
+        }
+        g.setColour(juce::Colours::black.withAlpha(.8f));
         g.drawRoundedRectangle(area, 8, 1.4f);
-        g.setColour(juce::Colours::white.withAlpha(.08f));
-        g.drawRoundedRectangle(area.reduced(1.4f), 7, 1);
+        g.setColour(juce::Colours::white.withAlpha(.4f));
+        g.drawRoundedRectangle(area.reduced(1.6f), 7, 1);
+        {
+            const auto corner = 12.f;
+            const juce::Point<float> screws[] = { { corner, corner }, { area.getRight() - corner, corner },
+                                                  { corner, area.getBottom() - corner },
+                                                  { area.getRight() - corner, area.getBottom() - corner } };
+            auto turn = 0.4f;
+            for (const auto& at : screws)
+            {
+                const auto head = juce::Rectangle<float>(10.f, 10.f).withCentre(at);
+                g.setColour(juce::Colours::black.withAlpha(.35f));
+                g.fillEllipse(head.translated(.8f, 1.2f));
+                g.setGradientFill(juce::ColourGradient(juce::Colour(0xff7d848a), head.getX(), head.getY(),
+                                                       juce::Colour(0xff3c4146), head.getRight(), head.getBottom(), false));
+                g.fillEllipse(head);
+                g.setColour(juce::Colours::black.withAlpha(.7f));
+                g.drawEllipse(head, 1.f);
+                const juce::Point<float> along(std::cos(turn) * 3.4f, std::sin(turn) * 3.4f);
+                g.setColour(juce::Colour(0xff15181b));
+                g.drawLine(juce::Line<float>(at - along, at + along), 1.6f);
+                turn += 0.9f;
+            }
+        }
+        // The engraved plate behind the page's name and what it is for.
+        const auto plate = headerArea.expanded(8.f, 4.f);
+        g.setColour(juce::Colour(0xff1d2126));
+        g.fillRoundedRectangle(plate, 4);
+        g.setColour(juce::Colours::black.withAlpha(.85f));
+        g.drawRoundedRectangle(plate.reduced(.5f), 4, 1.2f);
+        g.setColour(juce::Colours::white.withAlpha(.1f));
+        g.drawRoundedRectangle(plate.reduced(1.7f), 3, 1);
+        // The recessed window: shadow on the top and left lips, a lit lip along the bottom.
+        const auto window = windowArea;
+        g.setColour(juce::Colour(0xff0b1216));
+        g.fillRoundedRectangle(window, 5);
+        g.setGradientFill(juce::ColourGradient(juce::Colours::black.withAlpha(.55f), 0, window.getY(),
+                                               juce::Colours::transparentBlack, 0, window.getY() + 12.f, false));
+        g.fillRoundedRectangle(window.withHeight(12.f), 5);
+        g.setColour(juce::Colours::black.withAlpha(.85f));
+        g.drawRoundedRectangle(window.reduced(.5f), 5, 2.f);
+        g.setColour(juce::Colours::white.withAlpha(.35f));
+        g.drawLine(window.getX() + 6.f, window.getBottom() + 1.5f, window.getRight() - 6.f, window.getBottom() + 1.5f, 1.f);
         // The page's own name and what it is for share one row, and the rest of the telling is one line under
         // it: the list is what the page is, and it used to start a third of the way down the panel.
         const auto head = headerArea.toNearestInt();
@@ -11540,10 +11599,13 @@ public:
     void resized() override
     {
         auto area = getLocalBounds().reduced(sidePad, topPad);
-        close.setBounds(juce::Rectangle<int>(18, 18).withX(getWidth() - 32).withY(12));
         headerArea = area.removeFromTop(headRow).toFloat();
+        close.setBounds(juce::Rectangle<int>(18, 18).withX(getWidth() - sidePad - 20)
+                            .withY(juce::roundToInt(headerArea.getCentreY()) - 9));
+        area.removeFromTop(10);
         captionArea = area.removeFromTop(captionRow).toFloat();
         view.setBounds(area);
+        windowArea = captionArea.getUnion(area.toFloat()).expanded(8.f, 4.f);
         rows.setSize(area.getWidth() - 10, juce::jmax(area.getHeight(), 30 + patched * rowHeight));
         layoutRows();
     }
@@ -11551,7 +11613,7 @@ public:
 private:
     static constexpr int rowHeight = 24, columnGap = 6;
     static constexpr int fixedColumns = 96 + 150 + 86 + 96 + 4 * columnGap;
-    static constexpr int sidePad = 14, topPad = 12, headRow = 24, captionRow = 15;
+    static constexpr int sidePad = 26, topPad = 18, headRow = 24, captionRow = 15;
 
     struct Row
     {
@@ -11702,7 +11764,7 @@ private:
     std::vector<std::unique_ptr<Row>> list;
     juce::Viewport view;
     Rows rows;
-    juce::Rectangle<float> headerArea, captionArea;
+    juce::Rectangle<float> headerArea, captionArea, windowArea;
     int patched = 0;
 };
 
