@@ -33,6 +33,26 @@ inline constexpr size_t editorModuleCount = 34;
 // The patch buses that run alongside the rack's main signal path; see
 // docs/superpowers/specs/2026-12-07-patch-bus-routing-design.md.
 inline constexpr int busCount = 2;
+
+// A Tap selector reads "Off, A, B, A only, B only". The last two are the SAME two rails as A and B -- appended
+// after them rather than inserted beside them, so a stored index never moves -- and what they add is only that
+// the card comes off the main path. So every reader has to fold them back before asking which rail a card is on.
+//
+// Getting this wrong is quiet and specific: "A only" is 3, which is off the end of the two buses, and the
+// obvious guard -- jlimit(0, busCount, ...) -- lands it on 2, which is B. The lamp on the card then lit sodium
+// and said B, and the deck drew no lead at all, because it was looking for a card feeding from B while the
+// audio went to A. Taking one definition of "which rail" is how that stays fixed.
+inline int tappedBus(int tapChoice)
+{
+    const auto choice = juce::jlimit(0, 2 * busCount, tapChoice);
+    return choice > busCount ? choice - busCount : choice;
+}
+
+// Whether the card also leaves the main path, which is the whole of the difference between "A" and "A only".
+inline bool tapsOnlyToBus(int tapChoice) { return juce::jlimit(0, 2 * busCount, tapChoice) > busCount; }
+
+// A Feed selector is "Main, A, B" and has no such pair, so it only ever needs the plain guard.
+inline int fedBus(int feedChoice) { return juce::jlimit(0, busCount, feedChoice); }
 // The rack holds every effect as many times as there are copies.
 inline constexpr int cartridgeSlots = static_cast<int>(editorModuleCount) * cartridgeCopies;
 

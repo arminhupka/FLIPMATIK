@@ -2670,14 +2670,17 @@ private:
             auto& bank = banks[layer];
             const auto& motion = motions[layer];
             const auto wet = bank.moduleWet[effect].getNextValue() * entryLevel(bank.moduleEntry[effect]);
-            const auto feed = juce::jlimit(0, rack::busCount, option(feedParameters[effect], layer));
+            const auto feed = rack::fedBus(option(feedParameters[effect], layer));
             // "A only" and "B only" are the same two rails as "A" and "B", appended after them so a stored
             // index never moves. What they add is that the card comes off the main path: everything it makes
             // goes to its bus and the main path carries its input past it untouched. That was always possible
             // -- Tap set with the Wet dot at nothing -- and nobody could be expected to find it.
-            const auto tapChoice = juce::jlimit(0, 2 * rack::busCount, option(tapParameters[effect], layer));
-            const auto sendOnly = tapChoice > rack::busCount;
-            const auto tap = sendOnly ? tapChoice - rack::busCount : tapChoice;
+            //
+            // The fold lives in rack::tappedBus, which the editor reads too. It was written out by hand in both
+            // places and the editor's copy was wrong, so the lamp and the leads disagreed with the audio.
+            const auto tapChoice = option(tapParameters[effect], layer);
+            const auto sendOnly = rack::tapsOnlyToBus(tapChoice);
+            const auto tap = rack::tappedBus(tapChoice);
             // Named `frame` so every case below reads the same whether it is on the main path or on a bus.
             auto& frame = feed == 0 ? main : buses[static_cast<size_t>(feed - 1)];
             const auto before = frame;

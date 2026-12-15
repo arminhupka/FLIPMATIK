@@ -4335,7 +4335,7 @@ public:
         const auto area = getLocalBounds().toFloat();
         const auto half = area.getWidth() * .5f;
         // Left lamp: where the card's own contribution goes. Right lamp: where it takes its input from.
-        const int sides[2] { reading(tap), reading(feed) };
+        const int sides[2] { rack::tappedBus(raw(tap)), rack::fedBus(raw(feed)) };
         for (int i = 0; i < 2; ++i)
         {
             const auto lamp = juce::Rectangle<float>(area.getX() + half * static_cast<float>(i), area.getY(), half, area.getHeight())
@@ -4360,7 +4360,7 @@ public:
 
     void refresh()
     {
-        const int now[2] { reading(tap), reading(feed) };
+        const int now[2] { rack::tappedBus(raw(tap)), rack::fedBus(raw(feed)) };
         if (now[0] != shown[0] || now[1] != shown[1])
         {
             shown[0] = now[0];
@@ -4378,9 +4378,11 @@ public:
     }
 
 private:
-    static int reading(const std::atomic<float>* value)
+    // The selector's index as stored, unfolded. Which rail that means is rack::tappedBus's business, not this
+    // one's: clamping here is what turned "A only" into B on the lamp.
+    static int raw(const std::atomic<float>* value)
     {
-        return value == nullptr ? 0 : juce::jlimit(0, rack::busCount, juce::roundToInt(value->load(std::memory_order_relaxed)));
+        return value == nullptr ? 0 : juce::roundToInt(value->load(std::memory_order_relaxed));
     }
 
     const std::atomic<float>* tap;
@@ -10911,8 +10913,8 @@ private:
 
     // "A only" and "B only" sit after "A" and "B" in a Tap selector, so a stored index never moves. Both mean
     // the same rail; what they add is that the card comes off the main path, which the chain line shows.
-    static int tappedBus(int selected) { return selected > rack::busCount ? selected - rack::busCount : selected; }
-    static bool tapsOnly(int selected) { return selected > rack::busCount; }
+    static int tappedBus(int selected) { return rack::tappedBus(selected); }
+    static bool tapsOnly(int selected) { return rack::tapsOnlyToBus(selected); }
 
     // Where a row's own bits of the diagram sit, measured in from the right edge of the scrolling content.
     static int railRight(int bus) { return bus == 0 ? 60 : 24; }
@@ -11086,7 +11088,9 @@ private:
         auto moved = false;
         for (size_t i = 0; i < list.size(); ++i)
         {
-            if (const auto tapped = list[i]->tap.getSelectedItemIndex(); tapped > 0)
+            // Folded, like the paint pass. These two disagreed: paint drew the lead to the A rail while the
+            // physics settled it against the B one, so a cable on "A only" was being pulled two ways.
+            if (const auto tapped = tappedBus(list[i]->tap.getSelectedItemIndex()); tapped > 0)
             {
                 const auto out = socketOn(static_cast<int>(i), true);
                 const auto to = railAt(tapped - 1, out.y);
@@ -11095,7 +11099,7 @@ private:
                 moved = cord::step(list[i]->tapRope, out, to, to.translated(-tailFor(out, to), 0.f), floor, true,
                                    cableEase) || moved;
             }
-            if (const auto fed = list[i]->feed.getSelectedItemIndex(); fed > 0)
+            if (const auto fed = rack::fedBus(list[i]->feed.getSelectedItemIndex()); fed > 0)
             {
                 const auto in = socketOn(static_cast<int>(i), false);
                 const auto from = railAt(fed - 1, in.y);
@@ -13204,14 +13208,16 @@ public:
                     continue;
                 const auto& key = *slot->drawer->patchKey;
                 const auto prefix = effectPrefix(slot->instance);
-                const auto reading = [this, &prefix](const char* id)
+                const auto raw = [this, &prefix](const char* id)
                 {
                     const auto* value = state.getRawParameterValue(prefix + id);
-                    return value == nullptr ? 0 : juce::jlimit(0, rack::busCount,
-                                                               juce::roundToInt(value->load(std::memory_order_relaxed)));
+                    return value == nullptr ? 0 : juce::roundToInt(value->load(std::memory_order_relaxed));
                 };
+                // Folded, not clamped. A card on "A only" stored 3; clamped it read as B, so the search below
+                // looked for someone feeding from B, found nobody, and the deck drew no lead while the audio
+                // was going to A the whole time.
                 seated.push_back({ getLocalArea(&key, key.getLocalBounds()).toFloat().getCentre(),
-                                   reading("tap"), reading("feed") });
+                                   rack::tappedBus(raw("tap")), rack::fedBus(raw("feed")) });
             }
             // A lead for every card that taps a bus to every card that feeds from the same one. The rack's own
             // order decides which end is upstream; the lead only says the two are on one bus.

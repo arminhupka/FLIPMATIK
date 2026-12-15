@@ -1500,6 +1500,56 @@ void checkPatchLinkFollowsItsCards()
     processor.releaseResources();
 }
 
+// "A only" is the same rail as "A", and everything that draws the routing has to know that.
+//
+// The Tap selector reads "Off, A, B, A only, B only": the last two were appended rather than inserted, so a
+// stored index never moves, which leaves "A only" at 3 -- off the end of the two buses. The audio folded it
+// back and went to A. Three places in the editor did not, and the obvious guard, jlimit(0, busCount, ...),
+// quietly landed it on 2, which is B: the lamp on the card lit sodium and said B, and the deck drew no lead at
+// all, because it was hunting for a card feeding from B. Reported from the rack, not caught here, which is why
+// the table below is checked outright as well as the lead being counted.
+void checkTapOnlyIsTheSameRail()
+{
+    struct Case { int choice; int rail; bool only; const char* name; };
+    for (const auto& one : std::array<Case, 5> { { { 0, 0, false, "Off" }, { 1, 1, false, "A" }, { 2, 2, false, "B" },
+                                                   { 3, 1, true, "A only" }, { 4, 2, true, "B only" } } })
+    {
+        check(rack::tappedBus(one.choice) == one.rail,
+              (juce::String(one.name) + " reads as rail " + juce::String(rack::tappedBus(one.choice))
+               + " rather than " + juce::String(one.rail)).toRawUTF8());
+        check(rack::tapsOnlyToBus(one.choice) == one.only,
+              (juce::String(one.name) + " disagreed about coming off the main path").toRawUTF8());
+    }
+
+    const std::unique_ptr<juce::AudioProcessor> owner(createPluginFilter());
+    auto& processor = *owner;
+    const auto opened = openEditor(processor);
+    auto& editor = *opened;
+    click(editor, "next_preset");
+    check(presetName(editor) == "Initialize", "Could not reset the rack before the tap-only check");
+    for (const auto* card : { "delay_cartridge", "reverb_cartridge" })
+    {
+        drag(editor, card, centre(editor, "add_slot"));
+        dispatch();
+    }
+    // Delay sends everything it makes to bus A and comes off the main path; Reverb reads that bus. The two are
+    // on one rail, so there is a lead, exactly as there is when Delay is on plain "A".
+    set(processor, "delay_tap", 3);
+    set(processor, "reverb_feed", 1);
+    for (int i = 0; i < 10; ++i)
+        dispatch();
+    auto& cables = control<juce::Component>(editor, "patch_cables");
+    constexpr int step = 0x4d535702;
+    const auto moving = [&cables] { return static_cast<bool>(cables.getProperties()["moving"]); };
+    const auto count = [&cables] { return static_cast<int>(cables.getProperties()["patch_links"]); };
+    for (int i = 0; i < 600 && (i == 0 || moving()); ++i)
+        cables.handleCommandMessage(step);
+    std::cout << "  editor: Delay on \"A only\" into Reverb on A draws " << count() << " lead\n";
+    check(count() == 1,
+          ("\"A only\" drew no lead to a card feeding from A: " + juce::String(count())).toRawUTF8());
+    processor.releaseResources();
+}
+
 // The Effects guide covers every card and every knob on it, and names no knob that does not exist.
 //
 // A guide is worth nothing if it goes stale, and prose on screen goes stale silently. This is why the guide is
@@ -3065,6 +3115,7 @@ int main(int argc, char** argv)
         checkPanelRings();
         checkDryDotSaysWhenItIsIdle();
         checkPatchLinkFollowsItsCards();
+        checkTapOnlyIsTheSameRail();
         checkTheGuideCoversTheRack();
         checkTheMenuPages();
         checkShelfSearch();
