@@ -2050,6 +2050,17 @@ void checkModDrawer(int argc, char** argv)
                   && control<juce::Component>(editor, "xy_x_amount").isVisible(),
               "The X page did not carry both the axis knobs and the figure catalogue");
         check(strip.isVisible(), "36 figures did not page");
+        // Where a page's key is, asked of the strip rather than assumed. A fixed point here used to mean page
+        // two only because the keys were a fixed 20 px wide; they now share the strip's width, so the same
+        // point is page one and this check failed on a strip that pages perfectly well.
+        const auto pages = static_cast<int>(strip.getProperties()["pages"]);
+        check(pages > 1, ("The figure catalogue reported " + juce::String(pages) + " pages").toRawUTF8());
+        const auto keyOn = [&strip, pages](int page)
+        {
+            return juce::Point<float>(static_cast<float>(strip.getWidth()) * (static_cast<float>(page) + .5f)
+                                          / static_cast<float>(pages),
+                                      static_cast<float>(strip.getHeight()) * .5f);
+        };
 
         // Knot 3:2 is the third figure, and it is 3 against 2 at a quarter turn.
         control<juce::Button>(editor, "xy_figure_2").onClick();
@@ -2061,13 +2072,15 @@ void checkModDrawer(int argc, char** argv)
         // The eleventh figure is on the second page, so it cannot be reached until the strip is used.
         check(!control<juce::Component>(editor, "xy_figure_10").isVisible(),
               "A figure from the second page showed on the first");
-        clickWithin(strip, { 30.f, 8.f });
+        clickWithin(strip, keyOn(1));
         dispatch();
         check(control<juce::Component>(editor, "xy_figure_10").isVisible() && !first.isVisible(),
               "The numbered strip did not turn to the second page");
+        check(static_cast<int>(strip.getProperties()["page"]) == 1,
+              "The strip turned the grid over without lighting the page it had turned to");
         if (argc >= 44)
             snapshot(editor, argv[43]);
-        clickWithin(strip, { 8.f, 8.f });
+        clickWithin(strip, keyOn(0));
         dispatch();
     }
 

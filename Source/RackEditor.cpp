@@ -9662,6 +9662,12 @@ public:
         count = juce::jmax(1, pageCount);
         shown = juce::jlimit(0, count - 1, current);
         setVisible(count > 1);
+        // Published so a caller that has to press a page -- the editor test -- can find one instead of guessing
+        // at the layout. It guessed before: the keys were a fixed 20 px wide, so x=30 was page two, and when
+        // they grew to share the strip's width that same point stayed inside page one and the test failed on a
+        // strip that works perfectly well under a finger.
+        getProperties().set("pages", count);
+        getProperties().set("page", shown);
         repaint();
     }
 
