@@ -13,3 +13,6 @@ build-lab/
 
 # Audition renders exported by the test suites; audio, not source.
 Auditions/
+
+# Local test presets, not pushed
+/Resources/UserPresets/test_*
