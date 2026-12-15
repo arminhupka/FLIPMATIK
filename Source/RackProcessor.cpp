@@ -1347,6 +1347,7 @@ public:
             bank.stretchEffect.prepare(sampleRate, stretchControls(routed, layer));
             bank.whiplashEffect.prepare(sampleRate, whiplashControls(routed, layer));
             bank.vhsEffect.prepare(sampleRate, vhsControls(routed, layer));
+            bank.grainEffect.setSeed(layer);
             bank.grainEffect.prepare(sampleRate, grainControls(routed, layer));
             bank.spectralEffect.setGridPhase(layer);
             bank.spectralEffect.prepare(sampleRate, spectralControls(routed, layer));

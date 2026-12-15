@@ -153,9 +153,22 @@ public:
         return 1.0f;
     }
 
+    // Which copy of the card this is. The eight copies take eight different seeds, so they scatter
+    // independently and never line up into one correlated cloud -- the same thing PIGMENT does for its bodies
+    // and SPECTRAL for its grid phase.
+    void setSeed(int copy) { seedIndex = juce::jmax(0, copy); }
+
     void prepare(double rate, GrainControls controls)
     {
         sampleRate = rate;
+        // Seeded outright, which every other random source in the rack is: the ones that want a fixed character
+        // take a literal (CONVOLVER, RESONATOR, VOCODER, PIGMENT) and the ones that must never repeat ask the
+        // system for one (the tape's wow and hiss, the imager, the modulators). This generator was in neither
+        // camp -- default-constructed, which JUCE seeds from the clock -- so it was the odd one out by oversight
+        // rather than by choice. The cost was a cloud that was a little different every time the plug-in loaded:
+        // the same session bounced twice placed its grains differently, and the test that measures the cloud
+        // passed or failed depending on when it ran.
+        generator.setSeed(0x67a19 + static_cast<juce::int64>(seedIndex) * 977);
         length = static_cast<int>(rate * bufferSeconds);
         for (auto& line : lines)
             line.assign(static_cast<size_t>(length), 0.0f);
@@ -533,5 +546,6 @@ private:
     std::atomic<double> tail { .34 };
     juce::SmoothedValue<float> mix, feedbackGain;
     juce::Random generator;
+    int seedIndex = 0;
 };
 }

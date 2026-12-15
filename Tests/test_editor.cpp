@@ -846,6 +846,11 @@ void checkGrainCard(int argc, char** argv)
     check(cloud.peak > .05f && cloud.peak < .8f, "The Grain cloud is far from the input level");
     set(processor, "grain_pitch", 12);
     const auto octave = run(300, 600);
+    // Printed, because this measurement used to come out differently on every run -- the grain generator was
+    // the one random source in the rack nobody had seeded, so it took the clock -- and a bare pass/fail gave
+    // nothing to judge how close it had been. The margin is worth seeing even when it passes.
+    std::cout << "  editor: a Grain pitch of twelve steps puts " << octave.ratio
+              << "x as much energy an octave up as at the tone\n";
     check(octave.ratio > 2.f, "A Grain pitch of twelve chromatic steps did not move the tone up an octave");
     set(processor, "grain_pitch", 0);
     set(processor, "grain_feedback", 100);
