@@ -33,7 +33,8 @@ inline juce::File dataDirectory()
 // Bumped whenever Resources/Presets changes shape, so an installed library can be brought forward.
 // 1 = the original "1. ESSENTIALS" / "2. CREATIVE FX" / "3. BASIC FX" layout.
 // 2 = zero-padded categories ("002 ESSENTIALS") plus the new "001 FLIPMATICS".
-inline constexpr int presetLibraryVersion = 2;
+// 3 = five more presets in "001 FLIPMATICS" (Copper Stutter, Glass Aquarium, Honey Trap, Moth Engine, Silk Undertow).
+inline constexpr int presetLibraryVersion = 3;
 
 // Categories that were renumbered in version 2. An installed library is renamed in place so the user's own
 // edits and additions inside a category survive, instead of ending up duplicated beside a fresh copy.
